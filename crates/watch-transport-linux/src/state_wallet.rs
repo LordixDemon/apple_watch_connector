@@ -2,13 +2,18 @@
 //! readiness constants, strict allowlist JSON parsers, split live vs offline
 //! state storage, and dynamic merge helpers.
 
-use super::{State, token};
-use crate::{wallet_staging::MAX_WALLET_PASS_BYTES, watch_settings::MAX_EPOCH_MS};
+use super::{
+    State,
+    json::{
+        only_allowed_keys, parse_bounded_json_object, parse_epoch_ms, parse_expected_pair_epoch,
+        parse_optional_bool, parse_optional_upper_code, parse_safe_non_negative_int,
+    },
+};
+use crate::wallet_staging::MAX_WALLET_PASS_BYTES;
 use serde_json::{Value, json};
 
 pub(crate) const WATCH_WALLET_MAX_JSON_BYTES: usize = 128 * 1024;
 pub(crate) const WATCH_READINESS_MAX_JSON_BYTES: usize = 16 * 1024;
-const MAX_SAFE_JSON_INT: i64 = 9_007_199_254_740_992;
 const MAX_WALLET_PASSES: usize = 128;
 const MAX_ERROR_CODE_LEN: usize = 64;
 const MAX_PASS_TYPE_ID_LEN: usize = 180;
@@ -148,49 +153,6 @@ pub(crate) struct MergedReadinessSummary {
     pub(crate) last_probe_at_ms: i64,
 }
 
-fn only_allowed_keys(map: &serde_json::Map<String, Value>, allowed: &[&str]) -> bool {
-    map.keys().all(|k| allowed.contains(&k.as_str()))
-}
-
-fn parse_safe_non_negative_int(value: Option<&Value>) -> Option<i64> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=MAX_SAFE_JSON_INT).contains(&v))
-}
-
-fn parse_epoch_ms(value: Option<&Value>) -> Option<i64> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))
-}
-
-fn parse_optional_bool(value: Option<&Value>) -> Result<Option<bool>, ()> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Bool(b)) => Ok(Some(*b)),
-        _ => Err(()),
-    }
-}
-
-fn valid_upper_code(value: &str, max_len: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_len
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-}
-
-fn parse_optional_upper_code(
-    value: Option<&Value>,
-    max_len: usize,
-) -> Result<Option<String>, ()> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if valid_upper_code(s, max_len) => Ok(Some(s.clone())),
-        _ => Err(()),
-    }
-}
-
 /// Validates a canonical Companion/Watch `_PKGeneratePassUniqueID` (`^[A-Za-z0-9+\-]{27}=$`).
 pub(crate) fn is_valid_canonical_wallet_unique_id(value: &str) -> bool {
     let bytes = value.as_bytes();
@@ -254,29 +216,14 @@ pub(crate) fn parse_watch_wallet_json(
     expected_pair: &str,
     expected_epoch: Option<&str>,
 ) -> Option<Value> {
-    if raw.is_empty()
-        || raw.len() > WATCH_WALLET_MAX_JSON_BYTES
-        || raw.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, WATCH_WALLET_MAX_JSON_BYTES, true)?;
     if !only_allowed_keys(&map, &WALLET_SNAPSHOT_KEYS) {
         return None;
     }
     if map.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
         return None;
     }
-    let pair = map
-        .get("pair")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_pair)?;
-    let epoch = map
-        .get("epoch")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && expected_epoch.is_none_or(|exp| *s == exp))?;
+    let (pair, epoch) = parse_expected_pair_epoch(&map, expected_pair, expected_epoch)?;
     let revision = parse_safe_non_negative_int(map.get("revision"))?;
     let updated_at_ms = parse_epoch_ms(map.get("updatedAtMs"))?;
     let sync_phase = map
@@ -381,29 +328,14 @@ pub(crate) fn parse_watch_readiness_live_json(
     expected_pair: &str,
     expected_epoch: Option<&str>,
 ) -> Option<WatchReadinessLive> {
-    if raw.is_empty()
-        || raw.len() > WATCH_READINESS_MAX_JSON_BYTES
-        || raw.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, WATCH_READINESS_MAX_JSON_BYTES, true)?;
     if !only_allowed_keys(&map, &READINESS_SNAPSHOT_KEYS) {
         return None;
     }
     if map.get("schemaVersion").and_then(Value::as_u64) != Some(1) {
         return None;
     }
-    let pair = map
-        .get("pair")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_pair)?;
-    let epoch = map
-        .get("epoch")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && expected_epoch.is_none_or(|exp| *s == exp))?;
+    let (pair, epoch) = parse_expected_pair_epoch(&map, expected_pair, expected_epoch)?;
     let revision = parse_safe_non_negative_int(map.get("revision"))?;
     let updated_at_ms = parse_epoch_ms(map.get("updatedAtMs"))?;
     let passcode_known = map.get("passcodeKnown").and_then(Value::as_bool)?;
@@ -664,10 +596,7 @@ impl State {
             return true;
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_WATCH_WALLET_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_wallet_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -685,10 +614,7 @@ impl State {
             return true;
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_WATCH_READINESS_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(live) =
                     parse_watch_readiness_live_json(raw, expected_pair, Some(expected_epoch))
             {

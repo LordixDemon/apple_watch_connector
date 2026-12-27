@@ -339,6 +339,48 @@ final class DurableFileIo {
     }
 
     /**
+     * Securely zeroes up to {@code maxZeroBytes} of an existing regular file, flushes data to
+     * storage, and removes it without following symlinks.
+     *
+     * @return {@code true} if the file existed and was deleted, {@code false} if {@code file}
+     *         was {@code null} or absent
+     * @throws IOException if {@code file} is a symlink, non-regular file, or cannot be overwritten/deleted
+     */
+    static boolean zeroOverwriteAndDeleteRegularFile(Path file, long maxZeroBytes) throws IOException {
+        if (maxZeroBytes < 0L) {
+            throw new IllegalArgumentException("maxZeroBytes must be non-negative");
+        }
+        if (file == null || !Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            return false;
+        }
+        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Refusing to overwrite non-regular file");
+        }
+        long size = Files.size(file);
+        long toZero = Math.min(size, maxZeroBytes);
+        if (toZero > 0L) {
+            byte[] zeros = new byte[4096];
+            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
+                long remaining = toZero;
+                while (remaining > 0L) {
+                    int chunk = (int) Math.min((long) zeros.length, remaining);
+                    ByteBuffer buf = ByteBuffer.wrap(zeros, 0, chunk);
+                    while (buf.hasRemaining()) {
+                        channel.write(buf);
+                    }
+                    remaining -= chunk;
+                }
+                channel.force(true);
+            }
+        }
+        Files.deleteIfExists(file);
+        if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Failed to delete regular file");
+        }
+        return true;
+    }
+
+    /**
      * Atomically writes {@code payload} to {@code dir/fileName} via a private ({@code 0600})
      * temporary file, flushing data before rename and fsyncing {@code dir}.
      *

@@ -1,8 +1,10 @@
 //! Linux command facade and ownership of the portable protocol worker.
 mod account;
+mod account_awa1;
 mod apps;
 mod connectivity;
 mod install;
+mod readiness_probe;
 mod wallet;
 
 #[cfg(all(test, unix))]
@@ -114,15 +116,41 @@ impl LinuxBackend {
                 PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
                     .join("watch-companion")
             });
+        Self::new_with_paths(protocol, helper, state_dir, None)
+    }
+    fn new_with_paths(
+        protocol: PathBuf,
+        helper: PathBuf,
+        state_dir: PathBuf,
+        wc_socket: Option<PathBuf>,
+    ) -> Self {
         let mut state = State::default();
         state.restore_public_pair(&state_dir);
         let initial_pair = state.pair_id.clone();
         let input = Arc::new(Mutex::new(None));
-        let wc = WatchConnectivityService::start(
-            state_dir.clone(),
-            Arc::clone(&input),
-            initial_pair,
-        );
+        #[cfg(all(test, unix))]
+        let wc = match wc_socket {
+            Some(sock) => WatchConnectivityService::start_with_unix_path(
+                state_dir.clone(),
+                sock,
+                Arc::clone(&input),
+                initial_pair,
+            ),
+            None => WatchConnectivityService::start(
+                state_dir.clone(),
+                Arc::clone(&input),
+                initial_pair,
+            ),
+        };
+        #[cfg(not(all(test, unix)))]
+        let wc = {
+            let _ = wc_socket;
+            WatchConnectivityService::start(
+                state_dir.clone(),
+                Arc::clone(&input),
+                initial_pair,
+            )
+        };
         Self {
             state: Arc::new(Mutex::new(state)),
             child: None,
@@ -161,45 +189,9 @@ impl LinuxBackend {
     }
     #[cfg(all(test, unix))]
     fn new_for_test(state_dir: PathBuf, wc_socket: Option<PathBuf>) -> Self {
-        let mut state = State::default();
-        state.restore_public_pair(&state_dir);
-        let initial_pair = state.pair_id.clone();
-        let input = Arc::new(Mutex::new(None));
-        let wc = match wc_socket {
-            Some(sock) => WatchConnectivityService::start_with_unix_path(
-                state_dir.clone(),
-                sock,
-                Arc::clone(&input),
-                initial_pair,
-            ),
-            None => WatchConnectivityService::start(
-                state_dir.clone(),
-                Arc::clone(&input),
-                initial_pair,
-            ),
-        };
-        Self {
-            state: Arc::new(Mutex::new(state)),
-            child: None,
-            input,
-            account_child: None,
-            account_input: Arc::new(Mutex::new(None)),
-            account_epoch: Arc::new(AtomicU64::new(0)),
-            wc,
-            protocol: state_dir.join("protocol"),
-            helper: state_dir.join("helper"),
-            adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
-            health: crate::health::HealthSnapshotCache::default(),
-            app_install_staging: AppInstallStaging::default(),
-            wallet_staging: WalletPassStaging::default(),
-            last_readiness_probe_started: None,
-            #[cfg(test)]
-            readiness_probe_override: None,
-            state_dir,
-            resume_after_stop: false,
-            stop_deadline: None,
-            active_strategies: vec![4],
-        }
+        let protocol = state_dir.join("protocol");
+        let helper = state_dir.join("helper");
+        Self::new_with_paths(protocol, helper, state_dir, wc_socket)
     }
     fn java(&self) -> PathBuf {
         #[cfg(target_os = "windows")]
@@ -325,28 +317,8 @@ impl LinuxBackend {
             self.clear_input();
             self.stop_deadline = None;
             let mut state = self.state.lock().unwrap();
-            state.ready = false;
-            state.ids_ready = false;
-            state.about = None;
-            state.clear_device_properties();
-            state.clear_sysdiagnose_inventory();
-            state.clear_notification_state();
-            state.clear_face_list();
-            state.clear_watch_apps();
-            state.clear_watch_storage();
-            state.clear_watch_app_prefs();
-            state.clear_watch_app_install();
-            state.clear_watch_profiles();
-            state.clear_watch_connectivity();
-            state.clear_watch_accounts();
-            state.clear_watch_account_sync();
-            state.clear_watch_wallet();
-            state.clear_watch_readiness_live();
+            state.clear_ephemeral_link_state();
             state.activation_challenge = None;
-            state.pending_initial_about_epoch = None;
-            state.pending_initial_apps_epoch = None;
-            state.pending_initial_accounts_epoch = None;
-            state.pending_initial_wc_allowlist_epoch = None;
             state.adapter = "UNKNOWN".into();
             if state.phase == "DISCONNECTING" {
                 state.phase = "IDLE".into();
@@ -1531,24 +1503,11 @@ impl LinuxBackend {
                     state.clear_sysdiagnose_inventory();
                     state.clear_watch_settings();
                     state.clear_notification_state();
-                    state.clear_face_list();
-                    state.clear_watch_apps();
-                    state.clear_watch_storage();
-                    state.clear_watch_app_prefs();
-                    state.clear_watch_app_install();
-                    state.clear_watch_profiles();
-                    state.clear_watch_connectivity();
-                    state.clear_watch_accounts();
-                    state.clear_watch_account_sync();
-                    state.clear_watch_wallet();
-                    state.clear_watch_readiness_live();
+                    state.clear_watch_session_domains();
                     state.clear_apple_account();
                     state.activation_challenge = None;
                     state.transport_epoch = None;
                     state.pending_initial_about_epoch = None;
-                    state.pending_initial_apps_epoch = None;
-                    state.pending_initial_accounts_epoch = None;
-                    state.pending_initial_wc_allowlist_epoch = None;
                     unpaired_id
                 };
                 self.wc.revoke_pair_and_purge(unpaired_id.as_deref());
@@ -1568,6 +1527,30 @@ impl LinuxBackend {
         }
     }
 }
+pub(super) fn cmd_rejected(error_code: &str) -> Value {
+    json!({
+        "status": "REJECTED",
+        "accepted": false,
+        "errorCode": error_code,
+    })
+}
+
+pub(super) fn cmd_unavailable(error_code: &str) -> Value {
+    json!({
+        "status": "UNAVAILABLE",
+        "accepted": false,
+        "errorCode": error_code,
+    })
+}
+
+pub(super) fn cmd_queued(request_id: String) -> Value {
+    json!({
+        "status": "QUEUED",
+        "accepted": true,
+        "requestId": request_id,
+    })
+}
+
 fn parse_strategy_request(request: &Value) -> Result<Vec<u8>, &'static str> {
     let include_legacy = match request.get("includeLegacy") {
         None | Some(Value::Null) => None,

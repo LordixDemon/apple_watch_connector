@@ -3,19 +3,16 @@ package dev.applewatchandroid.bridge;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * Shared desktop (Linux and Windows) Apple Account authentication and Watch sync controller.
@@ -31,8 +28,15 @@ final class DesktopAppleAccountAuthController
                 ProtocolHost.WatchAccountMaterialListener,
                 ProtocolHost.DesktopAccountCommandHandler {
     private static final int MAX_PENDING_MATERIAL = 8;
-    private static final long SEQUENCED_DELETE_TIMEOUT_MS = 15_000L;
     private static final int MAX_BASE64_LEN = ((DesktopAppleAccountIpcCodec.MAX_FRAME + 2) / 3) * 4;
+
+    private record ActiveSession(UUID pair, UUID epoch) {
+    }
+
+    @FunctionalInterface
+    private interface SyncAction {
+        boolean enqueue(UUID pair, UUID epoch, UUID reqId) throws Exception;
+    }
 
     private static final class MaterialResult implements AutoCloseable {
         final boolean ok;
@@ -198,7 +202,7 @@ final class DesktopAppleAccountAuthController
             pendingMaterial.clear();
             transportLock.notifyAll();
         }
-        failDrainedMaterial(drained, "WATCH_NOT_CONNECTED");
+        WatchAuthMaterialAwaiter.failDrained(drained, "WATCH_NOT_CONNECTED");
     }
 
     void onWatchAccountsObserved(WatchAccountsInfoCodec.Snapshot snapshot) {
@@ -206,11 +210,7 @@ final class DesktopAppleAccountAuthController
             return;
         }
         synchronized (transportLock) {
-            if (activePair == null) {
-                activePair = snapshot.pair();
-            }
-            if (activePair.equals(snapshot.pair())
-                    && (activeEpoch == null || activeEpoch.equals(snapshot.epoch()))) {
+            if (matchesObservedSessionLocked(snapshot.pair(), snapshot.epoch())) {
                 latestWatchAccounts = snapshot;
                 transportLock.notifyAll();
             }
@@ -222,11 +222,7 @@ final class DesktopAppleAccountAuthController
             return;
         }
         synchronized (transportLock) {
-            if (activePair == null) {
-                activePair = snapshot.pair();
-            }
-            if (activePair.equals(snapshot.pair())
-                    && (activeEpoch == null || activeEpoch.equals(snapshot.epoch()))) {
+            if (matchesObservedSessionLocked(snapshot.pair(), snapshot.epoch())) {
                 latestWatchAccountSync = snapshot;
                 transportLock.notifyAll();
             }
@@ -241,13 +237,7 @@ final class DesktopAppleAccountAuthController
             WatchAccountsInfoCodec.WatchAkDevice deviceCopy,
             WatchAnisetteCodec.AnisetteData anisetteCopy) {
         MaterialResult result = new MaterialResult(ok, errorCode, deviceCopy, anisetteCopy);
-        CompletableFuture<MaterialResult> future;
-        synchronized (transportLock) {
-            future = requestId == null ? null : pendingMaterial.remove(requestId);
-        }
-        if (future == null || !future.complete(result)) {
-            result.close();
-        }
+        WatchAuthMaterialAwaiter.completeOrClose(transportLock, pendingMaterial, requestId, result);
     }
 
     @Override
@@ -264,7 +254,7 @@ final class DesktopAppleAccountAuthController
         } catch (IllegalArgumentException invalid) {
             // Silently drop malformed private TLV command; never log payload.
         } finally {
-            wipe(frame);
+            BridgeCodecSupport.wipe(frame);
         }
     }
 
@@ -288,32 +278,21 @@ final class DesktopAppleAccountAuthController
                             && companionUrlBytes.length <= AppleAccountAuthCoordinator.MAX_COMPANION_ANISETTE_URL_LEN) {
                         companionUrl = new String(companionUrlBytes, StandardCharsets.UTF_8);
                     }
-                    AppleAccountAuthCoordinator.CommandReceipt receipt =
-                            coordinator.beginSignIn(appleId, password, cmd.anisetteMode(), companionUrl);
-                    if (!receipt.accepted()) {
-                        coordinator.publishRejectedCommandError(receipt.errorCode());
-                    }
+                    publishIfRejected(coordinator.beginSignIn(
+                            appleId, password, cmd.anisetteMode(), companionUrl));
                 } finally {
-                    wipe(appleId);
-                    wipe(password);
-                    wipe(companionUrlBytes);
+                    BridgeCodecSupport.wipe(appleId);
+                    BridgeCodecSupport.wipe(password);
+                    BridgeCodecSupport.wipe(companionUrlBytes);
                 }
             }
-            case TRIGGER_2FA -> {
-                AppleAccountAuthCoordinator.CommandReceipt receipt = coordinator.triggerTwoFactorChallenge();
-                if (!receipt.accepted()) {
-                    coordinator.publishRejectedCommandError(receipt.errorCode());
-                }
-            }
+            case TRIGGER_2FA -> publishIfRejected(coordinator.triggerTwoFactorChallenge());
             case SUBMIT_2FA_CODE -> {
                 byte[] code = cmd.twoFactorCodeUtf8();
                 try {
-                    AppleAccountAuthCoordinator.CommandReceipt receipt = coordinator.submitTwoFactorCode(code);
-                    if (!receipt.accepted()) {
-                        coordinator.publishRejectedCommandError(receipt.errorCode());
-                    }
+                    publishIfRejected(coordinator.submitTwoFactorCode(code));
                 } finally {
-                    wipe(code);
+                    BridgeCodecSupport.wipe(code);
                 }
             }
             case REQUEST_SMS_CODE -> {
@@ -321,11 +300,7 @@ final class DesktopAppleAccountAuthController
                 if (phoneId == null) {
                     coordinator.publishRejectedCommandError("INVALID_PHONE_ID");
                 } else {
-                    AppleAccountAuthCoordinator.CommandReceipt receipt =
-                            coordinator.requestSmsCode(phoneId.intValue());
-                    if (!receipt.accepted()) {
-                        coordinator.publishRejectedCommandError(receipt.errorCode());
-                    }
+                    publishIfRejected(coordinator.requestSmsCode(phoneId.intValue()));
                 }
             }
             case SUBMIT_SMS_CODE -> {
@@ -335,14 +310,10 @@ final class DesktopAppleAccountAuthController
                     if (phoneId == null) {
                         coordinator.publishRejectedCommandError("INVALID_PHONE_ID");
                     } else {
-                        AppleAccountAuthCoordinator.CommandReceipt receipt =
-                                coordinator.submitSmsCode(phoneId.intValue(), code);
-                        if (!receipt.accepted()) {
-                            coordinator.publishRejectedCommandError(receipt.errorCode());
-                        }
+                        publishIfRejected(coordinator.submitSmsCode(phoneId.intValue(), code));
                     }
                 } finally {
-                    wipe(code);
+                    BridgeCodecSupport.wipe(code);
                 }
             }
             case CANCEL_SIGN_IN -> coordinator.cancelSignIn();
@@ -354,53 +325,23 @@ final class DesktopAppleAccountAuthController
         }
     }
 
+    private void publishIfRejected(AppleAccountAuthCoordinator.CommandReceipt receipt) {
+        if (!receipt.accepted()) {
+            coordinator.publishRejectedCommandError(receipt.errorCode());
+        }
+    }
+
     private void handleSignOut(boolean removeFromWatch) {
         if (!removeFromWatch || syncController == null || !isLiveWatchReady()) {
             coordinator.signOut();
             return;
         }
-        final java.util.concurrent.atomic.AtomicReference<AppleAccountVaultCodec.VaultRecord> capturedVault =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        // Synchronously cancels any active auth session, clears persistent vault in coordinator
-        // FIFO generation order (never aborting or wiping a newer beginSignIn()), and hands the
-        // pre-clear vault copy off to syncExecutor for sequenced Watch account deletes.
-        AppleAccountAuthCoordinator.CommandReceipt receipt = coordinator.signOut(
-                () -> {
-                    try {
-                        capturedVault.set(vault.load());
-                    } catch (Exception ignored) {
-                        capturedVault.set(null);
-                    }
-                },
-                () -> {
-                    AppleAccountVaultCodec.VaultRecord vaultCopy = capturedVault.getAndSet(null);
-                    if (vaultCopy == null) {
-                        return;
-                    }
-                    boolean handedOff = false;
-                    try {
-                        if (!closed && syncController != null) {
-                            syncExecutor.execute(() -> {
-                                try (AppleAccountVaultCodec.VaultRecord owned = vaultCopy) {
-                                    runSequencedRemoveFromWatch(owned);
-                                }
-                            });
-                            handedOff = true;
-                        }
-                    } catch (RejectedExecutionException shutdown) {
-                        // Closing; vaultCopy closed below.
-                    } finally {
-                        if (!handedOff) {
-                            vaultCopy.close();
-                        }
-                    }
-                });
-        if (!receipt.accepted()) {
-            AppleAccountVaultCodec.VaultRecord leaked = capturedVault.getAndSet(null);
-            if (leaked != null) {
-                leaked.close();
-            }
-        }
+        AppleAccountSignOutSupport.signOutWithPreClearVault(
+                coordinator,
+                vault::load,
+                syncExecutor,
+                () -> !closed && syncController != null,
+                this::runSequencedRemoveFromWatch);
     }
 
     private void runSequencedRemoveFromWatch(AppleAccountVaultCodec.VaultRecord vaultCopy) {
@@ -416,7 +357,7 @@ final class DesktopAppleAccountAuthController
             }
             pair = activePair;
             epoch = activeEpoch;
-            typesToDelete = resolveAccountTypesToDeleteLocked();
+            typesToDelete = AppleAccountSignOutSupport.resolveAccountTypesToDelete(latestWatchAccounts);
         }
         for (String accountType : typesToDelete) {
             if (closed) {
@@ -429,31 +370,6 @@ final class DesktopAppleAccountAuthController
             }
             sendDeleteAndAwaitCompletion(pair, epoch, vaultCopy, accountType);
         }
-    }
-
-    private List<String> resolveAccountTypesToDeleteLocked() {
-        List<String> targets = new ArrayList<>(2);
-        if (latestWatchAccounts != null) {
-            boolean hasItunes = false;
-            boolean hasApple = false;
-            for (WatchAccountsInfoCodec.AccountSummary entry : latestWatchAccounts.accounts()) {
-                if (WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(entry.type())) {
-                    hasItunes = true;
-                } else if (WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(entry.type())) {
-                    hasApple = true;
-                }
-            }
-            if (hasItunes) {
-                targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE);
-            }
-            if (hasApple) {
-                targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT);
-            }
-            return targets;
-        }
-        targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE);
-        targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT);
-        return targets;
     }
 
     private void sendDeleteAndAwaitCompletion(
@@ -475,14 +391,12 @@ final class DesktopAppleAccountAuthController
         if (!queued) {
             return;
         }
-        long waitDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(SEQUENCED_DELETE_TIMEOUT_MS);
+        long waitDeadlineNanos = System.nanoTime()
+                + TimeUnit.MILLISECONDS.toNanos(AppleAccountSignOutSupport.SEQUENCED_DELETE_TIMEOUT_MS);
         synchronized (transportLock) {
             while (!closed && watchConnected && pair.equals(activePair) && epoch.equals(activeEpoch)) {
-                if (latestWatchAccountSync != null
-                        && pair.equals(latestWatchAccountSync.pair())
-                        && epoch.equals(latestWatchAccountSync.epoch())
-                        && latestWatchAccountSync.revision() > preSendRevision
-                        && latestWatchAccountSync.state() != WatchAccountSyncCodec.SyncState.SYNCING) {
+                if (AppleAccountSignOutSupport.isTerminalSyncUpdate(
+                        latestWatchAccountSync, pair, epoch, preSendRevision)) {
                     return;
                 }
                 long remainingNanos = waitDeadlineNanos - System.nanoTime();
@@ -504,53 +418,28 @@ final class DesktopAppleAccountAuthController
         byte[] rawPasswordCopy = cmd.rawPasswordUtf8();
         boolean handedOff = false;
         try {
-            if (syncController == null) {
+            ActiveSession session = activeSessionOrNull();
+            if (syncController == null || session == null) {
                 return;
             }
             String accountType = cmd.accountType();
             boolean skipInventory = cmd.skipInventoryCheck();
-            UUID reqId = cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID();
-            UUID pair;
-            UUID epoch;
-            synchronized (transportLock) {
-                pair = activePair;
-                epoch = activeEpoch;
-                if (!watchConnected || pair == null || epoch == null) {
-                    return;
-                }
-            }
+            UUID reqId = resolveRequestId(cmd);
             final byte[] taskRawPwd = rawPasswordCopy;
-            try {
-                syncExecutor.execute(() -> {
-                    try {
-                        boolean queued;
-                        if (WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(accountType)) {
-                            queued = syncController.enqueuePushITunesStore(
-                                    pair, epoch, reqId, taskRawPwd, null, skipInventory);
-                        } else if (WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(accountType)) {
-                            queued = syncController.enqueuePushAppleAccount(
-                                    pair, epoch, reqId, taskRawPwd, skipInventory);
-                        } else {
-                            queued = false;
-                        }
-                        if (!queued) {
-                            ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                                    reqId, epoch, BridgeCommandCodec.Stage.REJECTED));
-                        }
-                    } catch (Exception failure) {
-                        ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                                reqId, epoch, BridgeCommandCodec.Stage.FAILED));
-                    } finally {
-                        wipe(taskRawPwd);
-                    }
-                });
-                handedOff = true;
-            } catch (RejectedExecutionException ignored) {
-                // Closing.
-            }
+            handedOff = submitSyncTask(session, reqId, taskRawPwd, true, (pair, epoch, id) -> {
+                if (WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(accountType)) {
+                    return syncController.enqueuePushITunesStore(
+                            pair, epoch, id, taskRawPwd, null, skipInventory);
+                }
+                if (WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(accountType)) {
+                    return syncController.enqueuePushAppleAccount(
+                            pair, epoch, id, taskRawPwd, skipInventory);
+                }
+                return false;
+            });
         } finally {
             if (!handedOff) {
-                wipe(rawPasswordCopy);
+                BridgeCodecSupport.wipe(rawPasswordCopy);
             }
         }
     }
@@ -559,77 +448,39 @@ final class DesktopAppleAccountAuthController
         if (syncController == null || cmd.accountType() == null) {
             return;
         }
-        String accountType = cmd.accountType();
-        UUID reqId = cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID();
-        UUID pair;
-        UUID epoch;
-        synchronized (transportLock) {
-            pair = activePair;
-            epoch = activeEpoch;
-            if (!watchConnected || pair == null || epoch == null) {
-                return;
-            }
+        ActiveSession session = activeSessionOrNull();
+        if (session == null) {
+            return;
         }
+        String accountType = cmd.accountType();
+        UUID reqId = resolveRequestId(cmd);
         if (!WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(accountType)
                 && !WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(accountType)) {
             ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                    reqId, epoch, BridgeCommandCodec.Stage.REJECTED));
+                    reqId, session.epoch(), BridgeCommandCodec.Stage.REJECTED));
             return;
         }
-        try {
-            syncExecutor.execute(() -> {
-                try {
-                    if (!syncController.enqueueDeleteAccount(pair, epoch, reqId, accountType, null)) {
-                        ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                                reqId, epoch, BridgeCommandCodec.Stage.REJECTED));
-                    }
-                } catch (Exception failure) {
-                    ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                            reqId, epoch, BridgeCommandCodec.Stage.FAILED));
-                }
-            });
-        } catch (RejectedExecutionException ignored) {
-            // Closing.
-        }
+        submitSyncTask(session, reqId, null, true, (pair, epoch, id) ->
+                syncController.enqueueDeleteAccount(pair, epoch, id, accountType, null));
     }
 
     private void handleRespondPrompt(DesktopAppleAccountIpcCodec.Command cmd) {
         byte[] credCopy = cmd.credentialUtf8();
         boolean handedOff = false;
         try {
-            if (syncController == null || cmd.promptIdn() == null || credCopy == null || credCopy.length == 0) {
+            ActiveSession session = activeSessionOrNull();
+            if (syncController == null || session == null
+                    || cmd.promptIdn() == null || credCopy == null || credCopy.length == 0) {
                 return;
             }
             UUID promptIdn = cmd.promptIdn();
-            UUID reqId = cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID();
-            UUID pair;
-            UUID epoch;
-            synchronized (transportLock) {
-                pair = activePair;
-                epoch = activeEpoch;
-                if (!watchConnected || pair == null || epoch == null) {
-                    return;
-                }
-            }
+            UUID reqId = resolveRequestId(cmd);
             final byte[] taskCred = credCopy;
-            try {
-                syncExecutor.execute(() -> {
-                    try {
-                        if (!syncController.enqueuePromptResponse(pair, epoch, reqId, promptIdn, taskCred)) {
-                            ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                                    reqId, epoch, BridgeCommandCodec.Stage.REJECTED));
-                        }
-                    } finally {
-                        wipe(taskCred);
-                    }
-                });
-                handedOff = true;
-            } catch (RejectedExecutionException ignored) {
-                // Closing.
-            }
+            handedOff = submitSyncTask(session, reqId, taskCred, false, (pair, epoch, id) ->
+                    syncController.enqueuePromptResponse(pair, epoch, id, promptIdn, taskCred));
         } finally {
             if (!handedOff) {
-                wipe(credCopy);
+                BridgeCodecSupport.wipe(credCopy);
             }
         }
     }
@@ -638,26 +489,63 @@ final class DesktopAppleAccountAuthController
         if (syncController == null || cmd.promptIdn() == null) {
             return;
         }
-        UUID promptIdn = cmd.promptIdn();
-        UUID reqId = cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID();
-        UUID pair;
-        UUID epoch;
-        synchronized (transportLock) {
-            pair = activePair;
-            epoch = activeEpoch;
-            if (!watchConnected || pair == null || epoch == null) {
-                return;
-            }
+        ActiveSession session = activeSessionOrNull();
+        if (session == null) {
+            return;
         }
+        UUID promptIdn = cmd.promptIdn();
+        UUID reqId = resolveRequestId(cmd);
+        submitSyncTask(session, reqId, null, false, (pair, epoch, id) ->
+                syncController.enqueuePromptCancel(pair, epoch, id, promptIdn));
+    }
+
+    private ActiveSession activeSessionOrNull() {
+        synchronized (transportLock) {
+            if (!watchConnected || activePair == null || activeEpoch == null) {
+                return null;
+            }
+            return new ActiveSession(activePair, activeEpoch);
+        }
+    }
+
+    private boolean matchesObservedSessionLocked(UUID pair, UUID epoch) {
+        if (activePair == null) {
+            activePair = pair;
+        }
+        return activePair.equals(pair) && (activeEpoch == null || activeEpoch.equals(epoch));
+    }
+
+    private static UUID resolveRequestId(DesktopAppleAccountIpcCodec.Command cmd) {
+        return cmd.requestId() != null ? cmd.requestId() : UUID.randomUUID();
+    }
+
+    private boolean submitSyncTask(
+            ActiveSession session,
+            UUID reqId,
+            byte[] ownedSecret,
+            boolean publishFailedOnException,
+            SyncAction action) {
         try {
             syncExecutor.execute(() -> {
-                if (!syncController.enqueuePromptCancel(pair, epoch, reqId, promptIdn)) {
-                    ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
-                            reqId, epoch, BridgeCommandCodec.Stage.REJECTED));
+                try {
+                    if (!action.enqueue(session.pair(), session.epoch(), reqId)) {
+                        ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
+                                reqId, session.epoch(), BridgeCommandCodec.Stage.REJECTED));
+                    }
+                } catch (Exception failure) {
+                    if (publishFailedOnException) {
+                        ProtocolHost.publishCommandStatus(new BridgeCommandCodec.Status(
+                                reqId, session.epoch(), BridgeCommandCodec.Stage.FAILED));
+                    } else if (failure instanceof RuntimeException re) {
+                        throw re;
+                    }
+                } finally {
+                    BridgeCodecSupport.wipe(ownedSecret);
                 }
             });
+            return true;
         } catch (RejectedExecutionException ignored) {
-            // Closing.
+            return false;
         }
     }
 
@@ -689,7 +577,7 @@ final class DesktopAppleAccountAuthController
         if (outbound == null) {
             throw new IOException("WATCH_NOT_CONNECTED");
         }
-        long clampedTimeout = Math.max(1_000L, Math.min(timeoutMs, 60_000L));
+        long clampedTimeout = WatchAuthMaterialAwaiter.clampTimeoutMs(timeoutMs);
         long startNanos = System.nanoTime();
         UUID pair;
         UUID epoch;
@@ -712,7 +600,7 @@ final class DesktopAppleAccountAuthController
                             BridgeClock.elapsedRealtime() + 30_000L,
                             WatchAccountsInfoCodec.COMMAND_REFRESH),
                     outbound);
-            long devWaitBudgetMs = Math.min(15_000L, Math.max(1_000L, clampedTimeout / 2L));
+            long devWaitBudgetMs = WatchAuthMaterialAwaiter.deviceWaitBudgetMs(clampedTimeout);
             long devDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(devWaitBudgetMs);
             synchronized (transportLock) {
                 while (!closed && watchConnected && pair.equals(activePair) && epoch.equals(activeEpoch)) {
@@ -736,65 +624,25 @@ final class DesktopAppleAccountAuthController
         long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
         long remainingMs = Math.max(1_000L, clampedTimeout - elapsedMs);
         UUID reqId = UUID.randomUUID();
-        CompletableFuture<MaterialResult> future = new CompletableFuture<>();
-        synchronized (transportLock) {
-            if (closed || !watchConnected || !epoch.equals(activeEpoch)) {
-                throw new IOException("WATCH_NOT_CONNECTED");
-            }
-            if (pendingMaterial.size() >= MAX_PENDING_MATERIAL) {
-                throw new IOException("ANISETTE_BUSY");
-            }
-            pendingMaterial.put(reqId, future);
-        }
-
-        MaterialResult acquired = null;
-        boolean handedOff = false;
-        try {
-            ProtocolHost.queueStructuredRequest(
-                    new BridgeCommandCodec.Request(
-                            reqId,
-                            epoch,
-                            BridgeClock.elapsedRealtime() + remainingMs,
-                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
-                    outbound);
-            acquired = future.get(remainingMs, TimeUnit.MILLISECONDS);
-            if (acquired == null) {
-                throw new IOException("ANISETTE_FAILED");
-            }
-            if (!acquired.ok) {
-                String err = acquired.errorCode != null ? acquired.errorCode : "ANISETTE_FAILED";
-                throw new IOException(err);
-            }
-            handedOff = true;
-            return acquired;
-        } catch (TimeoutException timeout) {
-            throw new IOException("ANISETTE_TIMEOUT");
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new IOException("ANISETTE_TIMEOUT");
-        } catch (ExecutionException exec) {
-            Throwable cause = exec.getCause();
-            if (cause instanceof IOException ioe) {
-                throw ioe;
-            }
-            throw new IOException("WATCH_ANISETTE_UNAVAILABLE");
-        } finally {
-            synchronized (transportLock) {
-                pendingMaterial.remove(reqId);
-            }
-            if (!handedOff) {
-                if (acquired != null) {
-                    acquired.close();
-                }
-                future.cancel(false);
-                if (future.isDone() && !future.isCompletedExceptionally()) {
-                    MaterialResult leftover = future.getNow(null);
-                    if (leftover != null && leftover != acquired) {
-                        leftover.close();
-                    }
-                }
-            }
-        }
+        return WatchAuthMaterialAwaiter.awaitResult(
+                transportLock,
+                pendingMaterial,
+                MAX_PENDING_MATERIAL,
+                () -> !closed && watchConnected && epoch.equals(activeEpoch),
+                reqId,
+                remainingMs,
+                () -> {
+                    ProtocolHost.queueStructuredRequest(
+                            new BridgeCommandCodec.Request(
+                                    reqId,
+                                    epoch,
+                                    BridgeClock.elapsedRealtime() + remainingMs,
+                                    WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                            outbound);
+                    return true;
+                },
+                res -> res.ok,
+                res -> res.errorCode);
     }
 
     private void emitStatusSnapshot(AppleAccountAuthStatusCodec.Snapshot snapshot) {
@@ -804,24 +652,6 @@ final class DesktopAppleAccountAuthController
         String json = AppleAccountAuthStatusCodec.encodeJson(snapshot);
         System.out.println(AppleAccountAuthStatusCodec.BRIDGE_PREFIX + json);
         System.out.flush();
-    }
-
-    private static void failDrainedMaterial(
-            List<CompletableFuture<MaterialResult>> drained, String reason) {
-        if (drained.isEmpty()) {
-            return;
-        }
-        IOException err = new IOException(reason);
-        for (CompletableFuture<MaterialResult> f : drained) {
-            if (f.isDone() && !f.isCompletedExceptionally()) {
-                MaterialResult m = f.getNow(null);
-                if (m != null) {
-                    m.close();
-                }
-            } else {
-                f.completeExceptionally(err);
-            }
-        }
     }
 
     @Override
@@ -834,14 +664,8 @@ final class DesktopAppleAccountAuthController
             pendingMaterial.clear();
             transportLock.notifyAll();
         }
-        failDrainedMaterial(drained, "SESSION_RESET");
+        WatchAuthMaterialAwaiter.failDrained(drained, "SESSION_RESET");
         syncExecutor.shutdownNow();
         coordinator.close();
-    }
-
-    private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
-        }
     }
 }

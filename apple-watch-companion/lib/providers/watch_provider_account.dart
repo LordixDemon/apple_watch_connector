@@ -1,85 +1,42 @@
 part of 'watch_provider.dart';
 
-/// Independent cache for the Companion Apple Account vault status so it works
-/// even when no Apple Watch is paired or connected.
-final class _AppleAccountCompanionCache {
-  AppleAccountCompanionStatus? snapshot;
-  bool loading = false;
-  bool requested = false;
-  int generation = 0;
-  int loadedRevision = -1;
-  int loadedUpdatedAt = -1;
-  int? loadedSeq;
-  AppleAccountAuthPhase? loadedPhase;
-  bool loadedSignedIn = false;
-  int? failedRevision;
-  int? failedUpdatedAt;
-  int? failedSeq;
-  Future<AppleAccountCompanionStatus?>? inFlightFetch;
+mixin _WatchProviderAccountMixin on _WatchProviderBase {
+  (int?, int?, int?)? _appleAccountFailureKey(WatchAppleAccountMetadata meta) =>
+      (meta.appleAccountRevision != null ||
+          meta.appleAccountUpdatedAt != null ||
+          meta.appleAccountSeq != null)
+      ? (
+          meta.appleAccountRevision,
+          meta.appleAccountUpdatedAt,
+          meta.appleAccountSeq,
+        )
+      : null;
 
-  bool get hasFailure =>
-      failedRevision != null || failedUpdatedAt != null || failedSeq != null;
-
-  bool get hasAnyState =>
-      snapshot != null || loading || requested || hasFailure;
-
-  bool matchesFailed(WatchAppleAccountMetadata meta) =>
-      hasFailure &&
-      failedRevision == meta.appleAccountRevision &&
-      failedUpdatedAt == meta.appleAccountUpdatedAt &&
-      failedSeq == meta.appleAccountSeq;
-
-  void recordFailure(WatchAppleAccountMetadata meta) {
-    failedRevision = meta.appleAccountRevision;
-    failedUpdatedAt = meta.appleAccountUpdatedAt;
-    failedSeq = meta.appleAccountSeq;
-  }
-
-  void clearFailure() {
-    failedRevision = null;
-    failedUpdatedAt = null;
-    failedSeq = null;
-  }
-
-  bool needsRefresh(WatchAppleAccountMetadata meta) {
+  bool _appleAccountNeedsRefresh(WatchAppleAccountMetadata meta) {
+    final snapshot = _appleAccountCache.snapshot;
     if (snapshot == null) return true;
     if (meta.appleAccountRevision != null &&
-        meta.appleAccountRevision != loadedRevision) {
+        meta.appleAccountRevision != snapshot.revision) {
       return true;
     }
     if (meta.appleAccountUpdatedAt != null &&
-        meta.appleAccountUpdatedAt != loadedUpdatedAt) {
+        meta.appleAccountUpdatedAt != snapshot.updatedAtMs) {
       return true;
     }
-    if (meta.appleAccountSeq != null && meta.appleAccountSeq != loadedSeq) {
+    if (meta.appleAccountSeq != null &&
+        meta.appleAccountSeq != _appleAccountCache.loadedSeq) {
       return true;
     }
     if (meta.appleAccountPhase != null &&
-        meta.appleAccountPhase != loadedPhase) {
+        meta.appleAccountPhase != snapshot.phase) {
       return true;
     }
-    if (meta.appleAccountSignedIn != loadedSignedIn) {
+    if (meta.appleAccountSignedIn != snapshot.signedIn) {
       return true;
     }
     return false;
   }
 
-  void clear() {
-    generation++;
-    snapshot = null;
-    loading = false;
-    requested = false;
-    loadedRevision = -1;
-    loadedUpdatedAt = -1;
-    loadedSeq = null;
-    loadedPhase = null;
-    loadedSignedIn = false;
-    clearFailure();
-    inFlightFetch = null;
-  }
-}
-
-mixin _WatchProviderAccountMixin on _WatchProviderBase {
   void _clearAppleAccountWatchCaches() {
     _watchAccountsCache.clear();
     _watchAccountSyncCache.clear();
@@ -92,27 +49,15 @@ mixin _WatchProviderAccountMixin on _WatchProviderBase {
 
   void _syncAppleAccountState() {
     // 1. Companion Apple Account vault status: INDEPENDENT of Watch pairing/connection!
-    if (!_features.appleAccount) {
-      if (_appleAccountCache.hasAnyState) {
-        _appleAccountCache.clear();
-      }
-    } else {
-      final meta = _observations.watchAppleAccount;
-      if (_appleAccountCache.hasFailure &&
-          !_appleAccountCache.matchesFailed(meta)) {
-        _appleAccountCache.clearFailure();
-      }
-      final shouldRefresh =
-          (_appleAccountCache.snapshot != null ||
-              _appleAccountCache.requested ||
-              meta.companionObserved) &&
-          _appleAccountCache.inFlightFetch == null &&
-          _appleAccountCache.needsRefresh(meta) &&
-          !_appleAccountCache.matchesFailed(meta);
-      if (shouldRefresh) {
-        unawaited(_startAppleAccountFetch());
-      }
-    }
+    final meta = _observations.watchAppleAccount;
+    _syncOfflineCache<AppleAccountCompanionStatus, (int?, int?, int?)>(
+      cache: _appleAccountCache,
+      featureEnabled: _features.appleAccount,
+      observed: meta.companionObserved,
+      failureKey: _appleAccountFailureKey(meta),
+      needsRefresh: () => _appleAccountNeedsRefresh(meta),
+      startFetch: _startAppleAccountFetch,
+    );
 
     // 2. Watch-bound NSSAccountsInfo snapshot (`watchAccounts`).
     _syncDomainCache<WatchAccountsInfoSnapshot>(
@@ -159,84 +104,36 @@ mixin _WatchProviderAccountMixin on _WatchProviderBase {
 
   Future<AppleAccountCompanionStatus?> getAppleAccountState({
     bool force = false,
-  }) {
-    if (_disposed || !_features.appleAccount) return Future.value(null);
-    _appleAccountCache.requested = true;
-    if (force) {
-      _appleAccountCache.clearFailure();
-    }
-    final meta = _observations.watchAppleAccount;
-    if (!force &&
-        _appleAccountCache.snapshot != null &&
-        !_appleAccountCache.needsRefresh(meta)) {
-      return Future.value(_appleAccountCache.snapshot);
-    }
-    final existing = _appleAccountCache.inFlightFetch;
-    if (existing != null && !force) return existing;
-    return _startAppleAccountFetch();
-  }
+  }) => _getOfflineSnapshot<AppleAccountCompanionStatus, (int?, int?, int?)>(
+    cache: _appleAccountCache,
+    featureEnabled: _features.appleAccount,
+    force: force,
+    needsRefresh: () =>
+        _appleAccountNeedsRefresh(_observations.watchAppleAccount),
+    startFetch: _startAppleAccountFetch,
+  );
 
-  Future<AppleAccountCompanionStatus?> _startAppleAccountFetch() {
-    final generation = ++_appleAccountCache.generation;
-    final request = _fetchAppleAccountState(generation);
-    if (generation == _appleAccountCache.generation &&
-        _appleAccountCache.loading) {
-      _appleAccountCache.inFlightFetch = request;
-    }
-    return request;
-  }
-
-  Future<AppleAccountCompanionStatus?> _fetchAppleAccountState(
-    int generation,
-  ) async {
-    final targetMeta = _observations.watchAppleAccount;
-    final wasLoading = _appleAccountCache.loading;
-    _appleAccountCache.loading = true;
-    if (!wasLoading && !_disposed) notifyListeners();
-    var succeeded = false;
-    try {
-      if (_disposed || generation != _appleAccountCache.generation) return null;
-      final fetched = await _bridge.getAppleAccountState();
-      if (_disposed || generation != _appleAccountCache.generation) return null;
-      if (fetched != null) {
-        final currentMeta = _observations.watchAppleAccount;
-        _appleAccountCache.snapshot = fetched;
-        _appleAccountCache.loadedRevision = fetched.revision;
-        _appleAccountCache.loadedUpdatedAt = fetched.updatedAtMs;
-        _appleAccountCache.loadedSeq =
-            currentMeta.appleAccountSeq ?? targetMeta.appleAccountSeq;
-        _appleAccountCache.loadedPhase = fetched.phase;
-        _appleAccountCache.loadedSignedIn = fetched.signedIn;
-        _appleAccountCache.clearFailure();
-        succeeded = true;
-        return fetched;
-      }
-      _appleAccountCache.recordFailure(targetMeta);
-      return _appleAccountCache.snapshot;
-    } finally {
-      if (generation == _appleAccountCache.generation) {
-        if (!succeeded && !_disposed) {
-          _appleAccountCache.recordFailure(targetMeta);
-        }
-        _appleAccountCache.inFlightFetch = null;
-        _appleAccountCache.loading = false;
-        if (!_disposed) {
-          notifyListeners();
-          final currentMeta = _observations.watchAppleAccount;
-          if (_features.appleAccount &&
-              _appleAccountCache.needsRefresh(currentMeta) &&
-              !_appleAccountCache.matchesFailed(currentMeta) &&
-              (currentMeta.appleAccountRevision !=
-                      targetMeta.appleAccountRevision ||
-                  currentMeta.appleAccountUpdatedAt !=
-                      targetMeta.appleAccountUpdatedAt ||
-                  currentMeta.appleAccountSeq != targetMeta.appleAccountSeq)) {
-            unawaited(_startAppleAccountFetch());
-          }
-        }
-      }
-    }
-  }
+  Future<AppleAccountCompanionStatus?> _startAppleAccountFetch() =>
+      _startOfflineFetch<AppleAccountCompanionStatus, (int?, int?, int?)>(
+        cache: _appleAccountCache,
+        fetch: (generation) =>
+            _fetchOfflineSnapshot<
+              AppleAccountCompanionStatus,
+              (int?, int?, int?)
+            >(
+              cache: _appleAccountCache,
+              generation: generation,
+              featureEnabled: () => _features.appleAccount,
+              currentFailureKey: () =>
+                  _appleAccountFailureKey(_observations.watchAppleAccount),
+              currentSeq: () => _observations.watchAppleAccount.appleAccountSeq,
+              getObservedAt: (s) => s.updatedAtMs,
+              fetchFromBridge: _bridge.getAppleAccountState,
+              needsRefresh: () =>
+                  _appleAccountNeedsRefresh(_observations.watchAppleAccount),
+              startFetch: _startAppleAccountFetch,
+            ),
+      );
 
   Future<WatchAccountsInfoSnapshot?> getWatchAccounts({bool force = false}) =>
       _getDomainSnapshot<WatchAccountsInfoSnapshot>(
@@ -320,264 +217,156 @@ mixin _WatchProviderAccountMixin on _WatchProviderBase {
     return (pairId: pairId, epoch: epoch);
   }
 
-  Future<AppleAccountCommandReceipt> refreshWatchAccounts() {
-    if (_disposed ||
-        !_features.appleAccount ||
-        !_observations.device.isConnected) {
-      return Future.value(
-        const AppleAccountCommandReceipt(
-          status: 'UNAVAILABLE',
-          accepted: false,
-          errorCode: 'WATCH_NOT_CONNECTED',
-        ),
+  Future<AppleAccountCommandReceipt> _runCompanionAccountAction(
+    Future<AppleAccountCommandReceipt> Function() action, {
+    bool refreshStateOnAccept = true,
+  }) async {
+    if (_disposed || !_features.appleAccount) {
+      return const AppleAccountCommandReceipt(
+        status: 'UNAVAILABLE',
+        accepted: false,
+        errorCode: 'ACCOUNT_UNAVAILABLE',
       );
     }
-    final session = _activeWatchAccountSession();
-    return _bridge.refreshWatchAccounts(
-      pairId: session.pairId,
-      epoch: session.epoch,
-    );
+    final receipt = await action();
+    if (refreshStateOnAccept && !_disposed && receipt.accepted) {
+      unawaited(getAppleAccountState(force: true));
+    }
+    return receipt;
   }
 
-  Future<AppleAccountCommandReceipt> refreshWatchAnisette() {
+  Future<AppleAccountCommandReceipt> _runConnectedWatchAccountAction(
+    Future<AppleAccountCommandReceipt> Function(
+      ({String? pairId, String? epoch}) session,
+    )
+    action, {
+    bool refreshSyncOnAccept = true,
+  }) async {
     if (_disposed ||
         !_features.appleAccount ||
         !_observations.device.isConnected) {
-      return Future.value(
-        const AppleAccountCommandReceipt(
-          status: 'UNAVAILABLE',
-          accepted: false,
-          errorCode: 'WATCH_NOT_CONNECTED',
-        ),
+      return const AppleAccountCommandReceipt(
+        status: 'UNAVAILABLE',
+        accepted: false,
+        errorCode: 'WATCH_NOT_CONNECTED',
       );
     }
-    final session = _activeWatchAccountSession();
-    return _bridge.refreshWatchAnisette(
-      pairId: session.pairId,
-      epoch: session.epoch,
-    );
+    final receipt = await action(_activeWatchAccountSession());
+    if (refreshSyncOnAccept && !_disposed && receipt.accepted) {
+      unawaited(getWatchAccountSync(force: true));
+    }
+    return receipt;
   }
+
+  Future<AppleAccountCommandReceipt> refreshWatchAccounts() =>
+      _runConnectedWatchAccountAction(
+        (session) => _bridge.refreshWatchAccounts(
+          pairId: session.pairId,
+          epoch: session.epoch,
+        ),
+        refreshSyncOnAccept: false,
+      );
+
+  Future<AppleAccountCommandReceipt> refreshWatchAnisette() =>
+      _runConnectedWatchAccountAction(
+        (session) => _bridge.refreshWatchAnisette(
+          pairId: session.pairId,
+          epoch: session.epoch,
+        ),
+        refreshSyncOnAccept: false,
+      );
 
   Future<AppleAccountCommandReceipt> appleAccountBeginSignIn({
     required String appleId,
     required String password,
     required String anisetteMode,
     String? companionAnisetteUrl,
-  }) async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
-      );
-    }
-    final receipt = await _bridge.appleAccountBeginSignIn(
+  }) => _runCompanionAccountAction(
+    () => _bridge.appleAccountBeginSignIn(
       appleId: appleId,
       password: password,
       anisetteMode: anisetteMode,
       companionAnisetteUrl: companionAnisetteUrl,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getAppleAccountState(force: true));
-    }
-    return receipt;
-  }
+    ),
+  );
 
-  Future<AppleAccountCommandReceipt> appleAccountTriggerTwoFactor() async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
+  Future<AppleAccountCommandReceipt> appleAccountTriggerTwoFactor() =>
+      _runCompanionAccountAction(
+        _bridge.appleAccountTriggerTwoFactor,
+        refreshStateOnAccept: false,
       );
-    }
-    return _bridge.appleAccountTriggerTwoFactor();
-  }
 
   Future<AppleAccountCommandReceipt> appleAccountSubmitTwoFactorCode(
     String code,
-  ) async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
-      );
-    }
-    final receipt = await _bridge.appleAccountSubmitTwoFactorCode(code);
-    if (!_disposed && receipt.accepted) {
-      unawaited(getAppleAccountState(force: true));
-    }
-    return receipt;
-  }
+  ) => _runCompanionAccountAction(
+    () => _bridge.appleAccountSubmitTwoFactorCode(code),
+  );
 
-  Future<AppleAccountCommandReceipt> appleAccountRequestSmsCode(
-    int phoneId,
-  ) async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
+  Future<AppleAccountCommandReceipt> appleAccountRequestSmsCode(int phoneId) =>
+      _runCompanionAccountAction(
+        () => _bridge.appleAccountRequestSmsCode(phoneId),
+        refreshStateOnAccept: false,
       );
-    }
-    return _bridge.appleAccountRequestSmsCode(phoneId);
-  }
 
   Future<AppleAccountCommandReceipt> appleAccountSubmitSmsCode({
     required int phoneId,
     required String code,
-  }) async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
-      );
-    }
-    final receipt = await _bridge.appleAccountSubmitSmsCode(
-      phoneId: phoneId,
-      code: code,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getAppleAccountState(force: true));
-    }
-    return receipt;
-  }
+  }) => _runCompanionAccountAction(
+    () => _bridge.appleAccountSubmitSmsCode(phoneId: phoneId, code: code),
+  );
 
-  Future<AppleAccountCommandReceipt> appleAccountCancelSignIn() async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
-      );
-    }
-    final receipt = await _bridge.appleAccountCancelSignIn();
-    if (!_disposed && receipt.accepted) {
-      unawaited(getAppleAccountState(force: true));
-    }
-    return receipt;
-  }
+  Future<AppleAccountCommandReceipt> appleAccountCancelSignIn() =>
+      _runCompanionAccountAction(_bridge.appleAccountCancelSignIn);
 
   Future<AppleAccountCommandReceipt> appleAccountSignOut({
     bool removeFromWatch = false,
-  }) async {
-    if (_disposed || !_features.appleAccount) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'ACCOUNT_UNAVAILABLE',
-      );
-    }
-    final receipt = await _bridge.appleAccountSignOut(
-      removeFromWatch: removeFromWatch,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getAppleAccountState(force: true));
-    }
-    return receipt;
-  }
+  }) => _runCompanionAccountAction(
+    () => _bridge.appleAccountSignOut(removeFromWatch: removeFromWatch),
+  );
 
   Future<AppleAccountCommandReceipt> syncWatchAppleAccount({
     required String accountType,
     bool skipInventoryCheck = false,
     String? rawPassword,
-  }) async {
-    if (_disposed ||
-        !_features.appleAccount ||
-        !_observations.device.isConnected) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'WATCH_NOT_CONNECTED',
-      );
-    }
-    final session = _activeWatchAccountSession();
-    final receipt = await _bridge.syncWatchAppleAccount(
+  }) => _runConnectedWatchAccountAction(
+    (session) => _bridge.syncWatchAppleAccount(
       accountType: accountType,
       skipInventoryCheck: skipInventoryCheck,
       rawPassword: rawPassword,
       pairId: session.pairId,
       epoch: session.epoch,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getWatchAccountSync(force: true));
-    }
-    return receipt;
-  }
+    ),
+  );
 
   Future<AppleAccountCommandReceipt> deleteWatchAppleAccount({
     required String accountType,
-  }) async {
-    if (_disposed ||
-        !_features.appleAccount ||
-        !_observations.device.isConnected) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'WATCH_NOT_CONNECTED',
-      );
-    }
-    final session = _activeWatchAccountSession();
-    final receipt = await _bridge.deleteWatchAppleAccount(
+  }) => _runConnectedWatchAccountAction(
+    (session) => _bridge.deleteWatchAppleAccount(
       accountType: accountType,
       pairId: session.pairId,
       epoch: session.epoch,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getWatchAccountSync(force: true));
-    }
-    return receipt;
-  }
+    ),
+  );
 
   Future<AppleAccountCommandReceipt> respondWatchAccountPrompt({
     required String promptIdn,
     required String credential,
-  }) async {
-    if (_disposed ||
-        !_features.appleAccount ||
-        !_observations.device.isConnected) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'WATCH_NOT_CONNECTED',
-      );
-    }
-    final session = _activeWatchAccountSession();
-    final receipt = await _bridge.respondWatchAccountPrompt(
+  }) => _runConnectedWatchAccountAction(
+    (session) => _bridge.respondWatchAccountPrompt(
       promptIdn: promptIdn,
       credential: credential,
       pairId: session.pairId,
       epoch: session.epoch,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getWatchAccountSync(force: true));
-    }
-    return receipt;
-  }
+    ),
+  );
 
   Future<AppleAccountCommandReceipt> cancelWatchAccountPrompt({
     required String promptIdn,
-  }) async {
-    if (_disposed ||
-        !_features.appleAccount ||
-        !_observations.device.isConnected) {
-      return const AppleAccountCommandReceipt(
-        status: 'UNAVAILABLE',
-        accepted: false,
-        errorCode: 'WATCH_NOT_CONNECTED',
-      );
-    }
-    final session = _activeWatchAccountSession();
-    final receipt = await _bridge.cancelWatchAccountPrompt(
+  }) => _runConnectedWatchAccountAction(
+    (session) => _bridge.cancelWatchAccountPrompt(
       promptIdn: promptIdn,
       pairId: session.pairId,
       epoch: session.epoch,
-    );
-    if (!_disposed && receipt.accepted) {
-      unawaited(getWatchAccountSync(force: true));
-    }
-    return receipt;
-  }
+    ),
+  );
 }

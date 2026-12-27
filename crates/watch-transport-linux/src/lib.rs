@@ -11,6 +11,7 @@ mod backend;
 mod health;
 #[cfg(all(test, not(target_os = "windows")))]
 mod rtl8852ce;
+mod staged_upload;
 mod staging_fs;
 mod state;
 mod wallet_staging;

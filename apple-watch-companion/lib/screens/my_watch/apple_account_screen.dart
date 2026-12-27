@@ -10,6 +10,7 @@ import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'apple_account_dialogs.dart';
+import 'apple_account_sections.dart';
 import 'watch_app_ui_helpers.dart';
 
 typedef _AppleAccountSlice = ({
@@ -169,6 +170,23 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
     });
   }
 
+  Future<void> _runAccountCommand(
+    Future<AppleAccountCommandReceipt> Function() command,
+  ) async {
+    final s = Strings.of(context);
+    setState(() => _submitting = true);
+    AppleAccountCommandReceipt receipt;
+    try {
+      receipt = await command();
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
+    if (!mounted) return;
+    _reportReceipt(receipt, s);
+  }
+
   Future<void> _submitSignIn() async {
     final provider = context.read<WatchProvider>();
     final watchDirectUnavailable =
@@ -207,14 +225,20 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
       _bannerMessage = null;
       _bannerIsError = false;
     });
-    final receipt = await provider.appleAccountBeginSignIn(
-      appleId: appleId,
-      password: password,
-      anisetteMode: _anisetteMode,
-      companionAnisetteUrl: companionUrl,
-    );
+    AppleAccountCommandReceipt receipt;
+    try {
+      receipt = await provider.appleAccountBeginSignIn(
+        appleId: appleId,
+        password: password,
+        anisetteMode: _anisetteMode,
+        companionAnisetteUrl: companionUrl,
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _submitting = false);
+      }
+    }
     if (!mounted) return;
-    setState(() => _submitting = false);
     _reportReceipt(receipt, s);
   }
 
@@ -225,26 +249,20 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
       watchConnected: watchConnected,
     );
     if (choice == null || !choice.confirmed || !mounted) return;
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final receipt = await context.read<WatchProvider>().appleAccountSignOut(
-      removeFromWatch: choice.removeFromWatch,
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().appleAccountSignOut(
+        removeFromWatch: choice.removeFromWatch,
+      ),
     );
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
   }
 
   Future<void> _handleSyncMedia() async {
     if (_submitting) return;
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final receipt = await context.read<WatchProvider>().syncWatchAppleAccount(
-      accountType: kAppleAccountTypeItunesStore,
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().syncWatchAppleAccount(
+        accountType: kAppleAccountTypeItunesStore,
+      ),
     );
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
   }
 
   Future<void> _handleSyncICloud(AppleAccountCompanionStatus status) async {
@@ -254,15 +272,12 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
       rawPassword = await showAppleAccountRawPasswordDialog(context);
       if (rawPassword == null || rawPassword.isEmpty || !mounted) return;
     }
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final receipt = await context.read<WatchProvider>().syncWatchAppleAccount(
-      accountType: kAppleAccountTypeAppleAccount,
-      rawPassword: rawPassword,
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().syncWatchAppleAccount(
+        accountType: kAppleAccountTypeAppleAccount,
+        rawPassword: rawPassword,
+      ),
     );
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
   }
 
   Future<void> _handleRemoveFromWatch(
@@ -275,62 +290,39 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
       hasICloudAccount: watchAccounts?.iCloudAccount != null,
     );
     if (targetType == null || !mounted) return;
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final receipt = await context.read<WatchProvider>().deleteWatchAppleAccount(
-      accountType: targetType,
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().deleteWatchAppleAccount(
+        accountType: targetType,
+      ),
     );
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
   }
 
   Future<void> _handleRespondPrompt(String promptIdn) async {
     if (_submitting) return;
     final credential = await showWatchAccountPromptRespondDialog(context);
     if (credential == null || credential.isEmpty || !mounted) return;
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final receipt = await context
-        .read<WatchProvider>()
-        .respondWatchAccountPrompt(
-          promptIdn: promptIdn,
-          credential: credential,
-        );
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().respondWatchAccountPrompt(
+        promptIdn: promptIdn,
+        credential: credential,
+      ),
+    );
   }
 
   Future<void> _handleCancelPrompt(String promptIdn) async {
     if (_submitting) return;
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final receipt = await context
-        .read<WatchProvider>()
-        .cancelWatchAccountPrompt(promptIdn: promptIdn);
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().cancelWatchAccountPrompt(
+        promptIdn: promptIdn,
+      ),
+    );
   }
 
   Future<void> _handleRefreshWatchAccounts() async {
     if (_submitting) return;
-    final s = Strings.of(context);
-    setState(() => _submitting = true);
-    final provider = context.read<WatchProvider>();
-    final receipt = await provider.refreshWatchAccounts();
-    if (!mounted) return;
-    setState(() => _submitting = false);
-    _reportReceipt(receipt, s);
-  }
-
-  String _formatAccountTypeLabel(String? accountType, AppLocalizations s) {
-    return switch (accountType) {
-      kAppleAccountTypeItunesStore => s.appleAccountMediaPurchasesRow,
-      kAppleAccountTypeAppleAccount => s.appleAccountICloudRow,
-      _ => s.appleAccountTitle,
-    };
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().refreshWatchAccounts(),
+    );
   }
 
   String _formatAuthTypeLabel(String? authType) {
@@ -469,21 +461,21 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
             IosListSection(
               header: s.appleAccountTokenReadinessSection,
               children: [
-                _TokenReadinessRow(
+                AppleAccountTokenReadinessRow(
                   key: const ValueKey('apple_account_token_pet_row'),
                   title: s.appleAccountTokenMediaPurchases,
                   ready: status!.hasPet,
                   readyLabel: s.appleAccountTokenReady,
                   missingLabel: s.appleAccountTokenMissing,
                 ),
-                _TokenReadinessRow(
+                AppleAccountTokenReadinessRow(
                   key: const ValueKey('apple_account_token_icloud_row'),
                   title: s.appleAccountTokenICloud,
                   ready: status.hasPlt && status.hasIdmsData,
                   readyLabel: s.appleAccountTokenReady,
                   missingLabel: s.appleAccountTokenMissing,
                 ),
-                _TokenReadinessRow(
+                AppleAccountTokenReadinessRow(
                   key: const ValueKey('apple_account_token_passbook_row'),
                   title: s.appleAccountTokenPassbook,
                   ready: status.hasPassbookAuth,
@@ -527,478 +519,55 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
                   ),
                 ],
               ),
-            _buildSignInFormSection(s, connected: slice.connected, busy: authBusy),
+            AppleAccountSignInFormSection(
+              strings: s,
+              anisetteMode: _anisetteMode,
+              connected: slice.connected,
+              busy: authBusy,
+              obscurePassword: _obscurePassword,
+              urlValidationError: _urlValidationError,
+              emailController: _emailController,
+              passwordController: _passwordController,
+              anisetteUrlController: _anisetteUrlController,
+              onAnisetteModeChanged: (value) {
+                setState(() {
+                  _anisetteMode = value;
+                  _urlValidationError = null;
+                });
+              },
+              onAnisetteUrlChanged: () {
+                if (_urlValidationError != null) {
+                  setState(() => _urlValidationError = null);
+                }
+              },
+              onTogglePasswordVisibility: () {
+                setState(() => _obscurePassword = !_obscurePassword);
+              },
+              onSubmit: () => unawaited(_submitSignIn()),
+            ),
           ],
 
           // -----------------------------------------------------------------
           // Card 2: Apple Watch Accounts (`NSSAccountsInfo` + `accountssync`)
           // -----------------------------------------------------------------
-          if (!slice.connected)
-            WatchStatusBanner(
-              key: const ValueKey('apple_account_watch_offline_banner'),
-              icon: CupertinoIcons.wifi_slash,
-              tint: IosColors.systemOrange,
-              text: s.appleAccountWatchConnectHint,
-            )
-          else ...[
-            if (syncState != null && syncState.hasPendingPrompt)
-              _buildActivePromptSection(s, syncState, disabled: authBusy),
-            if (syncState != null &&
-                syncState.state == WatchAccountSyncPhase.syncing)
-              WatchStatusBanner(
-                key: const ValueKey('apple_account_syncing_banner'),
-                icon: CupertinoIcons.arrow_2_circlepath,
-                tint: IosColors.systemBlue,
-                leading: const CupertinoActivityIndicator(radius: 8),
-                text: s.appleAccountSyncStateSyncing,
-              ),
-            if (syncState != null &&
-                syncState.state == WatchAccountSyncPhase.synced)
-              WatchStatusBanner(
-                key: const ValueKey('apple_account_synced_banner'),
-                icon: CupertinoIcons.checkmark_circle_fill,
-                tint: IosColors.systemGreen,
-                text: s.appleAccountSyncStateSynced,
-              ),
-            if (syncState != null &&
-                syncState.state == WatchAccountSyncPhase.failed)
-              WatchStatusBanner(
-                key: const ValueKey('apple_account_sync_failed_banner'),
-                icon: CupertinoIcons.exclamationmark_triangle_fill,
-                tint: IosColors.systemRed,
-                text: s.appleAccountSyncStateFailed(
-                  syncState.lastErrorReason ??
-                      syncState.lastErrorDomain ??
-                      'FAILED',
-                ),
-              ),
-            IosListSection(
-              header: s.appleAccountWatchSection,
-              children: [
-                IosListTile(
-                  key: const ValueKey('apple_account_watch_icloud_row'),
-                  icon: CupertinoIcons.cloud_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.appleAccountICloudRow,
-                  showChevron: false,
-                  trailingText: slice.watchAccounts?.iCloudAccount != null
-                      ? s.appleAccountWatchPresent
-                      : s.appleAccountWatchNotSignedIn,
-                ),
-                IosListTile(
-                  key: const ValueKey('apple_account_watch_media_row'),
-                  icon: CupertinoIcons.bag_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.appleAccountMediaPurchasesRow,
-                  showChevron: false,
-                  trailingText: slice.watchAccounts?.mediaAccount != null
-                      ? s.appleAccountWatchPresent
-                      : s.appleAccountWatchNotSignedIn,
-                ),
-              ],
-            ),
-            IosListSection(
-              header: s.appleAccountWatchHardwareSection,
-              children: [
-                _TokenReadinessRow(
-                  key: const ValueKey('apple_account_watch_akdevice_row'),
-                  title: s.appleAccountWatchAkDeviceRow,
-                  ready: slice.watchAccounts?.watchDevicePresent == true,
-                  readyLabel: s.appleAccountTokenReady,
-                  missingLabel: s.appleAccountTokenMissing,
-                ),
-                _TokenReadinessRow(
-                  key: const ValueKey('apple_account_watch_anisette_row'),
-                  title: s.appleAccountWatchHardwareAnisetteRow,
-                  ready: slice.watchAccounts?.anisettePresent == true,
-                  readyLabel: s.appleAccountTokenReady,
-                  missingLabel: s.appleAccountTokenMissing,
-                ),
-              ],
-            ),
-            IosListSection(
-              children: [
-                IosListTile(
-                  key: const ValueKey('apple_account_sync_media_button'),
-                  icon: CupertinoIcons.bag_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.appleAccountSyncMediaButton,
-                  isAccentAction: true,
-                  showChevron: false,
-                  enabled:
-                      !authBusy &&
-                      !isSyncing &&
-                      (status?.canSyncITunesStore == true),
-                  onTap: () => unawaited(_handleSyncMedia()),
-                ),
-                IosListTile(
-                  key: const ValueKey('apple_account_sync_icloud_button'),
-                  icon: CupertinoIcons.cloud_upload_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.appleAccountSyncICloudButton,
-                  isAccentAction: true,
-                  showChevron: false,
-                  enabled: !authBusy && !isSyncing && signedIn,
-                  onTap: status == null
-                      ? null
-                      : () => unawaited(_handleSyncICloud(status)),
-                ),
-                IosListTile(
-                  key: const ValueKey('apple_account_refresh_watch_button'),
-                  icon: CupertinoIcons.refresh,
-                  iconBackgroundColor: IosColors.systemGray,
-                  title: s.appleAccountRefreshWatchAccounts,
-                  showChevron: false,
-                  enabled: !authBusy && !isSyncing,
-                  onTap: () => unawaited(_handleRefreshWatchAccounts()),
-                ),
-                IosListTile(
-                  key: const ValueKey('apple_account_remove_watch_button'),
-                  icon: CupertinoIcons.trash_fill,
-                  iconBackgroundColor: IosColors.systemRed,
-                  title: s.appleAccountRemoveFromWatchButton,
-                  isDestructive: true,
-                  showChevron: false,
-                  enabled: !authBusy && !isSyncing,
-                  onTap: () =>
-                      unawaited(_handleRemoveFromWatch(slice.watchAccounts)),
-                ),
-              ],
-            ),
-          ],
+          AppleAccountWatchSection(
+            strings: s,
+            connected: slice.connected,
+            signedIn: signedIn,
+            authBusy: authBusy,
+            status: status,
+            watchAccounts: slice.watchAccounts,
+            syncState: syncState,
+            onSyncMedia: () => unawaited(_handleSyncMedia()),
+            onSyncICloud: (st) => unawaited(_handleSyncICloud(st)),
+            onRefreshWatchAccounts: () =>
+                unawaited(_handleRefreshWatchAccounts()),
+            onRemoveFromWatch: (accts) =>
+                unawaited(_handleRemoveFromWatch(accts)),
+            onCancelPrompt: (idn) => unawaited(_handleCancelPrompt(idn)),
+            onRespondPrompt: (idn) => unawaited(_handleRespondPrompt(idn)),
+          ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSignInFormSection(
-    AppLocalizations s, {
-    required bool connected,
-    required bool busy,
-  }) {
-    final watchDirectUnavailable =
-        _anisetteMode == kAnisetteModeWatchDirect && !connected;
-    return IosListSection(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                s.appleAccountAnisetteModeLabel,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 8),
-              CupertinoSlidingSegmentedControl<String>(
-                key: const ValueKey('apple_account_anisette_mode_control'),
-                groupValue: _anisetteMode,
-                children: {
-                  kAnisetteModeWatchDirect: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(
-                      s.appleAccountAnisetteWatchHardware,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
-                  kAnisetteModeCompanionProxied: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(
-                      s.appleAccountAnisetteCompanionProxied,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
-                },
-                onValueChanged: busy
-                    ? (_) {}
-                    : (value) {
-                        if (value == null) return;
-                        setState(() {
-                          _anisetteMode = value;
-                          _urlValidationError = null;
-                        });
-                      },
-              ),
-              if (watchDirectUnavailable) ...[
-                const SizedBox(height: 8),
-                Text(
-                  s.appleAccountWatchRequiredForHardwareAnisette,
-                  key: const ValueKey('apple_account_watch_direct_hint'),
-                  style: const TextStyle(
-                    color: IosColors.systemOrange,
-                    fontSize: 12.5,
-                  ),
-                ),
-              ],
-              if (_anisetteMode == kAnisetteModeCompanionProxied) ...[
-                const SizedBox(height: 12),
-                Text(
-                  s.appleAccountAnisetteUrlLabel,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 13,
-                  ),
-                ),
-                const SizedBox(height: 6),
-                CupertinoTextField(
-                  key: const ValueKey('apple_account_anisette_url_field'),
-                  controller: _anisetteUrlController,
-                  enabled: !busy,
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  autofillHints: null,
-                  placeholder: s.appleAccountAnisetteUrlPlaceholder,
-                  placeholderStyle: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 15,
-                  ),
-                  style: const TextStyle(color: IosColors.label, fontSize: 15),
-                  decoration: BoxDecoration(
-                    color: IosColors.searchFieldBackground,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: _urlValidationError != null
-                          ? IosColors.systemRed
-                          : IosColors.separator,
-                      width: 0.5,
-                    ),
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  onChanged: (_) {
-                    if (_urlValidationError != null) {
-                      setState(() => _urlValidationError = null);
-                    }
-                  },
-                ),
-                if (_urlValidationError != null) ...[
-                  const SizedBox(height: 6),
-                  Text(
-                    _urlValidationError!,
-                    key: const ValueKey('apple_account_anisette_url_error'),
-                    style: const TextStyle(
-                      color: IosColors.systemRed,
-                      fontSize: 12.5,
-                    ),
-                  ),
-                ],
-              ],
-              const SizedBox(height: 12),
-              Text(
-                s.appleAccountEmailLabel,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 6),
-              CupertinoTextField(
-                key: const ValueKey('apple_account_email_field'),
-                controller: _emailController,
-                enabled: !busy,
-                keyboardType: TextInputType.emailAddress,
-                autocorrect: false,
-                enableSuggestions: false,
-                autofillHints: null,
-                placeholder: s.appleAccountEmailPlaceholder,
-                placeholderStyle: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
-                ),
-                style: const TextStyle(color: IosColors.label, fontSize: 15),
-                decoration: BoxDecoration(
-                  color: IosColors.searchFieldBackground,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: IosColors.separator, width: 0.5),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Text(
-                s.appleAccountPasswordLabel,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 13,
-                ),
-              ),
-              const SizedBox(height: 6),
-              CupertinoTextField(
-                key: const ValueKey('apple_account_password_field'),
-                controller: _passwordController,
-                enabled: !busy,
-                obscureText: _obscurePassword,
-                autocorrect: false,
-                enableSuggestions: false,
-                autofillHints: null,
-                placeholder: s.appleAccountPasswordPlaceholder,
-                placeholderStyle: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
-                ),
-                style: const TextStyle(color: IosColors.label, fontSize: 15),
-                decoration: BoxDecoration(
-                  color: IosColors.searchFieldBackground,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: IosColors.separator, width: 0.5),
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                suffix: CupertinoButton(
-                  key: const ValueKey('apple_account_password_visibility_toggle'),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(36, 36),
-                  onPressed: () =>
-                      setState(() => _obscurePassword = !_obscurePassword),
-                  child: Icon(
-                    _obscurePassword
-                        ? CupertinoIcons.eye
-                        : CupertinoIcons.eye_slash,
-                    size: 18,
-                    color: IosColors.secondaryLabel,
-                  ),
-                ),
-                onSubmitted: (busy || watchDirectUnavailable)
-                    ? null
-                    : (_) => unawaited(_submitSignIn()),
-              ),
-              const SizedBox(height: 14),
-              CupertinoButton.filled(
-                key: const ValueKey('apple_account_sign_in_button'),
-                onPressed: (busy || watchDirectUnavailable)
-                    ? null
-                    : () => unawaited(_submitSignIn()),
-                child: Text(
-                  busy ? s.appleAccountSigningIn : s.appleAccountSignInButton,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildActivePromptSection(
-    AppLocalizations s,
-    WatchAccountSyncState syncState, {
-    required bool disabled,
-  }) {
-    final promptIdn = syncState.pendingPromptIdn!;
-    final accountLabel = _formatAccountTypeLabel(
-      syncState.pendingPromptAccountType,
-      s,
-    );
-    return IosListSection(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  const Icon(
-                    CupertinoIcons.exclamationmark_circle_fill,
-                    color: IosColors.systemOrange,
-                    size: 18,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      s.appleAccountPromptBanner(accountLabel),
-                      key: const ValueKey('apple_account_prompt_banner_text'),
-                      style: const TextStyle(
-                        color: IosColors.label,
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: CupertinoButton(
-                      key: const ValueKey('apple_account_prompt_cancel_button'),
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      color: IosColors.tertiarySystemBackground,
-                      onPressed: disabled
-                          ? null
-                          : () => unawaited(_handleCancelPrompt(promptIdn)),
-                      child: Text(
-                        s.cancel,
-                        style: const TextStyle(
-                          color: IosColors.label,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: CupertinoButton.filled(
-                      key: const ValueKey(
-                        'apple_account_prompt_respond_button',
-                      ),
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      onPressed: disabled
-                          ? null
-                          : () => unawaited(_handleRespondPrompt(promptIdn)),
-                      child: Text(
-                        s.appleAccountPromptRespondButton,
-                        style: const TextStyle(fontSize: 15),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TokenReadinessRow extends StatelessWidget {
-  final String title;
-  final bool ready;
-  final String readyLabel;
-  final String missingLabel;
-
-  const _TokenReadinessRow({
-    super.key,
-    required this.title,
-    required this.ready,
-    required this.readyLabel,
-    required this.missingLabel,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return IosListTile(
-      title: title,
-      showChevron: false,
-      trailingText: ready ? readyLabel : missingLabel,
-      trailing: Icon(
-        ready ? CupertinoIcons.check_mark : CupertinoIcons.minus,
-        size: 16,
-        color: ready ? IosColors.systemGreen : IosColors.secondaryLabel,
       ),
     );
   }

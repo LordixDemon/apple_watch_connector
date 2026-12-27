@@ -1,119 +1,41 @@
 part of 'watch_provider.dart';
 
-/// Offline-capable cache for Watch + local host network readiness so probe results
-/// survive Watch disconnects cleanly (mirroring `_AppleAccountCompanionCache`).
-final class _WatchReadinessCache {
-  WatchReadinessSnapshot? snapshot;
-  bool loading = false;
-  bool requested = false;
-  int generation = 0;
-  int loadedRevision = -1;
-  int loadedObservedAt = -1;
-  int? loadedSeq;
-  int loadedLastProbeAt = -1;
-  bool loadedPasscodeKnown = false;
-  bool? loadedHasPasscodeSet;
-  bool loadedProxyAck = false;
-  bool loadedLive = false;
-  int? failedRevision;
-  int? failedObservedAt;
-  int? failedSeq;
-  int? failedLastProbeAt;
-  bool? failedLive;
-  Future<WatchReadinessSnapshot?>? inFlightFetch;
+mixin _WatchProviderWalletMixin on _WatchProviderBase {
+  (int?, int?, int?, int) _watchReadinessFailureKey(
+    WatchReadinessMetadata meta,
+  ) => (meta.revision, meta.observedAt, meta.seq, meta.lastProbeAt);
 
-  bool get hasFailure =>
-      failedRevision != null ||
-      failedObservedAt != null ||
-      failedSeq != null ||
-      failedLastProbeAt != null ||
-      failedLive != null;
-
-  bool get hasAnyState =>
-      snapshot != null || loading || requested || hasFailure;
-
-  bool matchesFailed(WatchReadinessMetadata meta, bool connected) =>
-      hasFailure &&
-      failedRevision == meta.revision &&
-      failedObservedAt == meta.observedAt &&
-      failedSeq == meta.seq &&
-      failedLastProbeAt == meta.lastProbeAt &&
-      failedLive == connected;
-
-  void recordFailure(WatchReadinessMetadata meta, bool connected) {
-    failedRevision = meta.revision;
-    failedObservedAt = meta.observedAt;
-    failedSeq = meta.seq;
-    failedLastProbeAt = meta.lastProbeAt;
-    failedLive = connected;
-  }
-
-  void clearFailure() {
-    failedRevision = null;
-    failedObservedAt = null;
-    failedSeq = null;
-    failedLastProbeAt = null;
-    failedLive = null;
-  }
-
-  bool needsRefresh(WatchReadinessMetadata meta, bool connected) {
+  bool _watchReadinessNeedsRefresh(
+    WatchReadinessMetadata meta,
+    bool connected,
+  ) {
+    final snapshot = _watchReadinessCache.snapshot;
     if (snapshot == null) return true;
-    if (meta.revision != null && meta.revision != loadedRevision) {
+    if (meta.revision != null && meta.revision != snapshot.revision) {
       return true;
     }
-    if (meta.observedAt != null && meta.observedAt != loadedObservedAt) {
+    if (meta.observedAt != null &&
+        meta.observedAt != _watchReadinessCache.loadedObservedAt) {
       return true;
     }
-    if (meta.seq != null && meta.seq != loadedSeq) {
+    if (meta.seq != null && meta.seq != _watchReadinessCache.loadedSeq) {
       return true;
     }
-    if (meta.lastProbeAt != loadedLastProbeAt) {
+    if (meta.lastProbeAt != snapshot.lastProbeAtMs) {
       return true;
     }
-    if (meta.passcodeKnown != loadedPasscodeKnown ||
-        meta.hasPasscodeSet != loadedHasPasscodeSet ||
-        meta.proxyAck != loadedProxyAck) {
+    if (meta.passcodeKnown != snapshot.passcodeKnown ||
+        meta.hasPasscodeSet != snapshot.hasPasscodeSet ||
+        meta.proxyAck != snapshot.proxyAnnouncementAcknowledged) {
       return true;
     }
     final liveExpected = connected && meta.pair != null && meta.epoch != null;
-    if (liveExpected != loadedLive) {
+    if (liveExpected != snapshot.live) {
       return true;
     }
     return false;
   }
 
-  void downgradeToOffline() {
-    if (snapshot != null && snapshot!.live) {
-      snapshot = snapshot!.withoutWatchState();
-    }
-    loadedLive = false;
-    loadedPasscodeKnown = false;
-    loadedHasPasscodeSet = null;
-    loadedProxyAck = false;
-    if (failedLive == true) {
-      clearFailure();
-    }
-  }
-
-  void clear() {
-    generation++;
-    snapshot = null;
-    loading = false;
-    requested = false;
-    loadedRevision = -1;
-    loadedObservedAt = -1;
-    loadedSeq = null;
-    loadedLastProbeAt = -1;
-    loadedPasscodeKnown = false;
-    loadedHasPasscodeSet = null;
-    loadedProxyAck = false;
-    loadedLive = false;
-    clearFailure();
-    inFlightFetch = null;
-  }
-}
-
-mixin _WatchProviderWalletMixin on _WatchProviderBase {
   void _abortActiveWalletUpload({required bool resetSessionRefs}) {
     if (_watchWalletLocalUpload.isBusy ||
         _watchWalletLocalUpload.stage == WatchWalletLocalUploadStage.queued) {
@@ -183,31 +105,22 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
     );
 
     // 2. Offline-capable Watch & Network Readiness cache (NEVER wiped on disconnect!).
-    if (!_features.watchWallet) {
-      if (_watchReadinessCache.hasAnyState) {
-        _watchReadinessCache.clear();
-      }
-      return;
-    }
     final connected = _observations.device.isConnected;
-    if (!connected && _watchReadinessCache.snapshot?.live == true) {
-      _watchReadinessCache.downgradeToOffline();
-    }
     final meta = _observations.watchReadiness;
-    if (_watchReadinessCache.hasFailure &&
-        !_watchReadinessCache.matchesFailed(meta, connected)) {
-      _watchReadinessCache.clearFailure();
-    }
-    final shouldRefresh =
-        (_watchReadinessCache.snapshot != null ||
-            _watchReadinessCache.requested ||
-            meta.observed) &&
-        _watchReadinessCache.inFlightFetch == null &&
-        _watchReadinessCache.needsRefresh(meta, connected) &&
-        !_watchReadinessCache.matchesFailed(meta, connected);
-    if (shouldRefresh) {
-      unawaited(_startWatchReadinessFetch());
-    }
+    _syncOfflineCache<WatchReadinessSnapshot, (int?, int?, int?, int)>(
+      cache: _watchReadinessCache,
+      featureEnabled: _features.watchWallet,
+      observed: meta.observed,
+      failureKey: _watchReadinessFailureKey(meta),
+      failureLive: connected,
+      beforeCheck: () {
+        if (!connected && _watchReadinessCache.snapshot?.live == true) {
+          _watchReadinessCache.downgradeToOffline();
+        }
+      },
+      needsRefresh: () => _watchReadinessNeedsRefresh(meta, connected),
+      startFetch: _startWatchReadinessFetch,
+    );
   }
 
   WatchWalletMetadata get watchWalletMetadata => _observations.watchWallet;
@@ -264,103 +177,46 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
         ),
       );
 
-  Future<WatchReadinessSnapshot?> getWatchReadinessState({bool force = false}) {
-    if (_disposed || !_features.watchWallet) return Future.value(null);
-    _watchReadinessCache.requested = true;
-    if (force) {
-      _watchReadinessCache.clearFailure();
-    }
-    final meta = _observations.watchReadiness;
-    final connected = _observations.device.isConnected;
-    if (!force &&
-        _watchReadinessCache.snapshot != null &&
-        !_watchReadinessCache.needsRefresh(meta, connected)) {
-      return Future.value(_watchReadinessCache.snapshot);
-    }
-    final existing = _watchReadinessCache.inFlightFetch;
-    if (existing != null && !force) return existing;
-    return _startWatchReadinessFetch();
-  }
+  Future<WatchReadinessSnapshot?> getWatchReadinessState({
+    bool force = false,
+  }) => _getOfflineSnapshot<WatchReadinessSnapshot, (int?, int?, int?, int)>(
+    cache: _watchReadinessCache,
+    featureEnabled: _features.watchWallet,
+    force: force,
+    needsRefresh: () => _watchReadinessNeedsRefresh(
+      _observations.watchReadiness,
+      _observations.device.isConnected,
+    ),
+    startFetch: _startWatchReadinessFetch,
+  );
 
-  Future<WatchReadinessSnapshot?> _startWatchReadinessFetch() {
-    final generation = ++_watchReadinessCache.generation;
-    final request = _fetchWatchReadinessState(generation);
-    if (generation == _watchReadinessCache.generation &&
-        _watchReadinessCache.loading) {
-      _watchReadinessCache.inFlightFetch = request;
-    }
-    return request;
-  }
-
-  Future<WatchReadinessSnapshot?> _fetchWatchReadinessState(
-    int generation,
-  ) async {
-    final targetMeta = _observations.watchReadiness;
-    final targetConnected = _observations.device.isConnected;
-    final wasLoading = _watchReadinessCache.loading;
-    _watchReadinessCache.loading = true;
-    if (!wasLoading && !_disposed) notifyListeners();
-    var succeeded = false;
-    try {
-      if (_disposed || generation != _watchReadinessCache.generation) {
-        return null;
-      }
-      final fetched = await _bridge.getWatchReadinessState();
-      if (_disposed || generation != _watchReadinessCache.generation) {
-        return null;
-      }
-      if (fetched != null) {
-        final effective = _observations.device.isConnected
-            ? fetched
-            : fetched.withoutWatchState();
-        final currentMeta = _observations.watchReadiness;
-        _watchReadinessCache.snapshot = effective;
-        _watchReadinessCache.loadedRevision = effective.revision;
-        _watchReadinessCache.loadedObservedAt = effective.updatedAtMs;
-        _watchReadinessCache.loadedSeq = currentMeta.seq ?? targetMeta.seq;
-        _watchReadinessCache.loadedLastProbeAt = effective.lastProbeAtMs;
-        _watchReadinessCache.loadedPasscodeKnown = effective.passcodeKnown;
-        _watchReadinessCache.loadedHasPasscodeSet = effective.hasPasscodeSet;
-        _watchReadinessCache.loadedProxyAck =
-            effective.proxyAnnouncementAcknowledged;
-        _watchReadinessCache.loadedLive = effective.live;
-        _watchReadinessCache.clearFailure();
-        succeeded = true;
-        return effective;
-      }
-      _watchReadinessCache.recordFailure(targetMeta, targetConnected);
-      return _watchReadinessCache.snapshot;
-    } finally {
-      if (generation == _watchReadinessCache.generation) {
-        if (!succeeded && !_disposed) {
-          _watchReadinessCache.recordFailure(targetMeta, targetConnected);
-        }
-        _watchReadinessCache.inFlightFetch = null;
-        _watchReadinessCache.loading = false;
-        if (!_disposed) {
-          notifyListeners();
-          final currentMeta = _observations.watchReadiness;
-          final currentConnected = _observations.device.isConnected;
-          if (_features.watchWallet &&
-              _watchReadinessCache.needsRefresh(
-                currentMeta,
-                currentConnected,
-              ) &&
-              !_watchReadinessCache.matchesFailed(
-                currentMeta,
-                currentConnected,
-              ) &&
-              (currentMeta.revision != targetMeta.revision ||
-                  currentMeta.observedAt != targetMeta.observedAt ||
-                  currentMeta.seq != targetMeta.seq ||
-                  currentMeta.lastProbeAt != targetMeta.lastProbeAt ||
-                  currentConnected != targetConnected)) {
-            unawaited(_startWatchReadinessFetch());
-          }
-        }
-      }
-    }
-  }
+  Future<WatchReadinessSnapshot?> _startWatchReadinessFetch() =>
+      _startOfflineFetch<WatchReadinessSnapshot, (int?, int?, int?, int)>(
+        cache: _watchReadinessCache,
+        fetch: (generation) =>
+            _fetchOfflineSnapshot<
+              WatchReadinessSnapshot,
+              (int?, int?, int?, int)
+            >(
+              cache: _watchReadinessCache,
+              generation: generation,
+              featureEnabled: () => _features.watchWallet,
+              currentFailureKey: () =>
+                  _watchReadinessFailureKey(_observations.watchReadiness),
+              currentFailureLive: () => _observations.device.isConnected,
+              currentSeq: () => _observations.watchReadiness.seq,
+              getObservedAt: (s) => s.updatedAtMs,
+              fetchFromBridge: _bridge.getWatchReadinessState,
+              normalizeFetched: (fetched) => _observations.device.isConnected
+                  ? fetched
+                  : fetched.withoutWatchState(),
+              needsRefresh: () => _watchReadinessNeedsRefresh(
+                _observations.watchReadiness,
+                _observations.device.isConnected,
+              ),
+              startFetch: _startWatchReadinessFetch,
+            ),
+      );
 
   ({String pair, String epoch})? _activeWalletSession() {
     if (!_observations.device.isConnected) return null;
@@ -472,15 +328,8 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
             ? receipt.readiness!
             : receipt.readiness!.withoutWatchState();
         _watchReadinessCache.snapshot = effective;
-        _watchReadinessCache.loadedRevision = effective.revision;
         _watchReadinessCache.loadedObservedAt = effective.updatedAtMs;
         _watchReadinessCache.loadedSeq = _observations.watchReadiness.seq;
-        _watchReadinessCache.loadedLastProbeAt = effective.lastProbeAtMs;
-        _watchReadinessCache.loadedPasscodeKnown = effective.passcodeKnown;
-        _watchReadinessCache.loadedHasPasscodeSet = effective.hasPasscodeSet;
-        _watchReadinessCache.loadedProxyAck =
-            effective.proxyAnnouncementAcknowledged;
-        _watchReadinessCache.loadedLive = effective.live;
         notifyListeners();
       }
       if (receipt.accepted) {
@@ -490,25 +339,254 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
     return receipt;
   }
 
+  Future<({bool queued, WatchWalletCommandReceipt receipt})>
+  _importWalletPassDesktopFastPath({
+    required PickedWalletPassFile pickedFile,
+    required ({String pair, String epoch}) session,
+    required int uploadGen,
+    required int actualLength,
+  }) async {
+    final receipt = await _bridge.stageWatchWalletPassFromPath(
+      pairId: session.pair,
+      epoch: session.epoch,
+      filePath: pickedFile.path,
+      sha256: pickedFile.sha256,
+    );
+    if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
+      return (
+        queued: false,
+        receipt: const WatchWalletCommandReceipt(
+          status: 'CANCELLED',
+          accepted: false,
+        ),
+      );
+    }
+    if (receipt.status == 'QUEUED') {
+      _setWalletLocalUploadState(
+        WatchWalletLocalUploadState(
+          stage: WatchWalletLocalUploadStage.queued,
+          fileName: pickedFile.name,
+          bytesSent: actualLength,
+          totalBytes: actualLength,
+          requestId: receipt.requestId,
+        ),
+      );
+      unawaited(getWatchWalletState(force: true));
+      return (queued: true, receipt: receipt);
+    }
+    _setWalletLocalUploadState(
+      WatchWalletLocalUploadState(
+        stage: WatchWalletLocalUploadStage.failed,
+        fileName: pickedFile.name,
+        totalBytes: actualLength,
+        errorCode: receipt.errorCode ?? receipt.status,
+      ),
+    );
+    return (queued: false, receipt: receipt);
+  }
+
+  Future<({bool queued, WatchWalletCommandReceipt receipt})>
+  _importWalletPassChunkedUpload({
+    required PickedWalletPassFile pickedFile,
+    required File file,
+    required ({String pair, String epoch}) session,
+    required int uploadGen,
+    required int actualLength,
+    required void Function(String uploadId) onUploadStarted,
+  }) async {
+    final start = await _bridge.beginWatchWalletPassUpload(
+      pairId: session.pair,
+      epoch: session.epoch,
+      totalBytes: actualLength,
+      sha256: pickedFile.sha256,
+    );
+    if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
+      if (start.uploadId != null) {
+        await _bridge.cancelWatchWalletPassUpload(start.uploadId!);
+      }
+      return (
+        queued: false,
+        receipt: const WatchWalletCommandReceipt(
+          status: 'CANCELLED',
+          accepted: false,
+        ),
+      );
+    }
+    if (start.status != 'UPLOADING' || start.uploadId == null) {
+      _setWalletLocalUploadState(
+        WatchWalletLocalUploadState(
+          stage: WatchWalletLocalUploadStage.failed,
+          fileName: pickedFile.name,
+          totalBytes: actualLength,
+          errorCode: start.errorCode ?? start.status,
+        ),
+      );
+      return (queued: false, receipt: start);
+    }
+
+    final uploadId = start.uploadId!;
+    onUploadStarted(uploadId);
+    _setWalletLocalUploadState(
+      WatchWalletLocalUploadState(
+        stage: WatchWalletLocalUploadStage.uploading,
+        fileName: pickedFile.name,
+        bytesSent: 0,
+        totalBytes: actualLength,
+        uploadId: uploadId,
+      ),
+    );
+
+    final streamResult =
+        await _streamFileInFixedChunks<WatchWalletCommandReceipt>(
+          file,
+          chunkSize: kWatchWalletChunkBytes,
+          isActive: () =>
+              _isWalletUploadActive(uploadGen, session.pair, session.epoch),
+          onChunk: (offset, slice) async {
+            final resp = await _bridge.appendWatchWalletPassUpload(
+              pairId: session.pair,
+              epoch: session.epoch,
+              uploadId: uploadId,
+              byteOffset: offset,
+              chunk: slice,
+            );
+            if (!_isWalletUploadActive(
+              uploadGen,
+              session.pair,
+              session.epoch,
+            )) {
+              return const WatchWalletCommandReceipt(
+                status: 'CANCELLED',
+                accepted: false,
+              );
+            }
+            final expectedEnd = offset + slice.length;
+            if (resp.status != 'UPLOADING' || resp.byteOffset != expectedEnd) {
+              _setWalletLocalUploadState(
+                WatchWalletLocalUploadState(
+                  stage: WatchWalletLocalUploadStage.failed,
+                  fileName: pickedFile.name,
+                  bytesSent: offset,
+                  totalBytes: actualLength,
+                  errorCode: resp.errorCode ?? resp.status,
+                ),
+              );
+              return WatchWalletCommandReceipt(
+                status: resp.status == 'UPLOADING' ? 'REJECTED' : resp.status,
+                accepted: false,
+                errorCode: resp.errorCode ?? 'OFFSET_MISMATCH',
+              );
+            }
+            _setWalletLocalUploadState(
+              WatchWalletLocalUploadState(
+                stage: WatchWalletLocalUploadStage.uploading,
+                fileName: pickedFile.name,
+                bytesSent: expectedEnd,
+                totalBytes: actualLength,
+                uploadId: uploadId,
+              ),
+            );
+            return null;
+          },
+        );
+
+    if (streamResult.cancelled) {
+      return (
+        queued: false,
+        receipt: const WatchWalletCommandReceipt(
+          status: 'CANCELLED',
+          accepted: false,
+        ),
+      );
+    }
+    if (streamResult.failure != null) {
+      return (queued: false, receipt: streamResult.failure!);
+    }
+    if (streamResult.bytesSent != actualLength) {
+      _setWalletLocalUploadState(
+        WatchWalletLocalUploadState(
+          stage: WatchWalletLocalUploadStage.failed,
+          fileName: pickedFile.name,
+          bytesSent: streamResult.bytesSent,
+          totalBytes: actualLength,
+          errorCode: 'OFFSET_MISMATCH',
+        ),
+      );
+      return (
+        queued: false,
+        receipt: const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'OFFSET_MISMATCH',
+        ),
+      );
+    }
+
+    _setWalletLocalUploadState(
+      WatchWalletLocalUploadState(
+        stage: WatchWalletLocalUploadStage.finalizing,
+        fileName: pickedFile.name,
+        bytesSent: actualLength,
+        totalBytes: actualLength,
+        uploadId: uploadId,
+      ),
+    );
+    final finish = await _bridge.finishWatchWalletPassUpload(
+      pairId: session.pair,
+      epoch: session.epoch,
+      uploadId: uploadId,
+      sha256: pickedFile.sha256,
+    );
+    if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
+      return (
+        queued: false,
+        receipt: const WatchWalletCommandReceipt(
+          status: 'CANCELLED',
+          accepted: false,
+        ),
+      );
+    }
+    if (finish.status == 'QUEUED') {
+      _setWalletLocalUploadState(
+        WatchWalletLocalUploadState(
+          stage: WatchWalletLocalUploadStage.queued,
+          fileName: pickedFile.name,
+          bytesSent: actualLength,
+          totalBytes: actualLength,
+          uploadId: finish.uploadId ?? uploadId,
+          requestId: finish.requestId,
+        ),
+      );
+      unawaited(getWatchWalletState(force: true));
+      return (queued: true, receipt: finish);
+    }
+    _setWalletLocalUploadState(
+      WatchWalletLocalUploadState(
+        stage: WatchWalletLocalUploadStage.failed,
+        fileName: pickedFile.name,
+        bytesSent: actualLength,
+        totalBytes: actualLength,
+        errorCode: finish.errorCode ?? finish.status,
+      ),
+    );
+    return (queued: false, receipt: finish);
+  }
+
   /// Imports a picked `.pkpass` file to the connected Apple Watch via Desktop
   /// fast-path (`<= 4 MiB`) or streaming 64 KiB chunks (`<= 8 MiB`).
   /// Always deletes Android picked temp files and zeroes chunk buffers in `finally`.
   Future<WatchWalletCommandReceipt> importWalletPass(
     PickedWalletPassFile pickedFile,
   ) async {
-    Future<void> deleteTempIfOwned() async {
-      if (!pickedFile.isTemporaryFile) return;
-      try {
-        await File(pickedFile.path).delete();
-      } catch (_) {
-        // Best-effort cleanup of Android picker temp file.
-      }
-    }
+    Future<void> deleteTemp() => WatchFaceFiles.deleteTemporaryFile(
+      pickedFile.path,
+      isTemporaryFile: pickedFile.isTemporaryFile,
+    );
 
     if (_disposed ||
         !_features.watchWallet ||
         !_observations.device.isConnected) {
-      await deleteTempIfOwned();
+      await deleteTemp();
       return const WatchWalletCommandReceipt(
         status: 'UNAVAILABLE',
         accepted: false,
@@ -518,7 +596,7 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
     if (_watchWalletLocalUpload.isBusy ||
         (_watchWalletCache.snapshot?.live == true &&
             _watchWalletCache.snapshot!.syncPhase.isActive)) {
-      await deleteTempIfOwned();
+      await deleteTemp();
       return const WatchWalletCommandReceipt(
         status: 'REJECTED',
         accepted: false,
@@ -527,7 +605,7 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
     }
     final session = _activeWalletSession();
     if (session == null) {
-      await deleteTempIfOwned();
+      await deleteTemp();
       return const WatchWalletCommandReceipt(
         status: 'UNAVAILABLE',
         accepted: false,
@@ -543,7 +621,6 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
 
     String? uploadId;
     var queued = false;
-    final chunkBuf = Uint8List(kWatchWalletChunkBytes);
 
     try {
       final file = File(pickedFile.path);
@@ -605,231 +682,26 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
           _bridge.platform != CompanionPlatform.android &&
           !pickedFile.isTemporaryFile &&
           actualLength <= kWatchWalletFastPathMaxBytes;
-      if (useDesktopFastPath) {
-        final receipt = await _bridge.stageWatchWalletPassFromPath(
-          pairId: session.pair,
-          epoch: session.epoch,
-          filePath: pickedFile.path,
-          sha256: pickedFile.sha256,
-        );
-        if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
-          return const WatchWalletCommandReceipt(
-            status: 'CANCELLED',
-            accepted: false,
-          );
-        }
-        if (receipt.status == 'QUEUED') {
-          queued = true;
-          _setWalletLocalUploadState(
-            WatchWalletLocalUploadState(
-              stage: WatchWalletLocalUploadStage.queued,
-              fileName: pickedFile.name,
-              bytesSent: actualLength,
-              totalBytes: actualLength,
-              requestId: receipt.requestId,
-            ),
-          );
-          unawaited(getWatchWalletState(force: true));
-        } else {
-          _setWalletLocalUploadState(
-            WatchWalletLocalUploadState(
-              stage: WatchWalletLocalUploadStage.failed,
-              fileName: pickedFile.name,
-              totalBytes: actualLength,
-              errorCode: receipt.errorCode ?? receipt.status,
-            ),
-          );
-        }
-        return receipt;
-      }
-
-      // Streaming 64 KiB chunked upload path (always on Android; Desktop > 4 MiB).
-      final start = await _bridge.beginWatchWalletPassUpload(
-        pairId: session.pair,
-        epoch: session.epoch,
-        totalBytes: actualLength,
-        sha256: pickedFile.sha256,
-      );
-      if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
-        if (start.uploadId != null) {
-          await _bridge.cancelWatchWalletPassUpload(start.uploadId!);
-        }
-        return const WatchWalletCommandReceipt(
-          status: 'CANCELLED',
-          accepted: false,
-        );
-      }
-      if (start.status != 'UPLOADING' || start.uploadId == null) {
-        _setWalletLocalUploadState(
-          WatchWalletLocalUploadState(
-            stage: WatchWalletLocalUploadStage.failed,
-            fileName: pickedFile.name,
-            totalBytes: actualLength,
-            errorCode: start.errorCode ?? start.status,
-          ),
-        );
-        return start;
-      }
-
-      uploadId = start.uploadId!;
-      _activeWalletUploadId = uploadId;
-      _setWalletLocalUploadState(
-        WatchWalletLocalUploadState(
-          stage: WatchWalletLocalUploadStage.uploading,
-          fileName: pickedFile.name,
-          bytesSent: 0,
-          totalBytes: actualLength,
-          uploadId: uploadId,
-        ),
-      );
-
-      var byteOffset = 0;
-      var filled = 0;
-
-      Future<WatchWalletCommandReceipt?> sendSlice(Uint8List slice) async {
-        try {
-          final resp = await _bridge.appendWatchWalletPassUpload(
-            pairId: session.pair,
-            epoch: session.epoch,
-            uploadId: uploadId!,
-            byteOffset: byteOffset,
-            chunk: slice,
-          );
-          if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
-            return const WatchWalletCommandReceipt(
-              status: 'CANCELLED',
-              accepted: false,
+      final result = useDesktopFastPath
+          ? await _importWalletPassDesktopFastPath(
+              pickedFile: pickedFile,
+              session: session,
+              uploadGen: uploadGen,
+              actualLength: actualLength,
+            )
+          : await _importWalletPassChunkedUpload(
+              pickedFile: pickedFile,
+              file: file,
+              session: session,
+              uploadGen: uploadGen,
+              actualLength: actualLength,
+              onUploadStarted: (startedId) {
+                uploadId = startedId;
+                _activeWalletUploadId = startedId;
+              },
             );
-          }
-          final expectedEnd = byteOffset + slice.length;
-          if (resp.status != 'UPLOADING' || resp.byteOffset != expectedEnd) {
-            _setWalletLocalUploadState(
-              WatchWalletLocalUploadState(
-                stage: WatchWalletLocalUploadStage.failed,
-                fileName: pickedFile.name,
-                bytesSent: byteOffset,
-                totalBytes: actualLength,
-                errorCode: resp.errorCode ?? resp.status,
-              ),
-            );
-            return WatchWalletCommandReceipt(
-              status: resp.status == 'UPLOADING' ? 'REJECTED' : resp.status,
-              accepted: false,
-              errorCode: resp.errorCode ?? 'OFFSET_MISMATCH',
-            );
-          }
-          byteOffset = expectedEnd;
-          _setWalletLocalUploadState(
-            WatchWalletLocalUploadState(
-              stage: WatchWalletLocalUploadStage.uploading,
-              fileName: pickedFile.name,
-              bytesSent: byteOffset,
-              totalBytes: actualLength,
-              uploadId: uploadId,
-            ),
-          );
-          return null;
-        } finally {
-          slice.fillRange(0, slice.length, 0);
-        }
-      }
-
-      await for (final rawChunk in file.openRead()) {
-        if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
-          return const WatchWalletCommandReceipt(
-            status: 'CANCELLED',
-            accepted: false,
-          );
-        }
-        var pos = 0;
-        while (pos < rawChunk.length) {
-          final take = (rawChunk.length - pos).clamp(
-            0,
-            kWatchWalletChunkBytes - filled,
-          );
-          chunkBuf.setRange(filled, filled + take, rawChunk, pos);
-          filled += take;
-          pos += take;
-          if (filled == kWatchWalletChunkBytes) {
-            final slice = Uint8List.fromList(chunkBuf);
-            filled = 0;
-            final failure = await sendSlice(slice);
-            if (failure != null) return failure;
-          }
-        }
-      }
-      if (filled > 0) {
-        final slice = Uint8List.fromList(
-          Uint8List.sublistView(chunkBuf, 0, filled),
-        );
-        filled = 0;
-        final failure = await sendSlice(slice);
-        if (failure != null) return failure;
-      }
-
-      if (byteOffset != actualLength) {
-        _setWalletLocalUploadState(
-          WatchWalletLocalUploadState(
-            stage: WatchWalletLocalUploadStage.failed,
-            fileName: pickedFile.name,
-            bytesSent: byteOffset,
-            totalBytes: actualLength,
-            errorCode: 'OFFSET_MISMATCH',
-          ),
-        );
-        return const WatchWalletCommandReceipt(
-          status: 'REJECTED',
-          accepted: false,
-          errorCode: 'OFFSET_MISMATCH',
-        );
-      }
-
-      _setWalletLocalUploadState(
-        WatchWalletLocalUploadState(
-          stage: WatchWalletLocalUploadStage.finalizing,
-          fileName: pickedFile.name,
-          bytesSent: actualLength,
-          totalBytes: actualLength,
-          uploadId: uploadId,
-        ),
-      );
-      final finish = await _bridge.finishWatchWalletPassUpload(
-        pairId: session.pair,
-        epoch: session.epoch,
-        uploadId: uploadId,
-        sha256: pickedFile.sha256,
-      );
-      if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
-        return const WatchWalletCommandReceipt(
-          status: 'CANCELLED',
-          accepted: false,
-        );
-      }
-      if (finish.status == 'QUEUED') {
-        queued = true;
-        _setWalletLocalUploadState(
-          WatchWalletLocalUploadState(
-            stage: WatchWalletLocalUploadStage.queued,
-            fileName: pickedFile.name,
-            bytesSent: actualLength,
-            totalBytes: actualLength,
-            uploadId: finish.uploadId ?? uploadId,
-            requestId: finish.requestId,
-          ),
-        );
-        unawaited(getWatchWalletState(force: true));
-      } else {
-        _setWalletLocalUploadState(
-          WatchWalletLocalUploadState(
-            stage: WatchWalletLocalUploadStage.failed,
-            fileName: pickedFile.name,
-            bytesSent: actualLength,
-            totalBytes: actualLength,
-            errorCode: finish.errorCode ?? finish.status,
-          ),
-        );
-      }
-      return finish;
+      queued = result.queued;
+      return result.receipt;
     } on FileSystemException {
       if (!_isWalletUploadActive(uploadGen, session.pair, session.epoch)) {
         return const WatchWalletCommandReceipt(
@@ -871,7 +743,6 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
         errorCode: 'UNAVAILABLE',
       );
     } finally {
-      chunkBuf.fillRange(0, chunkBuf.length, 0);
       if (_activeWalletUploadId == uploadId) {
         _activeWalletUploadId = null;
       }
@@ -891,12 +762,12 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
       }
       if (uploadId != null && !queued) {
         try {
-          await _bridge.cancelWatchWalletPassUpload(uploadId);
+          await _bridge.cancelWatchWalletPassUpload(uploadId!);
         } catch (_) {
           // Best-effort cleanup of abandoned staging upload.
         }
       }
-      await deleteTempIfOwned();
+      await deleteTemp();
     }
   }
 }

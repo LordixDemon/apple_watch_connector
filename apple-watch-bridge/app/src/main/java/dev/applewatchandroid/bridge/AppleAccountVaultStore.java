@@ -5,18 +5,14 @@ import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
 import java.io.File;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.security.Key;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.Arrays;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
 
@@ -114,10 +110,10 @@ final class AppleAccountVaultStore {
                     throw new IOException("Apple account vault readback verification mismatch");
                 }
             } finally {
-                wipe(expectedPlain);
-                wipe(sealed);
-                wipe(readbackContainer);
-                wipe(readbackPlain);
+                BridgeCodecSupport.wipe(expectedPlain);
+                BridgeCodecSupport.wipe(sealed);
+                BridgeCodecSupport.wipe(readbackContainer);
+                BridgeCodecSupport.wipe(readbackPlain);
             }
         }
     }
@@ -143,7 +139,7 @@ final class AppleAccountVaultStore {
             try {
                 return AppleAccountVaultCodec.open(container, key, VAULT_SCOPE);
             } finally {
-                wipe(container);
+                BridgeCodecSupport.wipe(container);
             }
         }
     }
@@ -166,7 +162,8 @@ final class AppleAccountVaultStore {
                 primary = keyFailure;
             }
             try {
-                zeroOverwriteAndDelete(vaultFile);
+                DurableFileIo.zeroOverwriteAndDeleteRegularFile(
+                        vaultFile, AppleAccountVaultCodec.MAX_CONTAINER_BYTES);
                 syncParentIfPresent(vaultFile.getParent());
             } catch (Throwable fileFailure) {
                 if (primary != null) {
@@ -214,36 +211,6 @@ final class AppleAccountVaultStore {
         return noBackupDir.toPath().resolve(VAULT_DIR_NAME).resolve(VAULT_FILE_NAME);
     }
 
-    private static void zeroOverwriteAndDelete(Path file) throws IOException {
-        if (file == null || !Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Refusing to clear non-regular Apple account vault path");
-        }
-        long size = Files.size(file);
-        long toZero = Math.min(size, (long) AppleAccountVaultCodec.MAX_CONTAINER_BYTES);
-        if (toZero > 0L) {
-            byte[] zeros = new byte[4096];
-            try (FileChannel channel = FileChannel.open(file, StandardOpenOption.WRITE)) {
-                long remaining = toZero;
-                while (remaining > 0L) {
-                    int chunk = (int) Math.min((long) zeros.length, remaining);
-                    ByteBuffer buf = ByteBuffer.wrap(zeros, 0, chunk);
-                    while (buf.hasRemaining()) {
-                        channel.write(buf);
-                    }
-                    remaining -= chunk;
-                }
-                channel.force(true);
-            }
-        }
-        Files.deleteIfExists(file);
-        if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Failed to delete Apple account vault file");
-        }
-    }
-
     private static void syncParentIfPresent(Path parent) throws IOException {
         if (parent != null
                 && !Files.isSymbolicLink(parent)
@@ -267,12 +234,6 @@ final class AppleAccountVaultStore {
             throw err;
         }
         throw new IOException("Apple account vault clear failed", primary);
-    }
-
-    private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
-        }
     }
 
     private static final class AndroidKeyStoreKeyProvider implements KeyProvider {

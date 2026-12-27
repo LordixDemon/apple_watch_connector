@@ -1,7 +1,6 @@
 package dev.applewatchandroid.bridge;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -340,39 +339,23 @@ final class WatchAccountSyncCodec {
             }
             AppleBinaryPropertyList.Uid credUid = addAccountCredential(b, credItems);
 
-            AppleBinaryPropertyList.Uid accountUid = b.reserve();
-            LinkedHashMap<String, Object> account = new LinkedHashMap<>();
-            account.put("$class", b.addClass("ACAccount", List.of("ACAccount", "NSObject")));
-            account.put("accountType", accountTypeUid);
-            account.put("identifier", b.addSecretUtf8(params.identifierUtf8));
-            account.put("accountDescription", b.add("Media & Purchases"));
-            account.put("username", b.addSecretUtf8(params.appleIdUtf8));
-            account.put("authenticated", b.add(Boolean.FALSE));
-            account.put("active", b.add(Boolean.TRUE));
-            account.put("warmingUp", b.add(Boolean.FALSE));
-            account.put("visible", b.add(Boolean.TRUE));
-            account.put("supportsAuthentication", b.add(Boolean.TRUE));
-            account.put("credentialType", b.add("password"));
-            account.put("wasProvisionedDataclassesReset", Boolean.FALSE);
-            account.put("wasEnabledDataclassesReset", Boolean.FALSE);
-            account.put("accountProperties", propsUid);
-            account.put("credential", credUid);
-            b.set(accountUid, account);
+            AppleBinaryPropertyList.Uid accountUid = addAcAccount(
+                    b,
+                    accountTypeUid,
+                    params.identifierUtf8,
+                    "Media & Purchases",
+                    params.appleIdUtf8,
+                    propsUid,
+                    null,
+                    credUid,
+                    true);
 
             LinkedHashMap<String, Object> opt = new LinkedHashMap<>();
             opt.put(OPT_ASK_FOR_REPLY, b.add(Boolean.TRUE));
             if (hasBytes(params.pltUtf8)) {
                 opt.put(OPT_PASSWORDLESS_TOKEN, b.addSecretUtf8(params.pltUtf8));
             }
-            AppleBinaryPropertyList.Uid optUid = b.addObjectDictionary(opt, false);
-
-            LinkedHashMap<String, Object> pld = new LinkedHashMap<>();
-            pld.put("cmd", b.add(command));
-            pld.put("acc", accountUid);
-            pld.put("opt", optUid);
-            AppleBinaryPropertyList.Uid pldUid = b.addObjectDictionary(pld, true);
-
-            return finishEnvelope(b, idn, true, false, pldUid);
+            return finishAccountCommandEnvelope(b, idn, command, accountUid, opt);
         }
     }
 
@@ -412,26 +395,16 @@ final class WatchAccountSyncCodec {
                 credUid = addAccountCredential(b, credItems);
             }
 
-            AppleBinaryPropertyList.Uid accountUid = b.reserve();
-            LinkedHashMap<String, Object> account = new LinkedHashMap<>();
-            account.put("$class", b.addClass("ACAccount", List.of("ACAccount", "NSObject")));
-            account.put("accountType", accountTypeUid);
-            account.put("identifier", b.addSecretUtf8(params.identifierUtf8));
-            account.put("accountDescription", b.add("iCloud"));
-            account.put("username", b.addSecretUtf8(params.appleIdUtf8));
-            account.put("authenticated", b.add(Boolean.FALSE));
-            account.put("active", b.add(Boolean.TRUE));
-            account.put("warmingUp", b.add(Boolean.FALSE));
-            account.put("visible", b.add(Boolean.TRUE));
-            account.put("supportsAuthentication", b.add(Boolean.TRUE));
-            account.put("wasProvisionedDataclassesReset", Boolean.FALSE);
-            account.put("wasEnabledDataclassesReset", Boolean.FALSE);
-            account.put("accountProperties", propsUid);
-            if (credUid != null) {
-                account.put("credentialType", b.add("password"));
-                account.put("credential", credUid);
-            }
-            b.set(accountUid, account);
+            AppleBinaryPropertyList.Uid accountUid = addAcAccount(
+                    b,
+                    accountTypeUid,
+                    params.identifierUtf8,
+                    "iCloud",
+                    params.appleIdUtf8,
+                    propsUid,
+                    null,
+                    credUid,
+                    false);
 
             LinkedHashMap<String, Object> opt = new LinkedHashMap<>();
             opt.put(OPT_ASK_FOR_REPLY, b.add(Boolean.TRUE));
@@ -439,15 +412,7 @@ final class WatchAccountSyncCodec {
                 opt.put(OPT_PASSWORDLESS_TOKEN, b.addSecretUtf8(params.pltUtf8));
                 opt.put(OPT_IDMS_DATA_TOKEN, b.addSecretUtf8(params.idmsDataUtf8));
             }
-            AppleBinaryPropertyList.Uid optUid = b.addObjectDictionary(opt, false);
-
-            LinkedHashMap<String, Object> pld = new LinkedHashMap<>();
-            pld.put("cmd", b.add(command));
-            pld.put("acc", accountUid);
-            pld.put("opt", optUid);
-            AppleBinaryPropertyList.Uid pldUid = b.addObjectDictionary(pld, true);
-
-            return finishEnvelope(b, idn, true, false, pldUid);
+            return finishAccountCommandEnvelope(b, idn, command, accountUid, opt);
         }
     }
 
@@ -481,40 +446,20 @@ final class WatchAccountSyncCodec {
                 }
             }
 
-            AppleBinaryPropertyList.Uid accountUid = b.reserve();
-            LinkedHashMap<String, Object> account = new LinkedHashMap<>();
-            account.put("$class", b.addClass("ACAccount", List.of("ACAccount", "NSObject")));
-            account.put("accountType", accountTypeUid);
-            if (hasBytes(params.identifierUtf8)) {
-                account.put("identifier", b.addSecretUtf8(params.identifierUtf8));
-            }
-            account.put("accountDescription", b.add(description));
-            if (hasBytes(params.appleIdUtf8)) {
-                account.put("username", b.addSecretUtf8(params.appleIdUtf8));
-            }
-            account.put("authenticated", b.add(Boolean.FALSE));
-            account.put("active", b.add(Boolean.TRUE));
-            account.put("warmingUp", b.add(Boolean.FALSE));
-            account.put("visible", b.add(Boolean.TRUE));
-            account.put("supportsAuthentication", b.add(Boolean.TRUE));
-            account.put("wasProvisionedDataclassesReset", Boolean.FALSE);
-            account.put("wasEnabledDataclassesReset", Boolean.FALSE);
-            if (!props.isEmpty()) {
-                account.put("accountProperties", b.addObjectDictionary(props, false));
-            }
-            b.set(accountUid, account);
+            AppleBinaryPropertyList.Uid accountUid = addAcAccount(
+                    b,
+                    accountTypeUid,
+                    params.identifierUtf8,
+                    description,
+                    params.appleIdUtf8,
+                    null,
+                    props,
+                    null,
+                    false);
 
             LinkedHashMap<String, Object> opt = new LinkedHashMap<>();
             opt.put(OPT_ASK_FOR_REPLY, b.add(Boolean.TRUE));
-            AppleBinaryPropertyList.Uid optUid = b.addObjectDictionary(opt, false);
-
-            LinkedHashMap<String, Object> pld = new LinkedHashMap<>();
-            pld.put("cmd", b.add(CMD_DELETED));
-            pld.put("acc", accountUid);
-            pld.put("opt", optUid);
-            AppleBinaryPropertyList.Uid pldUid = b.addObjectDictionary(pld, true);
-
-            return finishEnvelope(b, idn, true, false, pldUid);
+            return finishAccountCommandEnvelope(b, idn, CMD_DELETED, accountUid, opt);
         }
     }
 
@@ -603,6 +548,67 @@ final class WatchAccountSyncCodec {
         map.put("_requiresTouchID", b.add(Boolean.FALSE));
         b.set(uid, map);
         return uid;
+    }
+
+    private static AppleBinaryPropertyList.Uid addAcAccount(
+            KeyedArchiverCodec.Builder b,
+            AppleBinaryPropertyList.Uid accountTypeUid,
+            byte[] identifierUtf8,
+            String description,
+            byte[] usernameUtf8,
+            AppleBinaryPropertyList.Uid prebuiltPropsUid,
+            Map<String, Object> inlineProps,
+            AppleBinaryPropertyList.Uid credUid,
+            boolean credentialTypeBeforeReset) {
+        AppleBinaryPropertyList.Uid accountUid = b.reserve();
+        LinkedHashMap<String, Object> account = new LinkedHashMap<>();
+        account.put("$class", b.addClass("ACAccount", List.of("ACAccount", "NSObject")));
+        account.put("accountType", accountTypeUid);
+        if (hasBytes(identifierUtf8)) {
+            account.put("identifier", b.addSecretUtf8(identifierUtf8));
+        }
+        account.put("accountDescription", b.add(description));
+        if (hasBytes(usernameUtf8)) {
+            account.put("username", b.addSecretUtf8(usernameUtf8));
+        }
+        account.put("authenticated", b.add(Boolean.FALSE));
+        account.put("active", b.add(Boolean.TRUE));
+        account.put("warmingUp", b.add(Boolean.FALSE));
+        account.put("visible", b.add(Boolean.TRUE));
+        account.put("supportsAuthentication", b.add(Boolean.TRUE));
+        if (credentialTypeBeforeReset && credUid != null) {
+            account.put("credentialType", b.add("password"));
+        }
+        account.put("wasProvisionedDataclassesReset", Boolean.FALSE);
+        account.put("wasEnabledDataclassesReset", Boolean.FALSE);
+        if (prebuiltPropsUid != null) {
+            account.put("accountProperties", prebuiltPropsUid);
+        } else if (inlineProps != null && !inlineProps.isEmpty()) {
+            account.put("accountProperties", b.addObjectDictionary(inlineProps, false));
+        }
+        if (credUid != null) {
+            if (!credentialTypeBeforeReset) {
+                account.put("credentialType", b.add("password"));
+            }
+            account.put("credential", credUid);
+        }
+        b.set(accountUid, account);
+        return accountUid;
+    }
+
+    private static byte[] finishAccountCommandEnvelope(
+            KeyedArchiverCodec.Builder b,
+            UUID idn,
+            String command,
+            AppleBinaryPropertyList.Uid accountUid,
+            Map<String, Object> opt) {
+        AppleBinaryPropertyList.Uid optUid = b.addObjectDictionary(opt, false);
+        LinkedHashMap<String, Object> pld = new LinkedHashMap<>();
+        pld.put("cmd", b.add(command));
+        pld.put("acc", accountUid);
+        pld.put("opt", optUid);
+        AppleBinaryPropertyList.Uid pldUid = b.addObjectDictionary(pld, true);
+        return finishEnvelope(b, idn, true, false, pldUid);
     }
 
     private static byte[] finishEnvelope(
@@ -957,24 +963,13 @@ final class WatchAccountSyncCodec {
     }
 
     static byte[] encodeUtf8(SyncSnapshot snapshot) {
-        byte[] utf8 = encodeJson(snapshot).getBytes(StandardCharsets.UTF_8);
-        if (utf8.length > MAX_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            throw new IllegalArgumentException("Watch account sync JSON exceeds maximum size");
-        }
-        return utf8;
+        return BridgeCodecSupport.encodeBoundedJsonUtf8(
+                encodeJson(snapshot), MAX_JSON_BYTES, "Watch account sync JSON");
     }
 
     static SyncSnapshot decodeJson(String json) {
-        if (json == null || json.isEmpty()) {
-            throw new IllegalArgumentException("Empty Watch account sync JSON");
-        }
-        byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
-        try {
-            return decodeUtf8(utf8);
-        } finally {
-            Arrays.fill(utf8, (byte) 0);
-        }
+        return BridgeCodecSupport.decodeJsonString(
+                json, MAX_JSON_BYTES, WatchAccountSyncCodec::decodeUtf8);
     }
 
     static SyncSnapshot decodeUtf8(byte[] utf8) {
@@ -1006,14 +1001,8 @@ final class WatchAccountSyncCodec {
         Long lastErrorCode = BridgeCodecSupport.optionalLong(root, "lastErrorCode");
         String lastErrorReason = BridgeCodecSupport.optionalString(root, "lastErrorReason");
 
-        UUID pendingPromptIdn = null;
-        String promptIdText = BridgeCodecSupport.optionalString(root, "pendingPromptIdn");
-        if (promptIdText != null) {
-            if (!BridgeCodecSupport.isLowercaseCanonicalUuid(promptIdText)) {
-                throw new IllegalArgumentException("Invalid Watch account sync pendingPromptIdn");
-            }
-            pendingPromptIdn = UUID.fromString(promptIdText);
-        }
+        UUID pendingPromptIdn = BridgeCodecSupport.optionalLowercaseCanonicalUuid(
+                root, "pendingPromptIdn");
         String pendingPromptAccountType = BridgeCodecSupport.optionalString(
                 root, "pendingPromptAccountType");
         long pendingPromptObservedAtMs = BridgeCodecSupport.requireLong(
@@ -1059,22 +1048,11 @@ final class WatchAccountSyncCodec {
     }
 
     private static boolean isValidOperationName(String value) {
-        if (value == null || value.isEmpty() || value.length() > MAX_OPERATION_LEN) {
-            return false;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-                return false;
-            }
-        }
-        return true;
+        return BridgeCodecSupport.isUppercaseIdentifier(value, MAX_OPERATION_LEN);
     }
 
     private static void validateEpochMs(long ms) {
-        if (ms < 0L || ms > BridgeCodecSupport.MAX_EPOCH_MS) {
-            throw new IllegalArgumentException("Invalid Watch account sync timestamp");
-        }
+        BridgeCodecSupport.requireValidEpochMs(ms, "Watch account sync timestamp");
     }
 
     private static boolean hasBytes(byte[] bytes) {
@@ -1092,8 +1070,6 @@ final class WatchAccountSyncCodec {
     }
 
     private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
-        }
+        BridgeCodecSupport.wipe(bytes);
     }
 }

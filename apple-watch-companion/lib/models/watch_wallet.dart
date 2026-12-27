@@ -1,11 +1,13 @@
 import 'package:flutter/foundation.dart';
 import 'watch_json_helpers.dart';
+import 'watch_readiness.dart';
+
+export 'watch_readiness.dart';
 
 const int kWatchWalletMaxPassBytes = 8 * 1024 * 1024;
 const int kWatchWalletFastPathMaxBytes = 4 * 1024 * 1024;
 const int kWatchWalletChunkBytes = 64 * 1024;
 const int kWatchWalletMaxJsonBytes = 128 * 1024;
-const int kWatchReadinessMaxJsonBytes = 16 * 1024;
 const int kWatchWalletMaxPasses = 128;
 const int kWatchWalletMaxPassTypeIdChars = 180;
 const int kWatchWalletMaxOrgNameChars = 160;
@@ -15,7 +17,6 @@ final RegExp _canonicalWalletUniqueIdPattern = RegExp(
   r'^[A-Za-z0-9+\-]{27}=$',
 );
 final RegExp _snapshotUniqueIdPattern = RegExp(r'^[\x21-\x7E]{1,128}$');
-final RegExp _upperErrorCodePattern = RegExp(r'^[A-Z0-9_]{1,64}$');
 
 /// Validates a canonical `_PKGeneratePassUniqueID` (`^[A-Za-z0-9+\-]{27}=$`).
 bool isValidCanonicalWalletUniqueId(String value) =>
@@ -36,13 +37,8 @@ enum WatchWalletSyncPhase {
   bool get isActive =>
       this == reconciling || this == pushing || this == removing;
 
-  static WatchWalletSyncPhase? fromWire(Object? raw) {
-    if (raw is! String) return null;
-    for (final value in values) {
-      if (value.wireName == raw) return value;
-    }
-    return null;
-  }
+  static WatchWalletSyncPhase? fromWire(Object? raw) =>
+      parseWatchEnumWire(raw, values, (v) => v.wireName);
 }
 
 /// Supported Apple Wallet pass styles (`§1.4A`).
@@ -56,13 +52,8 @@ enum WatchWalletPassStyle {
   final String wireName;
   const WatchWalletPassStyle(this.wireName);
 
-  static WatchWalletPassStyle? fromWire(Object? raw) {
-    if (raw is! String) return null;
-    for (final value in values) {
-      if (value.wireName == raw) return value;
-    }
-    return null;
-  }
+  static WatchWalletPassStyle? fromWire(Object? raw) =>
+      parseWatchEnumWire(raw, values, (v) => v.wireName);
 }
 
 /// Local picked `.pkpass` metadata (never retains file bytes in memory).
@@ -184,14 +175,8 @@ final class WatchWalletCommandReceipt {
               status == 'QUEUED' ||
               status == 'UPLOADING' ||
               status == 'CANCELLED');
-    final rawRequestId = receipt['requestId'];
-    final requestId = rawRequestId is String && isValidWatchUuid(rawRequestId)
-        ? rawRequestId
-        : null;
-    final rawUploadId = receipt['uploadId'];
-    final uploadId = rawUploadId is String && isValidWatchUuid(rawUploadId)
-        ? rawUploadId
-        : null;
+    final requestId = parseWatchOptionalUuid(receipt['requestId']);
+    final uploadId = parseWatchOptionalUuid(receipt['uploadId']);
     final byteOffset = parseWatchSafeInt(receipt['byteOffset']);
     final totalBytes = parseWatchSafeInt(receipt['totalBytes']);
     final rawErr = receipt['errorCode'];
@@ -280,10 +265,7 @@ final class WatchWalletPassItem {
   bool get canRemoveFromCompanion => isValidCanonicalWalletUniqueId(uniqueId);
 
   static WatchWalletPassItem? fromJsonMap(Object? raw) {
-    if (raw is! Map) return null;
-    for (final key in raw.keys) {
-      if (key is! String || !_allowedKeys.contains(key)) return null;
-    }
+    if (raw is! Map || !hasOnlyAllowedWatchKeys(raw, _allowedKeys)) return null;
     final uniqueId = raw['uniqueId'];
     final passTypeIdentifier = raw['passTypeIdentifier'];
     final orgName = cleanWatchText(
@@ -463,9 +445,7 @@ final class WatchWalletSnapshot {
     Map<Object?, Object?> map, {
     required bool live,
   }) {
-    for (final key in map.keys) {
-      if (key is! String || !_allowedKeys.contains(key)) return null;
-    }
+    if (!hasOnlyAllowedWatchKeys(map, _allowedKeys)) return null;
     if (map['schemaVersion'] != 1) return null;
     final pair = map['pair'];
     final epoch = map['epoch'];
@@ -477,6 +457,14 @@ final class WatchWalletSnapshot {
     final passCount = parseWatchSafeInt(map['passCount']);
     final progressPct = parseWatchSafeInt(map['activeTransferProgressPct']);
     final rawPasses = map['passes'];
+    final (errOk, lastErrorCode) = parseWatchOptionalPattern(
+      map['lastErrorCode'],
+      kWatchUpperErrorCodePattern,
+    );
+    final (activeUidOk, activeTransferUniqueId) = parseWatchOptionalPattern(
+      map['activeTransferUniqueId'],
+      _snapshotUniqueIdPattern,
+    );
     if (pair is! String ||
         !isValidWatchUuid(pair) ||
         epoch is! String ||
@@ -493,27 +481,10 @@ final class WatchWalletSnapshot {
         progressPct > 100 ||
         rawPasses is! List ||
         rawPasses.length > kWatchWalletMaxPasses ||
-        passCount != rawPasses.length) {
+        passCount != rawPasses.length ||
+        !errOk ||
+        !activeUidOk) {
       return null;
-    }
-
-    String? lastErrorCode;
-    final rawErr = map['lastErrorCode'];
-    if (rawErr != null) {
-      if (rawErr is! String || !_upperErrorCodePattern.hasMatch(rawErr)) {
-        return null;
-      }
-      lastErrorCode = rawErr;
-    }
-
-    String? activeTransferUniqueId;
-    final rawActiveUid = map['activeTransferUniqueId'];
-    if (rawActiveUid != null) {
-      if (rawActiveUid is! String ||
-          !_snapshotUniqueIdPattern.hasMatch(rawActiveUid)) {
-        return null;
-      }
-      activeTransferUniqueId = rawActiveUid;
     }
 
     final passes = <WatchWalletPassItem>[];
@@ -576,333 +547,6 @@ final class WatchWalletSnapshot {
   );
 }
 
-/// Merged live Watch + offline local host probe readiness snapshot (`§1.4B`).
-final class WatchReadinessSnapshot {
-  static const Set<String> _allowedKeys = {
-    'schemaVersion',
-    'pair',
-    'epoch',
-    'revision',
-    'updatedAtMs',
-    'passcodeKnown',
-    'hasPasscodeSet',
-    'isPasscodeLocked',
-    'unlockWithPhoneEnabled',
-    'passcodeSource',
-    'internetRelayEnabled',
-    'internetRelayLegacyS3',
-    'proxyAnnouncementAcknowledged',
-    'activeRelayFlows',
-    'totalRelayFlowsConnected',
-    'totalRelayFlowsFailed',
-    'socksProxyConfigured',
-    'socksProxyHostRulesCount',
-    'lastProbeAtMs',
-    'applePayEndpointReachable',
-    'apnsEndpointReachable',
-    'appStoreBagReachable',
-    'appStoreCdnReachable',
-    'probeViaSocksProxy',
-    'lastProbeErrorCode',
-  };
-
-  static const Set<String> _validPasscodeSources = {
-    'passbook_provisioning',
-    'continuity_auth',
-    'none',
-  };
-
-  final String? pair;
-  final String? epoch;
-  final int revision;
-  final int updatedAtMs;
-  final bool live;
-  final bool passcodeKnown;
-  final bool? hasPasscodeSet;
-  final bool? isPasscodeLocked;
-  final bool? unlockWithPhoneEnabled;
-  final String passcodeSource;
-  final bool internetRelayEnabled;
-  final bool internetRelayLegacyS3;
-  final bool proxyAnnouncementAcknowledged;
-  final int activeRelayFlows;
-  final int totalRelayFlowsConnected;
-  final int totalRelayFlowsFailed;
-  final bool socksProxyConfigured;
-  final int socksProxyHostRulesCount;
-  final int lastProbeAtMs;
-  final bool? applePayEndpointReachable;
-  final bool? apnsEndpointReachable;
-  final bool? appStoreBagReachable;
-  final bool? appStoreCdnReachable;
-  final bool probeViaSocksProxy;
-  final String? lastProbeErrorCode;
-
-  const WatchReadinessSnapshot({
-    this.pair,
-    this.epoch,
-    this.revision = 0,
-    this.updatedAtMs = 0,
-    this.live = false,
-    this.passcodeKnown = false,
-    this.hasPasscodeSet,
-    this.isPasscodeLocked,
-    this.unlockWithPhoneEnabled,
-    this.passcodeSource = 'none',
-    this.internetRelayEnabled = false,
-    this.internetRelayLegacyS3 = false,
-    this.proxyAnnouncementAcknowledged = false,
-    this.activeRelayFlows = 0,
-    this.totalRelayFlowsConnected = 0,
-    this.totalRelayFlowsFailed = 0,
-    this.socksProxyConfigured = false,
-    this.socksProxyHostRulesCount = 0,
-    this.lastProbeAtMs = 0,
-    this.applePayEndpointReachable,
-    this.apnsEndpointReachable,
-    this.appStoreBagReachable,
-    this.appStoreCdnReachable,
-    this.probeViaSocksProxy = false,
-    this.lastProbeErrorCode,
-  });
-
-  bool get hasCompletedProbe => lastProbeAtMs > 0;
-
-  /// Clears ONLY live Watch fields while preserving offline probe reachability results.
-  WatchReadinessSnapshot withoutWatchState() => WatchReadinessSnapshot(
-    revision: revision,
-    updatedAtMs: lastProbeAtMs,
-    live: false,
-    lastProbeAtMs: lastProbeAtMs,
-    applePayEndpointReachable: applePayEndpointReachable,
-    apnsEndpointReachable: apnsEndpointReachable,
-    appStoreBagReachable: appStoreBagReachable,
-    appStoreCdnReachable: appStoreCdnReachable,
-    probeViaSocksProxy: probeViaSocksProxy,
-    lastProbeErrorCode: lastProbeErrorCode,
-  );
-
-  static WatchReadinessSnapshot? fromBridgeResponse(Object? response) =>
-      unpackWatchBridgeResponse<WatchReadinessSnapshot>(
-        response,
-        liveKey: 'watchReadinessLive',
-        jsonKey: 'watchReadinessJson',
-        mapKey: 'watchReadiness',
-        fromJsonString: fromJsonString,
-        fromJsonMap: fromJsonMap,
-      );
-
-  /// Extracts an optional readiness snapshot embedded in `refreshWatchReadiness` receipts
-  /// regardless of whether `status` is `QUEUED` or `REJECTED` (`RATE_LIMITED`).
-  static WatchReadinessSnapshot? fromOptionalEmbedded(Map<Object?, Object?> map) {
-    final live = map.containsKey('watchReadinessLive')
-        ? map['watchReadinessLive'] == true
-        : true;
-    final rawJson = map['watchReadinessJson'];
-    if (rawJson is String) {
-      return fromJsonString(rawJson, live: live);
-    }
-    final rawMap = map['watchReadiness'];
-    if (rawMap is Map<Object?, Object?>) {
-      return fromJsonMap(rawMap, live: live);
-    }
-    return null;
-  }
-
-  static WatchReadinessSnapshot? fromJsonString(
-    String raw, {
-    required bool live,
-  }) {
-    final decoded = decodeBoundedWatchJsonMap(
-      raw,
-      kWatchReadinessMaxJsonBytes,
-      rejectControlChars: true,
-    );
-    if (decoded == null) return null;
-    return fromJsonMap(decoded, live: live);
-  }
-
-  static (bool valid, bool? value) _optBool(Object? raw) {
-    if (raw == null) return (true, null);
-    if (raw is bool) return (true, raw);
-    return (false, null);
-  }
-
-  static WatchReadinessSnapshot? fromJsonMap(
-    Map<Object?, Object?> map, {
-    required bool live,
-  }) {
-    for (final key in map.keys) {
-      if (key is! String || !_allowedKeys.contains(key)) return null;
-    }
-    if (map['schemaVersion'] != 1) return null;
-
-    String? pair;
-    final rawPair = map['pair'];
-    if (rawPair != null) {
-      if (rawPair is! String || !isValidWatchUuid(rawPair)) return null;
-      pair = rawPair;
-    }
-
-    String? epoch;
-    final rawEpoch = map['epoch'];
-    if (rawEpoch != null) {
-      if (rawEpoch is! String || !isValidWatchUuid(rawEpoch)) return null;
-      epoch = rawEpoch;
-    }
-
-    final revision = parseWatchSafeInt(map['revision']);
-    final updatedAtMs = parseWatchEpochMs(map['updatedAtMs']);
-    final passcodeKnown = map['passcodeKnown'];
-    final (hasPassOk, hasPasscodeSet) = _optBool(map['hasPasscodeSet']);
-    final (lockedOk, isPasscodeLocked) = _optBool(map['isPasscodeLocked']);
-    final (unlockOk, unlockWithPhoneEnabled) = _optBool(
-      map['unlockWithPhoneEnabled'],
-    );
-    final passcodeSource = map['passcodeSource'];
-    final relayEnabled = map['internetRelayEnabled'];
-    final relayLegacy = map['internetRelayLegacyS3'];
-    final proxyAck = map['proxyAnnouncementAcknowledged'];
-    final activeFlows = parseWatchSafeInt(map['activeRelayFlows']);
-    final totalConnected = parseWatchSafeInt(map['totalRelayFlowsConnected']);
-    final totalFailed = parseWatchSafeInt(map['totalRelayFlowsFailed']);
-    final socksConfigured = map['socksProxyConfigured'];
-    final socksRules = parseWatchSafeInt(map['socksProxyHostRulesCount']);
-    final lastProbeAtMs = parseWatchEpochMs(map['lastProbeAtMs']);
-    final (apOk, applePayReachable) = _optBool(
-      map['applePayEndpointReachable'],
-    );
-    final (apnsOk, apnsReachable) = _optBool(map['apnsEndpointReachable']);
-    final (bagOk, appStoreBagReachable) = _optBool(map['appStoreBagReachable']);
-    final (cdnOk, appStoreCdnReachable) = _optBool(map['appStoreCdnReachable']);
-    final probeViaSocks = map['probeViaSocksProxy'];
-
-    if (revision == null ||
-        updatedAtMs == null ||
-        passcodeKnown is! bool ||
-        !hasPassOk ||
-        !lockedOk ||
-        !unlockOk ||
-        passcodeSource is! String ||
-        !_validPasscodeSources.contains(passcodeSource) ||
-        relayEnabled is! bool ||
-        relayLegacy is! bool ||
-        proxyAck is! bool ||
-        activeFlows == null ||
-        totalConnected == null ||
-        totalFailed == null ||
-        socksConfigured is! bool ||
-        socksRules == null ||
-        lastProbeAtMs == null ||
-        !apOk ||
-        !apnsOk ||
-        !bagOk ||
-        !cdnOk ||
-        probeViaSocks is! bool) {
-      return null;
-    }
-
-    String? lastProbeErrorCode;
-    final rawProbeErr = map['lastProbeErrorCode'];
-    if (rawProbeErr != null) {
-      if (rawProbeErr is! String ||
-          !_upperErrorCodePattern.hasMatch(rawProbeErr)) {
-        return null;
-      }
-      lastProbeErrorCode = rawProbeErr;
-    }
-
-    final effectiveLive = live && pair != null && epoch != null;
-    return WatchReadinessSnapshot(
-      pair: pair,
-      epoch: epoch,
-      revision: revision,
-      updatedAtMs: updatedAtMs,
-      live: effectiveLive,
-      passcodeKnown: passcodeKnown,
-      hasPasscodeSet: passcodeKnown ? hasPasscodeSet : null,
-      isPasscodeLocked: passcodeKnown ? isPasscodeLocked : null,
-      unlockWithPhoneEnabled: passcodeKnown ? unlockWithPhoneEnabled : null,
-      passcodeSource: passcodeSource,
-      internetRelayEnabled: relayEnabled,
-      internetRelayLegacyS3: relayLegacy,
-      proxyAnnouncementAcknowledged: proxyAck,
-      activeRelayFlows: activeFlows,
-      totalRelayFlowsConnected: totalConnected,
-      totalRelayFlowsFailed: totalFailed,
-      socksProxyConfigured: socksConfigured,
-      socksProxyHostRulesCount: socksRules,
-      lastProbeAtMs: lastProbeAtMs,
-      applePayEndpointReachable: applePayReachable,
-      apnsEndpointReachable: apnsReachable,
-      appStoreBagReachable: appStoreBagReachable,
-      appStoreCdnReachable: appStoreCdnReachable,
-      probeViaSocksProxy: probeViaSocks,
-      lastProbeErrorCode: lastProbeErrorCode,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is WatchReadinessSnapshot &&
-          pair == other.pair &&
-          epoch == other.epoch &&
-          revision == other.revision &&
-          updatedAtMs == other.updatedAtMs &&
-          live == other.live &&
-          passcodeKnown == other.passcodeKnown &&
-          hasPasscodeSet == other.hasPasscodeSet &&
-          isPasscodeLocked == other.isPasscodeLocked &&
-          unlockWithPhoneEnabled == other.unlockWithPhoneEnabled &&
-          passcodeSource == other.passcodeSource &&
-          internetRelayEnabled == other.internetRelayEnabled &&
-          internetRelayLegacyS3 == other.internetRelayLegacyS3 &&
-          proxyAnnouncementAcknowledged ==
-              other.proxyAnnouncementAcknowledged &&
-          activeRelayFlows == other.activeRelayFlows &&
-          totalRelayFlowsConnected == other.totalRelayFlowsConnected &&
-          totalRelayFlowsFailed == other.totalRelayFlowsFailed &&
-          socksProxyConfigured == other.socksProxyConfigured &&
-          socksProxyHostRulesCount == other.socksProxyHostRulesCount &&
-          lastProbeAtMs == other.lastProbeAtMs &&
-          applePayEndpointReachable == other.applePayEndpointReachable &&
-          apnsEndpointReachable == other.apnsEndpointReachable &&
-          appStoreBagReachable == other.appStoreBagReachable &&
-          appStoreCdnReachable == other.appStoreCdnReachable &&
-          probeViaSocksProxy == other.probeViaSocksProxy &&
-          lastProbeErrorCode == other.lastProbeErrorCode;
-
-  @override
-  int get hashCode => Object.hashAll([
-    pair,
-    epoch,
-    revision,
-    updatedAtMs,
-    live,
-    passcodeKnown,
-    hasPasscodeSet,
-    isPasscodeLocked,
-    unlockWithPhoneEnabled,
-    passcodeSource,
-    internetRelayEnabled,
-    internetRelayLegacyS3,
-    proxyAnnouncementAcknowledged,
-    activeRelayFlows,
-    totalRelayFlowsConnected,
-    totalRelayFlowsFailed,
-    socksProxyConfigured,
-    socksProxyHostRulesCount,
-    lastProbeAtMs,
-    applePayEndpointReachable,
-    apnsEndpointReachable,
-    appStoreBagReachable,
-    appStoreCdnReachable,
-    probeViaSocksProxy,
-    lastProbeErrorCode,
-  ]);
-}
-
 /// Session-scoped Wallet metadata projected in flat camelCase connection broadcasts (`§1.4C`).
 final class WatchWalletMetadata {
   final int? seq;
@@ -931,12 +575,9 @@ final class WatchWalletMetadata {
     if (data['connected'] != true) {
       return const WatchWalletMetadata();
     }
-    String? validUuid(Object? raw) =>
-        raw is String && isValidWatchUuid(raw) ? raw : null;
-    final rawSeq = data['watchWalletSeq'];
-    final seq = rawSeq is int && rawSeq >= 0 ? rawSeq : null;
-    final pair = validUuid(data['watchWalletPair']);
-    final epoch = validUuid(data['watchWalletEpoch']);
+    final seq = parseWatchSeq(data['watchWalletSeq']);
+    final pair = parseWatchOptionalUuid(data['watchWalletPair']);
+    final epoch = parseWatchOptionalUuid(data['watchWalletEpoch']);
     final revision = parseWatchSafeInt(data['watchWalletRevision']);
     final observedAt = parseWatchEpochMs(data['watchWalletObservedAt']);
     final syncPhase = WatchWalletSyncPhase.fromWire(
@@ -982,110 +623,5 @@ final class WatchWalletMetadata {
     syncPhase,
     reconciled,
     passCount,
-  );
-}
-
-/// Offline-capable Readiness metadata projected in flat camelCase connection broadcasts (`§1.4C`).
-final class WatchReadinessMetadata {
-  final int? seq;
-  final String? pair;
-  final String? epoch;
-  final int? revision;
-  final int? observedAt;
-  final bool passcodeKnown;
-  final bool? hasPasscodeSet;
-  final bool proxyAck;
-  final int lastProbeAt;
-
-  const WatchReadinessMetadata({
-    this.seq,
-    this.pair,
-    this.epoch,
-    this.revision,
-    this.observedAt,
-    this.passcodeKnown = false,
-    this.hasPasscodeSet,
-    this.proxyAck = false,
-    this.lastProbeAt = 0,
-  });
-
-  bool get observed =>
-      revision != null || lastProbeAt > 0 || passcodeKnown || proxyAck;
-
-  /// Clears ONLY Watch-bound fields while preserving offline probe metadata.
-  WatchReadinessMetadata withoutWatchState() => WatchReadinessMetadata(
-    seq: seq,
-    revision: revision,
-    observedAt: lastProbeAt > 0 ? lastProbeAt : observedAt,
-    lastProbeAt: lastProbeAt,
-  );
-
-  factory WatchReadinessMetadata.fromBridge(Map data) {
-    final rawSeq = data['watchReadinessSeq'];
-    final seq = rawSeq is int && rawSeq >= 0 ? rawSeq : null;
-    final revision = parseWatchSafeInt(data['watchReadinessRevision']);
-    final observedAt = parseWatchEpochMs(data['watchReadinessObservedAt']);
-    final lastProbeAt =
-        parseWatchEpochMs(data['watchReadinessLastProbeAt']) ?? 0;
-
-    final connected = data['connected'] == true;
-    if (!connected) {
-      return WatchReadinessMetadata(
-        seq: seq,
-        revision: revision,
-        observedAt: observedAt,
-        lastProbeAt: lastProbeAt,
-      );
-    }
-
-    String? validUuid(Object? raw) =>
-        raw is String && isValidWatchUuid(raw) ? raw : null;
-    final pair = validUuid(data['watchReadinessPair']);
-    final epoch = validUuid(data['watchReadinessEpoch']);
-    final passcodeKnown = data['watchReadinessPasscodeKnown'] == true;
-    final rawHasPasscode = data['watchReadinessHasPasscodeSet'];
-    final hasPasscodeSet = passcodeKnown && rawHasPasscode is bool
-        ? rawHasPasscode
-        : null;
-    final proxyAck = data['watchReadinessProxyAck'] == true;
-
-    return WatchReadinessMetadata(
-      seq: seq,
-      pair: pair,
-      epoch: epoch,
-      revision: revision,
-      observedAt: observedAt,
-      passcodeKnown: passcodeKnown,
-      hasPasscodeSet: hasPasscodeSet,
-      proxyAck: proxyAck,
-      lastProbeAt: lastProbeAt,
-    );
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is WatchReadinessMetadata &&
-          seq == other.seq &&
-          pair == other.pair &&
-          epoch == other.epoch &&
-          revision == other.revision &&
-          observedAt == other.observedAt &&
-          passcodeKnown == other.passcodeKnown &&
-          hasPasscodeSet == other.hasPasscodeSet &&
-          proxyAck == other.proxyAck &&
-          lastProbeAt == other.lastProbeAt;
-
-  @override
-  int get hashCode => Object.hash(
-    seq,
-    pair,
-    epoch,
-    revision,
-    observedAt,
-    passcodeKnown,
-    hasPasscodeSet,
-    proxyAck,
-    lastProbeAt,
   );
 }

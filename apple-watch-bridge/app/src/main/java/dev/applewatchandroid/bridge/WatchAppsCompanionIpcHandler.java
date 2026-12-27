@@ -28,11 +28,6 @@ import java.util.function.UnaryOperator;
  * Strictly Android API 33 compatible.
  */
 final class WatchAppsCompanionIpcHandler {
-    @FunctionalInterface
-    interface ReplySender {
-        void send(Messenger replyTo, Bundle payload);
-    }
-
     record CachedSnapshotLookup(boolean live, byte[] utf8, long revision, long observedAt) { }
 
     record OperationalCommandSpec(String command, UUID expectedEpoch) { }
@@ -44,7 +39,7 @@ final class WatchAppsCompanionIpcHandler {
     private final ExecutorService appInstallFinishExecutor;
     private final WatchAppTransferDispatcher appTransfers;
     private final BooleanSupplier destroyed;
-    private final ReplySender replySender;
+    private final CompanionIpcSupport.ReplySender replySender;
     private final Runnable statePublisher;
 
     WatchAppsCompanionIpcHandler(
@@ -53,7 +48,7 @@ final class WatchAppsCompanionIpcHandler {
             ExecutorService appInstallFinishExecutor,
             WatchAppTransferDispatcher appTransfers,
             BooleanSupplier destroyed,
-            ReplySender replySender,
+            CompanionIpcSupport.ReplySender replySender,
             Runnable statePublisher) {
         this.context = context;
         this.main = main;
@@ -281,7 +276,7 @@ final class WatchAppsCompanionIpcHandler {
     // --- Direct IPC handlers ---
 
     private void handleGetWatchApps(String requestId, Messenger replyTo) {
-        WatchAppCatalogCodec.Snapshot live = queryLiveDomain(BridgeIpcDispatcher::watchApps);
+        WatchAppCatalogCodec.Snapshot live = CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchApps);
         File filesDir = context.getFilesDir();
         Bundle sessionSnapshot = CompanionSessionState.snapshot();
         CompanionBridgeService.WatchAppsLookup lookup = resolveWatchAppsForIpc(
@@ -296,7 +291,7 @@ final class WatchAppsCompanionIpcHandler {
     }
 
     private void handleGetWatchStorage(String requestId, Messenger replyTo) {
-        WatchStorageCodec.Snapshot live = queryLiveDomain(BridgeIpcDispatcher::watchStorage);
+        WatchStorageCodec.Snapshot live = CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchStorage);
         File filesDir = context.getFilesDir();
         Bundle sessionSnapshot = CompanionSessionState.snapshot();
         CompanionBridgeService.WatchStorageLookup lookup = resolveWatchStorageForIpc(
@@ -311,7 +306,8 @@ final class WatchAppsCompanionIpcHandler {
     }
 
     private void handleGetWatchAppPreferences(String requestId, Messenger replyTo) {
-        WatchAppPreferencesCodec.Snapshot live = queryLiveDomain(BridgeIpcDispatcher::watchAppPreferences);
+        WatchAppPreferencesCodec.Snapshot live =
+                CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchAppPreferences);
         File filesDir = context.getFilesDir();
         Bundle sessionSnapshot = CompanionSessionState.snapshot();
         CompanionBridgeService.WatchAppPreferencesLookup lookup = resolveWatchAppPreferencesForIpc(
@@ -329,7 +325,7 @@ final class WatchAppsCompanionIpcHandler {
         WatchAppTransferDispatcher.DetachedUpload detached = appTransfers.detachForFinish(data, requestId);
         if (destroyed.getAsBoolean() || appInstallFinishExecutor.isShutdown()) {
             detached.discardQuietly();
-            replySender.send(replyTo, response(requestId, "UNAVAILABLE"));
+            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "UNAVAILABLE"));
             return;
         }
         try {
@@ -345,19 +341,20 @@ final class WatchAppsCompanionIpcHandler {
                     detached.discardQuietly();
                     main.post(() -> {
                         if (!destroyed.getAsBoolean()) {
-                            replySender.send(replyTo, response(requestId, "REJECTED"));
+                            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "REJECTED"));
                         }
                     });
                 }
             });
         } catch (RejectedExecutionException unavailable) {
             detached.discardQuietly();
-            replySender.send(replyTo, response(requestId, "UNAVAILABLE"));
+            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "UNAVAILABLE"));
         }
     }
 
     private void handleGetWatchAppInstallState(String requestId, Messenger replyTo) {
-        WatchAppInstallCodec.InstallSnapshot live = queryLiveDomain(BridgeIpcDispatcher::watchAppInstall);
+        WatchAppInstallCodec.InstallSnapshot live =
+                CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchAppInstall);
         CompanionBridgeService.WatchAppInstallLookup lookup = resolveWatchAppInstallForIpc(live);
         sendSnapshotLookupReply(
                 requestId, replyTo,
@@ -366,7 +363,8 @@ final class WatchAppsCompanionIpcHandler {
     }
 
     private void handleGetWatchProfiles(String requestId, Messenger replyTo) {
-        WatchAppInstallCodec.ProfilesSnapshot live = queryLiveDomain(BridgeIpcDispatcher::watchProfiles);
+        WatchAppInstallCodec.ProfilesSnapshot live =
+                CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchProfiles);
         CompanionBridgeService.WatchProfilesLookup lookup = resolveWatchProfilesForIpc(live);
         sendSnapshotLookupReply(
                 requestId, replyTo,
@@ -375,7 +373,8 @@ final class WatchAppsCompanionIpcHandler {
     }
 
     private void handleGetWatchConnectivityState(String requestId, Messenger replyTo) {
-        WatchConnectivityCodec.LiveState live = queryLiveDomain(BridgeIpcDispatcher::watchConnectivity);
+        WatchConnectivityCodec.LiveState live =
+                CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchConnectivity);
         File filesDir = context.getFilesDir();
         Bundle sessionSnapshot = CompanionSessionState.snapshot();
         CompanionBridgeService.WatchConnectivityLookup lookup = resolveWatchConnectivityForIpc(
@@ -399,7 +398,7 @@ final class WatchAppsCompanionIpcHandler {
         String displayName = parseWatchConnectivityDisplayName(data);
         File filesDir = context.getFilesDir();
         if (filesDir == null) {
-            replySender.send(replyTo, response(requestId, "UNAVAILABLE"));
+            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "UNAVAILABLE"));
             return;
         }
         try {
@@ -411,13 +410,13 @@ final class WatchAppsCompanionIpcHandler {
                     && pairId.toString().equalsIgnoreCase(OperationalWatchService.currentPairing())) {
                 OperationalWatchService.syncWatchConnectivityAllowlist(context, pairId.toString());
             }
-            Bundle result = response(requestId, "APPROVED");
+            Bundle result = CompanionIpcSupport.response(requestId, "APPROVED");
             result.putString("bindingId", saved.bindingId());
             result.putString("watchAppBundleId", saved.watchAppBundleId());
             replySender.send(replyTo, result);
             statePublisher.run();
         } catch (IOException diskError) {
-            replySender.send(replyTo, response(requestId, "UNAVAILABLE"));
+            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "UNAVAILABLE"));
         }
     }
 
@@ -426,14 +425,14 @@ final class WatchAppsCompanionIpcHandler {
         String bindingId = text(data, "bindingId", 36);
         File filesDir = context.getFilesDir();
         if (filesDir == null) {
-            replySender.send(replyTo, response(requestId, "UNAVAILABLE"));
+            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "UNAVAILABLE"));
             return;
         }
         try {
             WatchConnectivityAllowlistStore.Binding removed = WatchConnectivityAllowlistStore.revoke(
                     filesDir.toPath(), pairId, bindingId);
             if (removed == null) {
-                replySender.send(replyTo, response(requestId, "REJECTED"));
+                replySender.send(replyTo, CompanionIpcSupport.response(requestId, "REJECTED"));
                 return;
             }
             WatchConnectivityPluginService.disconnectBinding(bindingId);
@@ -441,12 +440,12 @@ final class WatchAppsCompanionIpcHandler {
                     && pairId.toString().equalsIgnoreCase(OperationalWatchService.currentPairing())) {
                 OperationalWatchService.syncWatchConnectivityAllowlist(context, pairId.toString());
             }
-            Bundle result = response(requestId, "REVOKED");
+            Bundle result = CompanionIpcSupport.response(requestId, "REVOKED");
             result.putString("bindingId", bindingId);
             replySender.send(replyTo, result);
             statePublisher.run();
         } catch (IOException diskError) {
-            replySender.send(replyTo, response(requestId, "UNAVAILABLE"));
+            replySender.send(replyTo, CompanionIpcSupport.response(requestId, "UNAVAILABLE"));
         }
     }
 
@@ -693,28 +692,6 @@ final class WatchAppsCompanionIpcHandler {
 
     // --- Internal helpers ---
 
-    @FunctionalInterface
-    private interface LiveDomainQuery<T> {
-        T query(BridgeIpcDispatcher dispatcher, UUID pair, UUID epoch);
-    }
-
-    private static <T> T queryLiveDomain(LiveDomainQuery<T> query) {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        if (!dispatcher.isConnected()) {
-            return null;
-        }
-        String activePairText = OperationalWatchService.currentPairing();
-        UUID activeEpoch = OperationalWatchService.readyEpoch();
-        if (activePairText == null || activeEpoch == null) {
-            return null;
-        }
-        try {
-            return query.query(dispatcher, UUID.fromString(activePairText), activeEpoch);
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
-    }
-
     private void sendSnapshotLookupReply(
             String requestId,
             Messenger replyTo,
@@ -727,7 +704,7 @@ final class WatchAppsCompanionIpcHandler {
             long revision,
             long observedAt) {
         try {
-            Bundle result = response(requestId, "OK");
+            Bundle result = CompanionIpcSupport.response(requestId, "OK");
             result.putBoolean(liveKey, live);
             if (utf8 != null) {
                 result.putByteArray(utf8Key, utf8);
@@ -740,9 +717,7 @@ final class WatchAppsCompanionIpcHandler {
             }
             replySender.send(replyTo, result);
         } finally {
-            if (utf8 != null) {
-                Arrays.fill(utf8, (byte) 0);
-            }
+            BridgeCodecSupport.wipe(utf8);
         }
     }
 
@@ -781,13 +756,5 @@ final class WatchAppsCompanionIpcHandler {
             throw new IllegalArgumentException("Missing or oversized field");
         }
         return value;
-    }
-
-    private static Bundle response(String id, String status) {
-        Bundle result = new Bundle();
-        result.putInt("version", 1);
-        result.putString("requestId", id);
-        result.putString("status", status);
-        return result;
     }
 }

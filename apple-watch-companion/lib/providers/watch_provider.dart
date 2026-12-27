@@ -24,6 +24,7 @@ import '../services/companion_platform.dart';
 import '../services/settings_storage.dart';
 import '../services/watch_bridge_service.dart';
 import '../services/watch_face_api_service.dart';
+import '../services/watch_face_files.dart';
 import '../services/native_face_gallery.dart';
 import '../services/native_pigment_favorites.dart';
 
@@ -107,6 +108,70 @@ final class _WatchDomainCache<T> {
   }
 }
 
+/// Offline-capable domain cache (used by Companion Apple Account vault status
+/// and Watch + host readiness probes) that survives Watch disconnects cleanly.
+final class _OfflineDomainCache<TSnapshot, TKey> {
+  final bool Function(TSnapshot current)? _isLive;
+  final TSnapshot Function(TSnapshot current)? _withoutWatchState;
+
+  _OfflineDomainCache({
+    bool Function(TSnapshot current)? isLive,
+    TSnapshot Function(TSnapshot current)? withoutWatchState,
+  }) : _isLive = isLive,
+       _withoutWatchState = withoutWatchState;
+
+  TSnapshot? snapshot;
+  bool loading = false;
+  bool requested = false;
+  int generation = 0;
+  int loadedObservedAt = -1;
+  int? loadedSeq;
+  TKey? failedKey;
+  bool? failedLive;
+  Future<TSnapshot?>? inFlightFetch;
+
+  bool get hasFailure => failedKey != null || failedLive != null;
+
+  bool get hasAnyState =>
+      snapshot != null || loading || requested || hasFailure;
+
+  bool matchesFailed(TKey? key, {bool? live}) =>
+      hasFailure && failedKey == key && failedLive == live;
+
+  void recordFailure(TKey? key, {bool? live}) {
+    failedKey = key;
+    failedLive = live;
+  }
+
+  void clearFailure() {
+    failedKey = null;
+    failedLive = null;
+  }
+
+  void downgradeToOffline() {
+    final current = snapshot;
+    if (current != null &&
+        _withoutWatchState != null &&
+        (_isLive?.call(current) ?? true)) {
+      snapshot = _withoutWatchState(current);
+    }
+    if (failedLive == true) {
+      clearFailure();
+    }
+  }
+
+  void clear() {
+    generation++;
+    snapshot = null;
+    loading = false;
+    requested = false;
+    loadedObservedAt = -1;
+    loadedSeq = null;
+    clearFailure();
+    inFlightFetch = null;
+  }
+}
+
 abstract class _WatchProviderBase extends ChangeNotifier {
   WatchBridgeService get _bridge;
   WatchObservationController get _observations;
@@ -126,15 +191,21 @@ abstract class _WatchProviderBase extends ChangeNotifier {
       _WatchDomainCache<WatchProfilesSnapshot>();
   final _WatchDomainCache<WatchConnectivityState> _watchConnectivityCache =
       _WatchDomainCache<WatchConnectivityState>();
-  final _AppleAccountCompanionCache _appleAccountCache =
-      _AppleAccountCompanionCache();
+  final _OfflineDomainCache<AppleAccountCompanionStatus, (int?, int?, int?)>
+  _appleAccountCache =
+      _OfflineDomainCache<AppleAccountCompanionStatus, (int?, int?, int?)>();
   final _WatchDomainCache<WatchAccountsInfoSnapshot> _watchAccountsCache =
       _WatchDomainCache<WatchAccountsInfoSnapshot>();
   final _WatchDomainCache<WatchAccountSyncState> _watchAccountSyncCache =
       _WatchDomainCache<WatchAccountSyncState>();
   final _WatchDomainCache<WatchWalletSnapshot> _watchWalletCache =
       _WatchDomainCache<WatchWalletSnapshot>();
-  final _WatchReadinessCache _watchReadinessCache = _WatchReadinessCache();
+  final _OfflineDomainCache<WatchReadinessSnapshot, (int?, int?, int?, int)>
+  _watchReadinessCache =
+      _OfflineDomainCache<WatchReadinessSnapshot, (int?, int?, int?, int)>(
+        isLive: (s) => s.live,
+        withoutWatchState: (s) => s.withoutWatchState(),
+      );
 
   WatchWalletLocalUploadState _watchWalletLocalUpload =
       const WatchWalletLocalUploadState();
@@ -393,6 +464,190 @@ abstract class _WatchProviderBase extends ChangeNotifier {
           }
         }
       }
+    }
+  }
+
+  void _syncOfflineCache<TSnapshot, TKey>({
+    required _OfflineDomainCache<TSnapshot, TKey> cache,
+    required bool featureEnabled,
+    required bool observed,
+    required TKey? failureKey,
+    bool? failureLive,
+    required bool Function() needsRefresh,
+    required Future<TSnapshot?> Function() startFetch,
+    void Function()? beforeCheck,
+  }) {
+    if (!featureEnabled) {
+      if (cache.hasAnyState) {
+        cache.clear();
+      }
+      return;
+    }
+    beforeCheck?.call();
+    if (cache.hasFailure &&
+        !cache.matchesFailed(failureKey, live: failureLive)) {
+      cache.clearFailure();
+    }
+    final shouldRefresh =
+        (cache.snapshot != null || cache.requested || observed) &&
+        cache.inFlightFetch == null &&
+        needsRefresh() &&
+        !cache.matchesFailed(failureKey, live: failureLive);
+    if (shouldRefresh) {
+      unawaited(startFetch());
+    }
+  }
+
+  Future<TSnapshot?> _getOfflineSnapshot<TSnapshot, TKey>({
+    required _OfflineDomainCache<TSnapshot, TKey> cache,
+    required bool featureEnabled,
+    required bool force,
+    required bool Function() needsRefresh,
+    required Future<TSnapshot?> Function() startFetch,
+  }) {
+    if (_disposed || !featureEnabled) return Future.value(null);
+    cache.requested = true;
+    if (force) {
+      cache.clearFailure();
+    }
+    if (!force && cache.snapshot != null && !needsRefresh()) {
+      return Future.value(cache.snapshot);
+    }
+    final existing = cache.inFlightFetch;
+    if (existing != null && !force) return existing;
+    return startFetch();
+  }
+
+  Future<TSnapshot?> _startOfflineFetch<TSnapshot, TKey>({
+    required _OfflineDomainCache<TSnapshot, TKey> cache,
+    required Future<TSnapshot?> Function(int generation) fetch,
+  }) {
+    final generation = ++cache.generation;
+    final request = fetch(generation);
+    if (generation == cache.generation && cache.loading) {
+      cache.inFlightFetch = request;
+    }
+    return request;
+  }
+
+  Future<TSnapshot?> _fetchOfflineSnapshot<TSnapshot, TKey>({
+    required _OfflineDomainCache<TSnapshot, TKey> cache,
+    required int generation,
+    required bool Function() featureEnabled,
+    required TKey? Function() currentFailureKey,
+    bool? Function()? currentFailureLive,
+    required int? Function() currentSeq,
+    required int Function(TSnapshot value) getObservedAt,
+    required Future<TSnapshot?> Function() fetchFromBridge,
+    TSnapshot Function(TSnapshot fetched)? normalizeFetched,
+    required bool Function() needsRefresh,
+    required Future<TSnapshot?> Function() startFetch,
+  }) async {
+    final targetKey = currentFailureKey();
+    final targetLive = currentFailureLive?.call();
+    final targetSeq = currentSeq();
+    final wasLoading = cache.loading;
+    cache.loading = true;
+    if (!wasLoading && !_disposed) notifyListeners();
+    var succeeded = false;
+    try {
+      if (_disposed || generation != cache.generation) return null;
+      final fetched = await fetchFromBridge();
+      if (_disposed || generation != cache.generation) return null;
+      if (fetched != null) {
+        final effective = normalizeFetched != null
+            ? normalizeFetched(fetched)
+            : fetched;
+        cache.snapshot = effective;
+        cache.loadedObservedAt = getObservedAt(effective);
+        cache.loadedSeq = currentSeq() ?? targetSeq;
+        cache.clearFailure();
+        succeeded = true;
+        return effective;
+      }
+      cache.recordFailure(targetKey, live: targetLive);
+      return cache.snapshot;
+    } finally {
+      if (generation == cache.generation) {
+        if (!succeeded && !_disposed) {
+          cache.recordFailure(targetKey, live: targetLive);
+        }
+        cache.inFlightFetch = null;
+        cache.loading = false;
+        if (!_disposed) {
+          notifyListeners();
+          final currentKey = currentFailureKey();
+          final currentLive = currentFailureLive?.call();
+          if (featureEnabled() &&
+              needsRefresh() &&
+              !cache.matchesFailed(currentKey, live: currentLive) &&
+              (currentKey != targetKey || currentLive != targetLive)) {
+            unawaited(startFetch());
+          }
+        }
+      }
+    }
+  }
+
+  /// Streams [file] in fixed [chunkSize]-byte slices, passing each copied
+  /// slice to [onChunk] and unconditionally zeroing both each slice and the
+  /// internal accumulation buffer in `finally`.
+  Future<({int bytesSent, bool cancelled, F? failure})>
+  _streamFileInFixedChunks<F>(
+    File file, {
+    required int chunkSize,
+    required bool Function() isActive,
+    required Future<F?> Function(int offset, Uint8List slice) onChunk,
+  }) async {
+    final chunkBuf = Uint8List(chunkSize);
+    var byteOffset = 0;
+    var filled = 0;
+    try {
+      Future<F?> flushSlice(Uint8List slice) async {
+        try {
+          final failure = await onChunk(byteOffset, slice);
+          if (failure == null) {
+            byteOffset += slice.length;
+          }
+          return failure;
+        } finally {
+          slice.fillRange(0, slice.length, 0);
+        }
+      }
+
+      await for (final rawChunk in file.openRead()) {
+        if (!isActive()) {
+          return (bytesSent: byteOffset, cancelled: true, failure: null);
+        }
+        var pos = 0;
+        while (pos < rawChunk.length) {
+          final take = (rawChunk.length - pos).clamp(0, chunkSize - filled);
+          chunkBuf.setRange(filled, filled + take, rawChunk, pos);
+          filled += take;
+          pos += take;
+          if (filled == chunkSize) {
+            final slice = Uint8List.fromList(chunkBuf);
+            filled = 0;
+            final failure = await flushSlice(slice);
+            if (failure != null) {
+              return (bytesSent: byteOffset, cancelled: false, failure: failure);
+            }
+          }
+        }
+      }
+      if (filled > 0) {
+        final slice = Uint8List.fromList(
+          Uint8List.sublistView(chunkBuf, 0, filled),
+        );
+        filled = 0;
+        final failure = await flushSlice(slice);
+        if (failure != null) {
+          return (bytesSent: byteOffset, cancelled: false, failure: failure);
+        }
+      }
+      return (bytesSent: byteOffset, cancelled: false, failure: null);
+    } finally {
+      chunkBuf.fillRange(0, chunkBuf.length, 0);
     }
   }
 }

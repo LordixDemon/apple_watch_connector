@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import '../models/watch_app_install.dart';
+import '../models/watch_json_helpers.dart';
 import '../models/watch_wallet.dart';
 import 'native_watch_face_archive.dart';
 import 'native_face_photos.dart';
@@ -12,7 +13,20 @@ class WatchFaceFiles {
   static const int maxWatchAppBytes = 128 * 1024 * 1024;
   static const int maxWatchProfileBytes = 128 * 1024;
   static const int maxWatchWalletPassBytes = kWatchWalletMaxPassBytes;
-  static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
+
+  /// Best-effort deletion of a temporary file created by an Android document picker.
+  static Future<void> deleteTemporaryFile(
+    String path, {
+    required bool isTemporaryFile,
+  }) async {
+    if (!isTemporaryFile) return;
+    try {
+      await File(path).delete();
+    } catch (_) {
+      // Best-effort cleanup of Android picker temp file.
+    }
+  }
+
   Future<Uint8List?> openPhoto() async {
     final file = await openFile(
       acceptedTypeGroups: const [
@@ -138,17 +152,31 @@ class WatchFaceFiles {
     return true;
   }
 
-  /// Picks a signed WatchKit `.ipa` or `.zip` package (`<= 128 MiB`) without loading
-  /// the archive into RAM.
-  /// - Android uses `WatchFaceFilesAdapter.pickWatchAppPackage` (`ACTION_OPEN_DOCUMENT`
-  ///   streamed on a background executor into `cacheDir` with incremental SHA-256),
-  ///   avoiding `file_selector_android`'s main-thread `readFully(byte[size])` OOM/ANR.
-  /// - Desktop uses path-based `file_selector` without calling `XFile.readAsBytes()`.
-  Future<PickedWatchAppPackage?> pickWatchAppPackage() async {
+  Future<
+    ({
+      String path,
+      String name,
+      int totalBytes,
+      String? sha256,
+      bool isTemporaryFile,
+    })?
+  >
+  _pickStreamedFile({
+    required String androidMethod,
+    required int maxBytes,
+    required XTypeGroup typeGroup,
+    required String defaultName,
+    required bool hashDesktopFile,
+    required String invalidMetadataError,
+    required String oversizedError,
+    required String emptyError,
+    required String unavailablePathError,
+    String? hashError,
+  }) async {
     if (Platform.isAndroid) {
       try {
         final raw = await _android.invokeMethod<Map<Object?, Object?>>(
-          'pickWatchAppPackage',
+          androidMethod,
         );
         if (raw == null) return null;
         final path = raw['path'];
@@ -161,12 +189,12 @@ class WatchFaceFiles {
             name.isEmpty ||
             totalBytes is! int ||
             totalBytes < 1 ||
-            totalBytes > maxWatchAppBytes ||
+            totalBytes > maxBytes ||
             digest is! String ||
-            !_sha256Pattern.hasMatch(digest)) {
-          throw const FormatException('Invalid Watch app package metadata.');
+            !isValidWatchSha256Hex(digest)) {
+          throw FormatException(invalidMetadataError);
         }
-        return PickedWatchAppPackage(
+        return (
           path: path,
           name: name,
           totalBytes: totalBytes,
@@ -175,40 +203,88 @@ class WatchFaceFiles {
         );
       } on PlatformException catch (e) {
         if (e.code == 'OVERSIZED') {
-          throw const FormatException('Watch app package exceeds 128 MiB.');
+          throw FormatException(oversizedError);
         }
         if (e.code == 'EMPTY') {
-          throw const FormatException('Selected Watch app package is empty.');
+          throw FormatException(emptyError);
         }
         rethrow;
       }
     }
-    final file = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(
-          label: 'Watch App Package',
-          extensions: ['ipa', 'zip'],
-          mimeTypes: ['*/*'],
-          uniformTypeIdentifiers: ['com.apple.itunes.ipa', 'public.zip-archive', 'public.data'],
-        ),
-      ],
-    );
+    final file = await openFile(acceptedTypeGroups: [typeGroup]);
     if (file == null) return null;
     if (file.path.isEmpty) {
-      throw const FormatException('Selected package path is unavailable.');
+      throw FormatException(unavailablePathError);
     }
     final length = await file.length();
     if (length < 1) {
-      throw const FormatException('Selected Watch app package is empty.');
+      throw FormatException(emptyError);
     }
-    if (length > maxWatchAppBytes) {
-      throw const FormatException('Watch app package exceeds 128 MiB.');
+    if (length > maxBytes) {
+      throw FormatException(oversizedError);
     }
-    return PickedWatchAppPackage(
+    String? digest;
+    if (hashDesktopFile) {
+      final sink = _FileSha256Sink();
+      final conv = sha256.startChunkedConversion(sink);
+      var hashedBytes = 0;
+      await for (final chunk in File(file.path).openRead()) {
+        hashedBytes += chunk.length;
+        if (hashedBytes > maxBytes) {
+          conv.close();
+          throw FormatException(oversizedError);
+        }
+        conv.add(chunk);
+      }
+      conv.close();
+      if (hashedBytes != length || sink.digest == null) {
+        throw FormatException(hashError ?? invalidMetadataError);
+      }
+      digest = sink.digest.toString();
+    }
+    return (
       path: file.path,
-      name: file.name.isNotEmpty ? file.name : 'watch-app.ipa',
+      name: file.name.isNotEmpty ? file.name : defaultName,
       totalBytes: length,
+      sha256: digest,
       isTemporaryFile: false,
+    );
+  }
+
+  /// Picks a signed WatchKit `.ipa` or `.zip` package (`<= 128 MiB`) without loading
+  /// the archive into RAM.
+  /// - Android uses `WatchFaceFilesAdapter.pickWatchAppPackage` (`ACTION_OPEN_DOCUMENT`
+  ///   streamed on a background executor into `cacheDir` with incremental SHA-256),
+  ///   avoiding `file_selector_android`'s main-thread `readFully(byte[size])` OOM/ANR.
+  /// - Desktop uses path-based `file_selector` without calling `XFile.readAsBytes()`.
+  Future<PickedWatchAppPackage?> pickWatchAppPackage() async {
+    final picked = await _pickStreamedFile(
+      androidMethod: 'pickWatchAppPackage',
+      maxBytes: maxWatchAppBytes,
+      typeGroup: const XTypeGroup(
+        label: 'Watch App Package',
+        extensions: ['ipa', 'zip'],
+        mimeTypes: ['*/*'],
+        uniformTypeIdentifiers: [
+          'com.apple.itunes.ipa',
+          'public.zip-archive',
+          'public.data',
+        ],
+      ),
+      defaultName: 'watch-app.ipa',
+      hashDesktopFile: false,
+      invalidMetadataError: 'Invalid Watch app package metadata.',
+      oversizedError: 'Watch app package exceeds 128 MiB.',
+      emptyError: 'Selected Watch app package is empty.',
+      unavailablePathError: 'Selected package path is unavailable.',
+    );
+    if (picked == null) return null;
+    return PickedWatchAppPackage(
+      path: picked.path,
+      name: picked.name,
+      totalBytes: picked.totalBytes,
+      sha256: picked.sha256,
+      isTemporaryFile: picked.isTemporaryFile,
     );
   }
 
@@ -253,89 +329,33 @@ class WatchFaceFiles {
   /// - Desktop uses path-based `file_selector` and computes incremental SHA-256
   ///   without buffering the archive in memory.
   Future<PickedWalletPassFile?> pickWalletPassFile() async {
-    if (Platform.isAndroid) {
-      try {
-        final raw = await _android.invokeMethod<Map<Object?, Object?>>(
-          'pickWalletPass',
-        );
-        if (raw == null) return null;
-        final path = raw['path'];
-        final name = raw['name'];
-        final totalBytes = raw['totalBytes'];
-        final digest = raw['sha256'];
-        if (path is! String ||
-            path.isEmpty ||
-            name is! String ||
-            name.isEmpty ||
-            totalBytes is! int ||
-            totalBytes < 1 ||
-            totalBytes > maxWatchWalletPassBytes ||
-            digest is! String ||
-            !_sha256Pattern.hasMatch(digest)) {
-          throw const FormatException('Invalid Wallet pass metadata.');
-        }
-        return PickedWalletPassFile(
-          path: path,
-          name: name,
-          totalBytes: totalBytes,
-          sha256: digest,
-          isTemporaryFile: true,
-        );
-      } on PlatformException catch (e) {
-        if (e.code == 'OVERSIZED') {
-          throw const FormatException('Wallet pass exceeds 8 MiB.');
-        }
-        if (e.code == 'EMPTY') {
-          throw const FormatException('Selected Wallet pass is empty.');
-        }
-        rethrow;
-      }
-    }
-    final file = await openFile(
-      acceptedTypeGroups: const [
-        XTypeGroup(
-          label: 'Apple Wallet Pass',
-          extensions: ['pkpass'],
-          mimeTypes: [
-            'application/vnd.apple.pkpass',
-            'application/octet-stream',
-          ],
-          uniformTypeIdentifiers: ['com.apple.pkpass', 'public.data'],
-        ),
-      ],
+    final picked = await _pickStreamedFile(
+      androidMethod: 'pickWalletPass',
+      maxBytes: maxWatchWalletPassBytes,
+      typeGroup: const XTypeGroup(
+        label: 'Apple Wallet Pass',
+        extensions: ['pkpass'],
+        mimeTypes: [
+          'application/vnd.apple.pkpass',
+          'application/octet-stream',
+        ],
+        uniformTypeIdentifiers: ['com.apple.pkpass', 'public.data'],
+      ),
+      defaultName: 'pass.pkpass',
+      hashDesktopFile: true,
+      invalidMetadataError: 'Invalid Wallet pass metadata.',
+      oversizedError: 'Wallet pass exceeds 8 MiB.',
+      emptyError: 'Selected Wallet pass is empty.',
+      unavailablePathError: 'Selected Wallet pass path is unavailable.',
+      hashError: 'Could not hash selected Wallet pass.',
     );
-    if (file == null) return null;
-    if (file.path.isEmpty) {
-      throw const FormatException('Selected Wallet pass path is unavailable.');
-    }
-    final length = await file.length();
-    if (length < 1) {
-      throw const FormatException('Selected Wallet pass is empty.');
-    }
-    if (length > maxWatchWalletPassBytes) {
-      throw const FormatException('Wallet pass exceeds 8 MiB.');
-    }
-    final sink = _FileSha256Sink();
-    final conv = sha256.startChunkedConversion(sink);
-    var hashedBytes = 0;
-    await for (final chunk in File(file.path).openRead()) {
-      hashedBytes += chunk.length;
-      if (hashedBytes > maxWatchWalletPassBytes) {
-        conv.close();
-        throw const FormatException('Wallet pass exceeds 8 MiB.');
-      }
-      conv.add(chunk);
-    }
-    conv.close();
-    if (hashedBytes != length || sink.digest == null) {
-      throw const FormatException('Could not hash selected Wallet pass.');
-    }
+    if (picked == null) return null;
     return PickedWalletPassFile(
-      path: file.path,
-      name: file.name.isNotEmpty ? file.name : 'pass.pkpass',
-      totalBytes: length,
-      sha256: sink.digest.toString(),
-      isTemporaryFile: false,
+      path: picked.path,
+      name: picked.name,
+      totalBytes: picked.totalBytes,
+      sha256: picked.sha256!,
+      isTemporaryFile: picked.isTemporaryFile,
     );
   }
 }

@@ -468,12 +468,7 @@ internal object BridgeStateProjection {
             putAll(projectDomainJsonResponse(data, "watchProfiles", MAX_WATCH_PROFILES_BYTES))
             putAll(projectDomainJsonResponse(data, "watchConnectivity", MAX_WATCH_CONNECTIVITY_BYTES))
             putAll(projectDomainJsonResponse(data, "appleAccount", MAX_APPLE_ACCOUNT_BYTES))
-            if (data.containsKey("appleAccountUpdatedAt")) {
-                val updatedAt = data.getLong("appleAccountUpdatedAt")
-                if (updatedAt in 0L..MAX_EPOCH_MS) {
-                    put("appleAccountUpdatedAt", updatedAt)
-                }
-            }
+            putEpochMs(data, "appleAccountUpdatedAt")
             putAll(projectDomainJsonResponse(data, "watchAccounts", MAX_WATCH_ACCOUNTS_BYTES))
             putAll(projectDomainJsonResponse(data, "watchAccountSync", MAX_WATCH_ACCOUNT_SYNC_BYTES))
             putAll(projectDomainJsonResponse(data, "watchWallet", MAX_WATCH_WALLET_BYTES))
@@ -539,12 +534,7 @@ internal object BridgeStateProjection {
                 if (data.containsKey(key)) put(key, data.getLong(key))
             }
             for (key in listOf("byteOffset", "totalBytes")) {
-                if (data.containsKey(key)) {
-                    val value = data.getLong(key)
-                    if (value in 0L..MAX_SAFE_JSON_INT) {
-                        put(key, value)
-                    }
-                }
+                putSafeLong(data, key)
             }
             data.getSourceList("apps")?.let { rows ->
                 if (rows.size <= MAX_NOTIFICATION_APPS) {
@@ -561,7 +551,7 @@ internal object BridgeStateProjection {
             }
         }
 
-    private fun MutableMap<String, Any>.putEpochMs(source: KeyValueSource, key: String) {
+    private fun MutableMap<String, in Any>.putEpochMs(source: KeyValueSource, key: String) {
         if (source.containsKey(key)) {
             val observedAt = source.getLong(key)
             if (observedAt in 0L..MAX_EPOCH_MS) {
@@ -570,7 +560,7 @@ internal object BridgeStateProjection {
         }
     }
 
-    private fun MutableMap<String, Any>.putSafeLong(source: KeyValueSource, key: String) {
+    private fun MutableMap<String, in Any>.putSafeLong(source: KeyValueSource, key: String) {
         if (source.containsKey(key)) {
             val value = source.getLong(key)
             if (value in 0L..MAX_SAFE_JSON_INT) {
@@ -579,7 +569,7 @@ internal object BridgeStateProjection {
         }
     }
 
-    private fun MutableMap<String, Any>.putNonNegativeLong(source: KeyValueSource, key: String) {
+    private fun MutableMap<String, in Any>.putNonNegativeLong(source: KeyValueSource, key: String) {
         if (source.containsKey(key)) {
             val value = source.getLong(key)
             if (value >= 0L) {
@@ -588,7 +578,7 @@ internal object BridgeStateProjection {
         }
     }
 
-    private fun MutableMap<String, Any>.putNonNegativeInt(source: KeyValueSource, key: String) {
+    private fun MutableMap<String, in Any>.putNonNegativeInt(source: KeyValueSource, key: String) {
         if (source.containsKey(key)) {
             val count = source.getInt(key)
             if (count >= 0) {
@@ -597,18 +587,44 @@ internal object BridgeStateProjection {
         }
     }
 
-    private fun MutableMap<String, Any>.putBooleanIfPresent(source: KeyValueSource, key: String) {
+    private fun MutableMap<String, in Any>.putBooleanIfPresent(source: KeyValueSource, key: String) {
         if (source.containsKey(key)) {
             put(key, source.getBoolean(key))
         }
     }
 
-    private fun MutableMap<String, Any>.putBoundedAscii(
+    private fun MutableMap<String, in Any>.putBoundedAscii(
         source: KeyValueSource,
         key: String,
         maxLen: Int = MAX_DEVICE_PROPERTY_CHARS,
     ) {
         sanitizeBoundedAscii(source.getString(key), maxLen)?.let { put(key, it) }
+    }
+
+    private fun MutableMap<String, in Any>.putAllowedEnum(
+        source: KeyValueSource,
+        key: String,
+        allowed: Set<String>,
+        maxLen: Int = 32,
+    ) {
+        sanitizeBoundedAscii(source.getString(key), maxLen)
+            ?.takeIf { it in allowed }
+            ?.let { put(key, it) }
+    }
+
+    private fun MutableMap<String, in Any>.putSessionDomainHeader(
+        source: KeyValueSource,
+        prefix: String,
+        boundedRevision: Boolean = true,
+    ) {
+        putEpochMs(source, "${prefix}ObservedAt")
+        if (boundedRevision) {
+            putSafeLong(source, "${prefix}Revision")
+        } else {
+            putNonNegativeLong(source, "${prefix}Revision")
+        }
+        putBoundedAscii(source, "${prefix}Pair")
+        putBoundedAscii(source, "${prefix}Epoch")
     }
 
     private fun projectDomainJsonResponse(
@@ -633,19 +649,15 @@ internal object BridgeStateProjection {
 
     private fun projectWatchAppEcosystemMetadata(source: KeyValueSource): Map<String, Any> = buildMap {
         // M1 Watch Apps (revision is non-negative Long without MAX_SAFE_JSON_INT ceiling).
-        putEpochMs(source, "watchAppsObservedAt")
-        putNonNegativeLong(source, "watchAppsRevision")
+        putSessionDomainHeader(source, "watchApps", boundedRevision = false)
         putNonNegativeInt(source, "watchAppsCount")
         putNonNegativeInt(source, "watchAppsAvailableSystemCount")
         putBooleanIfPresent(source, "watchAppsRemovabilityObserved")
         putBooleanIfPresent(source, "watchAppsComplete")
-        putBoundedAscii(source, "watchAppsPair")
-        putBoundedAscii(source, "watchAppsEpoch")
 
         // M2 Watch Storage.
-        putEpochMs(source, "watchStorageObservedAt")
+        putSessionDomainHeader(source, "watchStorage")
         for (key in listOf(
-            "watchStorageRevision",
             "watchStorageCapacityBytes",
             "watchStorageUsedBytes",
             "watchStorageAvailableBytes",
@@ -653,45 +665,31 @@ internal object BridgeStateProjection {
             putSafeLong(source, key)
         }
         putNonNegativeInt(source, "watchStorageAppCount")
-        putBoundedAscii(source, "watchStoragePair")
-        putBoundedAscii(source, "watchStorageEpoch")
 
         // M3 Watch App Preferences.
-        putEpochMs(source, "watchAppPrefsObservedAt")
-        putSafeLong(source, "watchAppPrefsRevision")
+        putSessionDomainHeader(source, "watchAppPrefs")
         putNonNegativeInt(source, "watchAppPrefsIconCount")
         putNonNegativeInt(source, "watchAppPrefsFavoritesCount")
         putBooleanIfPresent(source, "watchAppPrefsAppStoreReady")
-        putBoundedAscii(source, "watchAppPrefsPair")
-        putBoundedAscii(source, "watchAppPrefsEpoch")
 
         // M4 Watch App Install.
-        putEpochMs(source, "watchAppInstallObservedAt")
-        putSafeLong(source, "watchAppInstallRevision")
+        putSessionDomainHeader(source, "watchAppInstall")
         if (source.containsKey("watchAppInstallProgress")) {
             val progress = source.getDouble("watchAppInstallProgress")
             if (progress.isFinite() && progress in 0.0..1.0) {
                 put("watchAppInstallProgress", if (progress == 0.0) 0.0 else progress)
             }
         }
-        sanitizeBoundedAscii(source.getString("watchAppInstallState"), 32)
-            ?.takeIf { it in VALID_WATCH_APP_INSTALL_STATES }
-            ?.let { put("watchAppInstallState", it) }
+        putAllowedEnum(source, "watchAppInstallState", VALID_WATCH_APP_INSTALL_STATES)
         putBoundedAscii(source, "watchAppInstallBundleId", MAX_BUNDLE_ID_CHARS)
-        putBoundedAscii(source, "watchAppInstallPair")
-        putBoundedAscii(source, "watchAppInstallEpoch")
         putBoundedAscii(source, "watchAppInstallInstallId")
 
         // M4 Provisioning Profiles.
-        putEpochMs(source, "watchProfilesObservedAt")
-        putSafeLong(source, "watchProfilesRevision")
+        putSessionDomainHeader(source, "watchProfiles")
         putNonNegativeInt(source, "watchProfilesCount")
-        putBoundedAscii(source, "watchProfilesPair")
-        putBoundedAscii(source, "watchProfilesEpoch")
 
         // M5 WatchConnectivity.
-        putEpochMs(source, "watchConnectivityObservedAt")
-        putSafeLong(source, "watchConnectivityRevision")
+        putSessionDomainHeader(source, "watchConnectivity")
         putBooleanIfPresent(source, "watchConnectivityDaemonReady")
         for (key in listOf(
             "watchConnectivityReachableCount",
@@ -700,48 +698,28 @@ internal object BridgeStateProjection {
         )) {
             putNonNegativeInt(source, key)
         }
-        putBoundedAscii(source, "watchConnectivityPair")
-        putBoundedAscii(source, "watchConnectivityEpoch")
 
         // Phase A4 Apple Account & Watch Accounts / Sync metadata.
         putSafeLong(source, "appleAccountRevision")
         putEpochMs(source, "appleAccountUpdatedAt")
-        sanitizeBoundedAscii(source.getString("appleAccountPhase"), 32)
-            ?.takeIf { it in VALID_APPLE_ACCOUNT_PHASES }
-            ?.let { put("appleAccountPhase", it) }
+        putAllowedEnum(source, "appleAccountPhase", VALID_APPLE_ACCOUNT_PHASES)
         putBooleanIfPresent(source, "appleAccountSignedIn")
         putBooleanIfPresent(source, "appleAccountHasPendingPrompt")
 
-        putSafeLong(source, "watchAccountsRevision")
-        putEpochMs(source, "watchAccountsObservedAt")
-        putBoundedAscii(source, "watchAccountsPair")
-        putBoundedAscii(source, "watchAccountsEpoch")
+        putSessionDomainHeader(source, "watchAccounts")
 
-        putSafeLong(source, "watchAccountSyncRevision")
-        putEpochMs(source, "watchAccountSyncObservedAt")
-        sanitizeBoundedAscii(source.getString("watchAccountSyncState"), 32)
-            ?.takeIf { it in VALID_WATCH_ACCOUNT_SYNC_STATES }
-            ?.let { put("watchAccountSyncState", it) }
-        putBoundedAscii(source, "watchAccountSyncPair")
-        putBoundedAscii(source, "watchAccountSyncEpoch")
+        putSessionDomainHeader(source, "watchAccountSync")
+        putAllowedEnum(source, "watchAccountSyncState", VALID_WATCH_ACCOUNT_SYNC_STATES)
 
         // Phase A5 Wallet & Autonomous Apple Pay / App Store Readiness metadata.
+        putSessionDomainHeader(source, "watchWallet")
         putSafeLong(source, "watchWalletSeq")
-        putBoundedAscii(source, "watchWalletPair")
-        putBoundedAscii(source, "watchWalletEpoch")
-        putSafeLong(source, "watchWalletRevision")
-        putEpochMs(source, "watchWalletObservedAt")
-        sanitizeBoundedAscii(source.getString("watchWalletSyncPhase"), 32)
-            ?.takeIf { it in VALID_WATCH_WALLET_SYNC_PHASES }
-            ?.let { put("watchWalletSyncPhase", it) }
+        putAllowedEnum(source, "watchWalletSyncPhase", VALID_WATCH_WALLET_SYNC_PHASES)
         putBooleanIfPresent(source, "watchWalletReconciled")
         putNonNegativeInt(source, "watchWalletPassCount")
 
+        putSessionDomainHeader(source, "watchReadiness")
         putSafeLong(source, "watchReadinessSeq")
-        putBoundedAscii(source, "watchReadinessPair")
-        putBoundedAscii(source, "watchReadinessEpoch")
-        putSafeLong(source, "watchReadinessRevision")
-        putEpochMs(source, "watchReadinessObservedAt")
         putBooleanIfPresent(source, "watchReadinessPasscodeKnown")
         putBooleanIfPresent(source, "watchReadinessHasPasscodeSet")
         putBooleanIfPresent(source, "watchReadinessProxyAck")

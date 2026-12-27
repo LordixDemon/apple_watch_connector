@@ -18,6 +18,7 @@ import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BiConsumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -83,6 +84,31 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
 
         static CommandReceipt rejected(String errorCode) {
             return new CommandReceipt(false, errorCode);
+        }
+    }
+
+    private static final class ResolvedAnisetteSources implements AutoCloseable {
+        final WatchAccountsInfoCodec.WatchAkDevice watchDevice;
+        final AppleGsaAuthSession.AnisetteSource watchAnisetteSource;
+        final AppleGsaAuthSession.AnisetteSource companionAnisetteSource;
+        final String immediateErrorCode;
+
+        ResolvedAnisetteSources(
+                WatchAccountsInfoCodec.WatchAkDevice watchDevice,
+                AppleGsaAuthSession.AnisetteSource watchAnisetteSource,
+                AppleGsaAuthSession.AnisetteSource companionAnisetteSource,
+                String immediateErrorCode) {
+            this.watchDevice = watchDevice;
+            this.watchAnisetteSource = watchAnisetteSource;
+            this.companionAnisetteSource = companionAnisetteSource;
+            this.immediateErrorCode = immediateErrorCode;
+        }
+
+        @Override
+        public void close() {
+            if (watchDevice != null) {
+                watchDevice.destroy();
+            }
         }
     }
 
@@ -170,34 +196,15 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (Exception failure) {
             loadFailed = true;
         }
-        AppleAccountAuthStatusCodec.Snapshot next = null;
+        AppleAccountAuthStatusCodec.Snapshot next;
         synchronized (stateLock) {
             if (closed || expectedGen != sessionGeneration || opInFlight || activeSession != null) {
                 return;
             }
             revision++;
-            if (loadFailed) {
-                latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                        AppleAccountAuthStatusCodec.VERSION,
-                        revision,
-                        clampedNowMs(),
-                        AppleAccountAuthStatusCodec.AuthPhase.ERROR,
-                        false,
-                        null,
-                        null,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        List.of(),
-                        false,
-                        List.of(),
-                        "VAULT_UNAVAILABLE",
-                        null);
-            } else {
-                latestSnapshot = snapshotFromVaultSummary(revision, summary);
-            }
+            latestSnapshot = loadFailed
+                    ? withErrorSnapshotLocked(null, false, "VAULT_UNAVAILABLE", null)
+                    : snapshotFromVaultSummary(revision, summary);
             next = latestSnapshot;
         }
         notifyListener(next);
@@ -264,33 +271,12 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                     return CommandReceipt.rejected("BUSY");
                 }
                 gen = ++sessionGeneration;
-                staleSession = activeSession;
-                activeSession = null;
-                wipe(activeCompanionAnisetteUrlUtf8);
+                staleSession = clearActiveSessionStateLocked(false);
                 activeCompanionAnisetteUrlUtf8 = companionUrlCopy == null ? null : companionUrlCopy.clone();
                 activeAnisetteMode = canonicalMode;
-                trustedDeviceChallengeSent = false;
-                trustedPhones = List.of();
                 opInFlight = true;
                 revision++;
-                latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                        AppleAccountAuthStatusCodec.VERSION,
-                        revision,
-                        clampedNowMs(),
-                        AppleAccountAuthStatusCodec.AuthPhase.SIGNING_IN,
-                        false,
-                        null,
-                        canonicalMode,
-                        companionUrlCopy != null,
-                        false,
-                        false,
-                        false,
-                        false,
-                        List.of(),
-                        false,
-                        List.of(),
-                        null,
-                        null);
+                latestSnapshot = signingInSnapshotLocked(canonicalMode, companionUrlCopy != null);
                 signingInSnap = latestSnapshot;
             }
             if (staleSession != null) {
@@ -318,7 +304,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 synchronized (stateLock) {
                     if (taskGen == sessionGeneration) {
                         opInFlight = false;
-                        wipe(activeCompanionAnisetteUrlUtf8);
+                        BridgeCodecSupport.wipe(activeCompanionAnisetteUrlUtf8);
                         activeCompanionAnisetteUrlUtf8 = null;
                     }
                 }
@@ -326,9 +312,9 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
         } finally {
             if (!handedOff) {
-                wipe(appleIdCopy);
-                wipe(passwordCopy);
-                wipe(companionUrlCopy);
+                BridgeCodecSupport.wipe(appleIdCopy);
+                BridgeCodecSupport.wipe(passwordCopy);
+                BridgeCodecSupport.wipe(companionUrlCopy);
             }
         }
     }
@@ -344,7 +330,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         char[] appleIdChars = null;
         char[] passwordChars = null;
         byte[] localDeviceUuidUtf8 = null;
-        WatchAccountsInfoCodec.WatchAkDevice watchDevice = null;
+        ResolvedAnisetteSources anisetteSources = null;
         AppleGsaAuthSession.Config config = null;
         AppleGsaAuthSession session = null;
         boolean sessionKeptFor2fa = false;
@@ -354,64 +340,18 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
             appleIdChars = decodeUtf8ToChars(appleIdUtf8);
             passwordChars = decodeUtf8ToChars(passwordUtf8);
-            wipe(appleIdUtf8);
-            wipe(passwordUtf8);
+            BridgeCodecSupport.wipe(appleIdUtf8);
+            BridgeCodecSupport.wipe(passwordUtf8);
 
-            // Best-effort preserve localDeviceUuidUtf8 from an existing vault; corrupt vault
-            // must never prevent a clean recovery sign-in.
-            try (AppleAccountVaultCodec.VaultRecord existing = vault.load()) {
-                if (existing != null) {
-                    localDeviceUuidUtf8 = existing.localDeviceUuidUtf8();
-                }
-            } catch (Exception ignored) {
-                localDeviceUuidUtf8 = null;
-            }
-            if (localDeviceUuidUtf8 == null || localDeviceUuidUtf8.length == 0) {
-                localDeviceUuidUtf8 = UUID.randomUUID().toString()
-                        .toUpperCase(Locale.ROOT)
-                        .getBytes(StandardCharsets.US_ASCII);
-            }
+            localDeviceUuidUtf8 = loadOrGenerateLocalDeviceUuid();
             if (!isCurrentGeneration(gen)) {
                 return;
             }
 
-            AppleGsaAuthSession.AnisetteSource watchAnisetteSource;
-            AppleGsaAuthSession.AnisetteSource companionAnisetteSource;
-            if (mode == AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT) {
-                try {
-                    watchDevice = watchMaterialProvider.fetchWatchAkDevice(WATCH_MATERIAL_TIMEOUT_MS);
-                } catch (IOException watchError) {
-                    publishAuthErrorIfCurrent(gen, mapWatchMaterialError(watchError), null, true);
-                    return;
-                }
-                watchAnisetteSource = () -> watchMaterialProvider.fetchFreshWatchAnisette(WATCH_MATERIAL_TIMEOUT_MS);
-                companionAnisetteSource = null;
-            } else {
-                companionAnisetteSource = () -> {
-                    try (AppleGsaHttpClient.CompanionAnisetteSnapshot snap =
-                                 AppleGsaHttpClient.fetchCompanionAnisette(companionUri, httpTransport)) {
-                        return snap.copyAnisetteData();
-                    }
-                };
-                if (watchMaterialProvider.isWatchConnected()) {
-                    try {
-                        watchDevice = watchMaterialProvider.fetchWatchAkDevice(
-                                WATCH_PROXIED_BEST_EFFORT_TIMEOUT_MS);
-                    } catch (IOException ignored) {
-                        watchDevice = null;
-                    }
-                }
-                // Mid-2FA Watch disconnect must NEVER abort COMPANION_PROXIED sign-in.
-                watchAnisetteSource = watchDevice == null
-                        ? null
-                        : () -> {
-                            try {
-                                return watchMaterialProvider.fetchFreshWatchAnisette(
-                                        WATCH_PROXIED_BEST_EFFORT_TIMEOUT_MS);
-                            } catch (IOException ignored) {
-                                return null;
-                            }
-                        };
+            anisetteSources = resolveAnisetteSources(mode, companionUri);
+            if (anisetteSources.immediateErrorCode != null) {
+                publishAuthErrorIfCurrent(gen, anisetteSources.immediateErrorCode, null, true);
+                return;
             }
             if (!isCurrentGeneration(gen)) {
                 return;
@@ -419,9 +359,9 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
 
             config = new AppleGsaAuthSession.Config(
                     mode,
-                    watchAnisetteSource,
-                    companionAnisetteSource,
-                    watchDevice,
+                    anisetteSources.watchAnisetteSource,
+                    anisetteSources.companionAnisetteSource,
+                    anisetteSources.watchDevice,
                     localDeviceUuidUtf8,
                     null,
                     null,
@@ -445,9 +385,9 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
 
             AppleGsaAuthSession.AuthOutcome outcome = session.beginSignIn(appleIdChars, passwordChars);
-            wipeChars(appleIdChars);
+            BridgeCodecSupport.wipe(appleIdChars);
             appleIdChars = null;
-            wipeChars(passwordChars);
+            BridgeCodecSupport.wipe(passwordChars);
             passwordChars = null;
 
             if (!isCurrentGeneration(gen)) {
@@ -456,77 +396,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
 
             if (outcome instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired) {
                 sessionKeptFor2fa = true;
-                AppleAccountAuthStatusCodec.Snapshot awaitingInitial = null;
-                synchronized (stateLock) {
-                    if (closed || gen != sessionGeneration) {
-                        return;
-                    }
-                    trustedDeviceChallengeSent = false;
-                    trustedPhones = List.of();
-                    revision++;
-                    latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                            AppleAccountAuthStatusCodec.VERSION,
-                            revision,
-                            clampedNowMs(),
-                            AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
-                            false,
-                            null,
-                            canonicalMode,
-                            companionUrlUtf8 != null,
-                            false,
-                            false,
-                            false,
-                            false,
-                            List.of(),
-                            false,
-                            List.of(),
-                            null,
-                            null);
-                    awaitingInitial = latestSnapshot;
-                }
-                notifyListener(awaitingInitial);
-
-                // Best-effort immediate Trusted Device challenge + trusted phones fetch.
-                boolean challengeSent = false;
-                List<AppleAccountAuthStatusCodec.TrustedPhoneSummary> mappedPhones = List.of();
-                try {
-                    List<AppleGsaAuthSession.TrustedPhoneNumber> rawPhones =
-                            session.triggerTrustedDeviceChallenge();
-                    challengeSent = true;
-                    mappedPhones = mapTrustedPhones(rawPhones);
-                } catch (IOException | RuntimeException ignored) {
-                    // User can still submit code or manually retry trigger/SMS.
-                }
-                AppleAccountAuthStatusCodec.Snapshot awaitingUpdated = null;
-                synchronized (stateLock) {
-                    if (closed || gen != sessionGeneration) {
-                        return;
-                    }
-                    opInFlight = false;
-                    trustedDeviceChallengeSent = challengeSent;
-                    trustedPhones = mappedPhones;
-                    revision++;
-                    latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                            AppleAccountAuthStatusCodec.VERSION,
-                            revision,
-                            clampedNowMs(),
-                            AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
-                            false,
-                            null,
-                            canonicalMode,
-                            companionUrlUtf8 != null,
-                            false,
-                            false,
-                            false,
-                            false,
-                            List.of(),
-                            trustedDeviceChallengeSent,
-                            trustedPhones,
-                            null,
-                            null);
-                    awaitingUpdated = latestSnapshot;
-                }
-                notifyListener(awaitingUpdated);
+                handleTwoFactorRequiredAfterSrp(gen, session, canonicalMode, companionUrlUtf8 != null);
                 return;
             }
 
@@ -547,14 +417,14 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (Exception unexpected) {
             publishAuthErrorIfCurrent(gen, "AUTH_FAILED", null, true);
         } finally {
-            wipe(appleIdUtf8);
-            wipe(passwordUtf8);
-            wipe(companionUrlUtf8);
-            wipeChars(appleIdChars);
-            wipeChars(passwordChars);
-            wipe(localDeviceUuidUtf8);
-            if (watchDevice != null) {
-                watchDevice.destroy();
+            BridgeCodecSupport.wipe(appleIdUtf8);
+            BridgeCodecSupport.wipe(passwordUtf8);
+            BridgeCodecSupport.wipe(companionUrlUtf8);
+            BridgeCodecSupport.wipe(appleIdChars);
+            BridgeCodecSupport.wipe(passwordChars);
+            BridgeCodecSupport.wipe(localDeviceUuidUtf8);
+            if (anisetteSources != null) {
+                anisetteSources.close();
             }
             if (config != null) {
                 config.close();
@@ -575,7 +445,116 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         }
     }
 
-    CommandReceipt triggerTwoFactorChallenge() {
+    private byte[] loadOrGenerateLocalDeviceUuid() {
+        byte[] localDeviceUuidUtf8 = null;
+        // Best-effort preserve localDeviceUuidUtf8 from an existing vault; corrupt vault
+        // must never prevent a clean recovery sign-in.
+        try (AppleAccountVaultCodec.VaultRecord existing = vault.load()) {
+            if (existing != null) {
+                localDeviceUuidUtf8 = existing.localDeviceUuidUtf8();
+            }
+        } catch (Exception ignored) {
+            localDeviceUuidUtf8 = null;
+        }
+        if (localDeviceUuidUtf8 == null || localDeviceUuidUtf8.length == 0) {
+            return UUID.randomUUID().toString()
+                    .toUpperCase(Locale.ROOT)
+                    .getBytes(StandardCharsets.US_ASCII);
+        }
+        return localDeviceUuidUtf8;
+    }
+
+    private ResolvedAnisetteSources resolveAnisetteSources(
+            AppleGsaAuthSession.AnisetteMode mode,
+            URI companionUri) {
+        if (mode == AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT) {
+            try {
+                WatchAccountsInfoCodec.WatchAkDevice watchDevice =
+                        watchMaterialProvider.fetchWatchAkDevice(WATCH_MATERIAL_TIMEOUT_MS);
+                return new ResolvedAnisetteSources(
+                        watchDevice,
+                        () -> watchMaterialProvider.fetchFreshWatchAnisette(WATCH_MATERIAL_TIMEOUT_MS),
+                        null,
+                        null);
+            } catch (IOException watchError) {
+                return new ResolvedAnisetteSources(null, null, null, mapWatchMaterialError(watchError));
+            }
+        }
+        AppleGsaAuthSession.AnisetteSource companionSource = () -> {
+            try (AppleGsaHttpClient.CompanionAnisetteSnapshot snap =
+                         AppleGsaHttpClient.fetchCompanionAnisette(companionUri, httpTransport)) {
+                return snap.copyAnisetteData();
+            }
+        };
+        WatchAccountsInfoCodec.WatchAkDevice watchDevice = null;
+        if (watchMaterialProvider.isWatchConnected()) {
+            try {
+                watchDevice = watchMaterialProvider.fetchWatchAkDevice(WATCH_PROXIED_BEST_EFFORT_TIMEOUT_MS);
+            } catch (IOException ignored) {
+                watchDevice = null;
+            }
+        }
+        // Mid-2FA Watch disconnect must NEVER abort COMPANION_PROXIED sign-in.
+        AppleGsaAuthSession.AnisetteSource watchSource = watchDevice == null
+                ? null
+                : () -> {
+                    try {
+                        return watchMaterialProvider.fetchFreshWatchAnisette(
+                                WATCH_PROXIED_BEST_EFFORT_TIMEOUT_MS);
+                    } catch (IOException ignored) {
+                        return null;
+                    }
+                };
+        return new ResolvedAnisetteSources(watchDevice, watchSource, companionSource, null);
+    }
+
+    private void handleTwoFactorRequiredAfterSrp(
+            long gen,
+            AppleGsaAuthSession session,
+            String canonicalMode,
+            boolean companionConfigured) {
+        AppleAccountAuthStatusCodec.Snapshot awaitingInitial;
+        synchronized (stateLock) {
+            if (closed || gen != sessionGeneration) {
+                return;
+            }
+            trustedDeviceChallengeSent = false;
+            trustedPhones = List.of();
+            revision++;
+            latestSnapshot = awaitingTwoFactorSnapshotLocked(
+                    canonicalMode, companionConfigured, null, null);
+            awaitingInitial = latestSnapshot;
+        }
+        notifyListener(awaitingInitial);
+
+        // Best-effort immediate Trusted Device challenge + trusted phones fetch.
+        boolean challengeSent = false;
+        List<AppleAccountAuthStatusCodec.TrustedPhoneSummary> mappedPhones = List.of();
+        try {
+            List<AppleGsaAuthSession.TrustedPhoneNumber> rawPhones =
+                    session.triggerTrustedDeviceChallenge();
+            challengeSent = true;
+            mappedPhones = mapTrustedPhones(rawPhones);
+        } catch (IOException | RuntimeException ignored) {
+            // User can still submit code or manually retry trigger/SMS.
+        }
+        AppleAccountAuthStatusCodec.Snapshot awaitingUpdated;
+        synchronized (stateLock) {
+            if (closed || gen != sessionGeneration) {
+                return;
+            }
+            opInFlight = false;
+            trustedDeviceChallengeSent = challengeSent;
+            trustedPhones = mappedPhones;
+            revision++;
+            latestSnapshot = awaitingTwoFactorSnapshotLocked(
+                    canonicalMode, companionConfigured, null, null);
+            awaitingUpdated = latestSnapshot;
+        }
+        notifyListener(awaitingUpdated);
+    }
+
+    private CommandReceipt dispatchTwoFactorOp(BiConsumer<Long, AppleGsaAuthSession> worker) {
         long gen;
         AppleGsaAuthSession session;
         synchronized (stateLock) {
@@ -594,7 +573,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             opInFlight = true;
         }
         try {
-            executor.execute(() -> runTriggerTwoFactor(gen, session));
+            executor.execute(() -> worker.accept(gen, session));
             return CommandReceipt.acceptedReceipt();
         } catch (RejectedExecutionException shutdown) {
             synchronized (stateLock) {
@@ -604,6 +583,37 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
             return CommandReceipt.rejected("CLOSED");
         }
+    }
+
+    private void publishAwaitingTwoFactorOutcome(
+            long gen,
+            boolean markChallengeSent,
+            List<AppleAccountAuthStatusCodec.TrustedPhoneSummary> phones,
+            String errorCode,
+            Long serverErrorCode) {
+        AppleAccountAuthStatusCodec.Snapshot next;
+        synchronized (stateLock) {
+            if (closed || gen != sessionGeneration) {
+                return;
+            }
+            opInFlight = false;
+            if (markChallengeSent) {
+                trustedDeviceChallengeSent = true;
+                if (phones != null) {
+                    trustedPhones = phones;
+                }
+            }
+            revision++;
+            latestSnapshot = awaitingTwoFactorSnapshotLocked(
+                    activeAnisetteMode, activeCompanionAnisetteUrlUtf8 != null,
+                    errorCode, serverErrorCode);
+            next = latestSnapshot;
+        }
+        notifyListener(next);
+    }
+
+    CommandReceipt triggerTwoFactorChallenge() {
+        return dispatchTwoFactorOp(this::runTriggerTwoFactor);
     }
 
     private void runTriggerTwoFactor(long gen, AppleGsaAuthSession session) {
@@ -626,40 +636,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (Exception unexpected) {
             errorCode = "TWO_FACTOR_CHALLENGE_FAILED";
         }
-        AppleAccountAuthStatusCodec.Snapshot next = null;
-        synchronized (stateLock) {
-            if (closed || gen != sessionGeneration) {
-                return;
-            }
-            opInFlight = false;
-            if (sent) {
-                trustedDeviceChallengeSent = true;
-                if (phones != null) {
-                    trustedPhones = phones;
-                }
-            }
-            revision++;
-            latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                    AppleAccountAuthStatusCodec.VERSION,
-                    revision,
-                    clampedNowMs(),
-                    AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
-                    false,
-                    null,
-                    activeAnisetteMode,
-                    activeCompanionAnisetteUrlUtf8 != null,
-                    false,
-                    false,
-                    false,
-                    false,
-                    List.of(),
-                    trustedDeviceChallengeSent,
-                    trustedPhones,
-                    errorCode,
-                    serverErrorCode);
-            next = latestSnapshot;
-        }
-        notifyListener(next);
+        publishAwaitingTwoFactorOutcome(gen, sent, phones, errorCode, serverErrorCode);
     }
 
     CommandReceipt submitTwoFactorCode(byte[] codeUtf8) {
@@ -670,34 +647,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         if (phoneId < 0) {
             return CommandReceipt.rejected("INVALID_PHONE_ID");
         }
-        long gen;
-        AppleGsaAuthSession session;
-        synchronized (stateLock) {
-            if (closed) {
-                return CommandReceipt.rejected("CLOSED");
-            }
-            if (opInFlight) {
-                return CommandReceipt.rejected("BUSY");
-            }
-            if (activeSession == null
-                    || latestSnapshot.phase() != AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR) {
-                return CommandReceipt.rejected("NO_ACTIVE_TWO_FACTOR");
-            }
-            gen = sessionGeneration;
-            session = activeSession;
-            opInFlight = true;
-        }
-        try {
-            executor.execute(() -> runRequestSmsCode(gen, session, phoneId));
-            return CommandReceipt.acceptedReceipt();
-        } catch (RejectedExecutionException shutdown) {
-            synchronized (stateLock) {
-                if (gen == sessionGeneration) {
-                    opInFlight = false;
-                }
-            }
-            return CommandReceipt.rejected("CLOSED");
-        }
+        return dispatchTwoFactorOp((gen, session) -> runRequestSmsCode(gen, session, phoneId));
     }
 
     private void runRequestSmsCode(long gen, AppleGsaAuthSession session, int phoneId) {
@@ -716,34 +666,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (Exception unexpected) {
             errorCode = "SMS_REQUEST_FAILED";
         }
-        AppleAccountAuthStatusCodec.Snapshot next = null;
-        synchronized (stateLock) {
-            if (closed || gen != sessionGeneration) {
-                return;
-            }
-            opInFlight = false;
-            revision++;
-            latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                    AppleAccountAuthStatusCodec.VERSION,
-                    revision,
-                    clampedNowMs(),
-                    AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
-                    false,
-                    null,
-                    activeAnisetteMode,
-                    activeCompanionAnisetteUrlUtf8 != null,
-                    false,
-                    false,
-                    false,
-                    false,
-                    List.of(),
-                    trustedDeviceChallengeSent,
-                    trustedPhones,
-                    errorCode,
-                    serverErrorCode);
-            next = latestSnapshot;
-        }
-        notifyListener(next);
+        publishAwaitingTwoFactorOutcome(gen, false, null, errorCode, serverErrorCode);
     }
 
     CommandReceipt submitSmsCode(int phoneId, byte[] codeUtf8) {
@@ -784,22 +707,10 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                         ? null : activeCompanionAnisetteUrlUtf8.clone();
                 opInFlight = true;
                 revision++;
-                latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                        AppleAccountAuthStatusCodec.VERSION,
-                        revision,
-                        clampedNowMs(),
+                latestSnapshot = twoFactorPhaseSnapshotLocked(
                         AppleAccountAuthStatusCodec.AuthPhase.VERIFYING_TWO_FACTOR,
-                        false,
-                        null,
                         activeAnisetteMode,
                         companionUrlCopy != null,
-                        false,
-                        false,
-                        false,
-                        false,
-                        List.of(),
-                        trustedDeviceChallengeSent,
-                        trustedPhones,
                         null,
                         null);
                 verifyingSnap = latestSnapshot;
@@ -824,8 +735,8 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
         } finally {
             if (!handedOff) {
-                wipe(codeCopy);
-                wipe(companionUrlCopy);
+                BridgeCodecSupport.wipe(codeCopy);
+                BridgeCodecSupport.wipe(companionUrlCopy);
             }
         }
     }
@@ -843,13 +754,13 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 return;
             }
             codeChars = decodeUtf8ToChars(codeUtf8);
-            wipe(codeUtf8);
+            BridgeCodecSupport.wipe(codeUtf8);
             if (smsMode) {
                 session.submitSmsCode(phoneId, codeChars);
             } else {
                 session.submitTrustedDeviceCode(codeChars);
             }
-            wipeChars(codeChars);
+            BridgeCodecSupport.wipe(codeChars);
             codeChars = null;
             if (!isCurrentGeneration(gen)) {
                 return;
@@ -861,34 +772,8 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                             || Long.valueOf(-21669L).equals(authError.appleErrorCode())
                             || authError.errorCode() == AppleGsaAuthSession.AuthErrorCode.SERVER_BACKOFF;
             if (retryableCode) {
-                AppleAccountAuthStatusCodec.Snapshot retrySnap = null;
-                synchronized (stateLock) {
-                    if (closed || gen != sessionGeneration) {
-                        return;
-                    }
-                    opInFlight = false;
-                    revision++;
-                    latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                            AppleAccountAuthStatusCodec.VERSION,
-                            revision,
-                            clampedNowMs(),
-                            AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
-                            false,
-                            null,
-                            activeAnisetteMode,
-                            activeCompanionAnisetteUrlUtf8 != null,
-                            false,
-                            false,
-                            false,
-                            false,
-                            List.of(),
-                            trustedDeviceChallengeSent,
-                            trustedPhones,
-                            authError.errorCode().name(),
-                            authError.appleErrorCode());
-                    retrySnap = latestSnapshot;
-                }
-                notifyListener(retrySnap);
+                publishAwaitingTwoFactorOutcome(
+                        gen, false, null, authError.errorCode().name(), authError.appleErrorCode());
             } else {
                 publishAuthErrorIfCurrent(
                         gen, authError.errorCode().name(), authError.appleErrorCode(), true);
@@ -898,9 +783,9 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (Exception unexpected) {
             publishAuthErrorIfCurrent(gen, "TWO_FACTOR_VERIFY_FAILED", null, true);
         } finally {
-            wipe(codeUtf8);
-            wipe(companionUrlUtf8);
-            wipeChars(codeChars);
+            BridgeCodecSupport.wipe(codeUtf8);
+            BridgeCodecSupport.wipe(companionUrlUtf8);
+            BridgeCodecSupport.wipe(codeChars);
             synchronized (stateLock) {
                 if (gen == sessionGeneration) {
                     opInFlight = false;
@@ -961,19 +846,13 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             return;
         }
 
-        AppleGsaAuthSession toDestroy = null;
+        AppleGsaAuthSession toDestroy;
         AppleAccountAuthStatusCodec.Snapshot signedInSnap = null;
         synchronized (stateLock) {
             if (closed || gen != sessionGeneration) {
                 toDestroy = session;
             } else {
-                toDestroy = activeSession;
-                activeSession = null;
-                wipe(activeCompanionAnisetteUrlUtf8);
-                activeCompanionAnisetteUrlUtf8 = null;
-                activeAnisetteMode = null;
-                trustedDeviceChallengeSent = false;
-                trustedPhones = List.of();
+                toDestroy = clearActiveSessionStateLocked(true);
                 opInFlight = false;
                 revision++;
                 latestSnapshot = snapshotFromVaultSummary(revision, savedSummary);
@@ -1002,13 +881,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
             sessionGeneration++;
             opInFlight = false;
-            toDestroy = activeSession;
-            activeSession = null;
-            wipe(activeCompanionAnisetteUrlUtf8);
-            activeCompanionAnisetteUrlUtf8 = null;
-            activeAnisetteMode = null;
-            trustedDeviceChallengeSent = false;
-            trustedPhones = List.of();
+            toDestroy = clearActiveSessionStateLocked(true);
             revision++;
             latestSnapshot = idleSnapshot(revision, clampedNowMs());
             snap = latestSnapshot;
@@ -1038,13 +911,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
             gen = ++sessionGeneration;
             opInFlight = false;
-            toDestroy = activeSession;
-            activeSession = null;
-            wipe(activeCompanionAnisetteUrlUtf8);
-            activeCompanionAnisetteUrlUtf8 = null;
-            activeAnisetteMode = null;
-            trustedDeviceChallengeSent = false;
-            trustedPhones = List.of();
+            toDestroy = clearActiveSessionStateLocked(true);
         }
         if (toDestroy != null) {
             toDestroy.destroy();
@@ -1085,34 +952,15 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 }
             }
         }
-        AppleAccountAuthStatusCodec.Snapshot next = null;
+        AppleAccountAuthStatusCodec.Snapshot next;
         synchronized (stateLock) {
             if (closed || gen != sessionGeneration) {
                 return;
             }
             revision++;
-            if (clearError == null) {
-                latestSnapshot = idleSnapshot(revision, clampedNowMs());
-            } else {
-                latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                        AppleAccountAuthStatusCodec.VERSION,
-                        revision,
-                        clampedNowMs(),
-                        AppleAccountAuthStatusCodec.AuthPhase.ERROR,
-                        false,
-                        null,
-                        null,
-                        false,
-                        false,
-                        false,
-                        false,
-                        false,
-                        List.of(),
-                        false,
-                        List.of(),
-                        clearError,
-                        null);
-            }
+            latestSnapshot = clearError == null
+                    ? idleSnapshot(revision, clampedNowMs())
+                    : withErrorSnapshotLocked(null, false, clearError, null);
             next = latestSnapshot;
         }
         notifyListener(next);
@@ -1128,13 +976,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         synchronized (stateLock) {
             sessionGeneration++;
             opInFlight = false;
-            toDestroy = activeSession;
-            activeSession = null;
-            wipe(activeCompanionAnisetteUrlUtf8);
-            activeCompanionAnisetteUrlUtf8 = null;
-            activeAnisetteMode = null;
-            trustedDeviceChallengeSent = false;
-            trustedPhones = List.of();
+            toDestroy = clearActiveSessionStateLocked(true);
             revision++;
             latestSnapshot = idleSnapshot(revision, clampedNowMs());
             snap = latestSnapshot;
@@ -1152,13 +994,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             closed = true;
             sessionGeneration++;
             opInFlight = false;
-            toDestroy = activeSession;
-            activeSession = null;
-            wipe(activeCompanionAnisetteUrlUtf8);
-            activeCompanionAnisetteUrlUtf8 = null;
-            activeAnisetteMode = null;
-            trustedDeviceChallengeSent = false;
-            trustedPhones = List.of();
+            toDestroy = clearActiveSessionStateLocked(true);
         }
         if (toDestroy != null) {
             toDestroy.destroy();
@@ -1167,8 +1003,98 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
     }
 
     // -------------------------------------------------------------------------
-    // Helpers
+    // Snapshot Builders & State Helpers
     // -------------------------------------------------------------------------
+
+    private AppleGsaAuthSession clearActiveSessionStateLocked(boolean clearMode) {
+        AppleGsaAuthSession stale = activeSession;
+        activeSession = null;
+        BridgeCodecSupport.wipe(activeCompanionAnisetteUrlUtf8);
+        activeCompanionAnisetteUrlUtf8 = null;
+        if (clearMode) {
+            activeAnisetteMode = null;
+        }
+        trustedDeviceChallengeSent = false;
+        trustedPhones = List.of();
+        return stale;
+    }
+
+    private AppleAccountAuthStatusCodec.Snapshot signingInSnapshotLocked(
+            String mode, boolean companionConfigured) {
+        return new AppleAccountAuthStatusCodec.Snapshot(
+                AppleAccountAuthStatusCodec.VERSION,
+                revision,
+                clampedNowMs(),
+                AppleAccountAuthStatusCodec.AuthPhase.SIGNING_IN,
+                false,
+                null,
+                mode,
+                companionConfigured,
+                false,
+                false,
+                false,
+                false,
+                List.of(),
+                false,
+                List.of(),
+                null,
+                null);
+    }
+
+    private AppleAccountAuthStatusCodec.Snapshot awaitingTwoFactorSnapshotLocked(
+            String mode, boolean companionConfigured, String errorCode, Long serverErrorCode) {
+        return twoFactorPhaseSnapshotLocked(
+                AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
+                mode, companionConfigured, errorCode, serverErrorCode);
+    }
+
+    private AppleAccountAuthStatusCodec.Snapshot twoFactorPhaseSnapshotLocked(
+            AppleAccountAuthStatusCodec.AuthPhase phase,
+            String mode,
+            boolean companionConfigured,
+            String errorCode,
+            Long serverErrorCode) {
+        return new AppleAccountAuthStatusCodec.Snapshot(
+                AppleAccountAuthStatusCodec.VERSION,
+                revision,
+                clampedNowMs(),
+                phase,
+                false,
+                null,
+                mode,
+                companionConfigured,
+                false,
+                false,
+                false,
+                false,
+                List.of(),
+                trustedDeviceChallengeSent,
+                trustedPhones,
+                errorCode,
+                serverErrorCode);
+    }
+
+    private AppleAccountAuthStatusCodec.Snapshot withErrorSnapshotLocked(
+            String mode, boolean companionConfigured, String errorCode, Long serverErrorCode) {
+        return new AppleAccountAuthStatusCodec.Snapshot(
+                AppleAccountAuthStatusCodec.VERSION,
+                revision,
+                clampedNowMs(),
+                AppleAccountAuthStatusCodec.AuthPhase.ERROR,
+                false,
+                null,
+                mode,
+                companionConfigured,
+                false,
+                false,
+                false,
+                false,
+                List.of(),
+                false,
+                List.of(),
+                errorCode,
+                serverErrorCode);
+    }
 
     static char[] decodeUtf8ToChars(byte[] utf8) throws IOException {
         if (utf8 == null || utf8.length == 0) {
@@ -1256,7 +1182,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         }
         String safeCode = AppleAccountAuthStatusCodec.isValidErrorCode(errorCode)
                 ? errorCode : "AUTH_FAILED";
-        AppleAccountAuthStatusCodec.Snapshot next = null;
+        AppleAccountAuthStatusCodec.Snapshot next;
         synchronized (stateLock) {
             if (closed || opInFlight) {
                 return;
@@ -1267,45 +1193,10 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 return;
             }
             revision++;
-            if (curPhase == AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR) {
-                latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                        AppleAccountAuthStatusCodec.VERSION,
-                        revision,
-                        clampedNowMs(),
-                        AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR,
-                        false,
-                        null,
-                        activeAnisetteMode,
-                        activeCompanionAnisetteUrlUtf8 != null,
-                        false,
-                        false,
-                        false,
-                        false,
-                        List.of(),
-                        trustedDeviceChallengeSent,
-                        trustedPhones,
-                        safeCode,
-                        null);
-            } else {
-                latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                        AppleAccountAuthStatusCodec.VERSION,
-                        revision,
-                        clampedNowMs(),
-                        AppleAccountAuthStatusCodec.AuthPhase.ERROR,
-                        false,
-                        null,
-                        activeAnisetteMode,
-                        activeCompanionAnisetteUrlUtf8 != null,
-                        false,
-                        false,
-                        false,
-                        false,
-                        List.of(),
-                        false,
-                        List.of(),
-                        safeCode,
-                        null);
-            }
+            boolean companionConfigured = activeCompanionAnisetteUrlUtf8 != null;
+            latestSnapshot = curPhase == AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR
+                    ? awaitingTwoFactorSnapshotLocked(activeAnisetteMode, companionConfigured, safeCode, null)
+                    : withErrorSnapshotLocked(activeAnisetteMode, companionConfigured, safeCode, null);
             next = latestSnapshot;
         }
         notifyListener(next);
@@ -1316,39 +1207,19 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         String safeCode = AppleAccountAuthStatusCodec.isValidErrorCode(errorCode)
                 ? errorCode : "AUTH_FAILED";
         AppleGsaAuthSession toDestroy = null;
-        AppleAccountAuthStatusCodec.Snapshot errSnap = null;
+        AppleAccountAuthStatusCodec.Snapshot errSnap;
         synchronized (stateLock) {
             if (closed || gen != sessionGeneration) {
                 return;
             }
             opInFlight = false;
             if (destroyActiveSession) {
-                toDestroy = activeSession;
-                activeSession = null;
-                wipe(activeCompanionAnisetteUrlUtf8);
-                activeCompanionAnisetteUrlUtf8 = null;
-                trustedDeviceChallengeSent = false;
-                trustedPhones = List.of();
+                toDestroy = clearActiveSessionStateLocked(false);
             }
             revision++;
-            latestSnapshot = new AppleAccountAuthStatusCodec.Snapshot(
-                    AppleAccountAuthStatusCodec.VERSION,
-                    revision,
-                    clampedNowMs(),
-                    AppleAccountAuthStatusCodec.AuthPhase.ERROR,
-                    false,
-                    null,
-                    activeAnisetteMode,
-                    activeCompanionAnisetteUrlUtf8 != null,
-                    false,
-                    false,
-                    false,
-                    false,
-                    List.of(),
-                    false,
-                    List.of(),
-                    safeCode,
-                    serverErrorCode);
+            latestSnapshot = withErrorSnapshotLocked(
+                    activeAnisetteMode, activeCompanionAnisetteUrlUtf8 != null,
+                    safeCode, serverErrorCode);
             errSnap = latestSnapshot;
         }
         if (toDestroy != null) {
@@ -1448,19 +1319,14 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
     }
 
     private static String mapWatchMaterialError(IOException error) {
-        String msg = error.getMessage();
-        if (msg != null && ("WATCH_NOT_CONNECTED".equals(msg)
-                || "ANISETTE_TIMEOUT".equals(msg)
-                || "ANISETTE_FAILED".equals(msg)
-                || "ANISETTE_BUSY".equals(msg)
-                || "ANISETTE_MALFORMED".equals(msg)
-                || "SESSION_RESET".equals(msg))) {
-            return msg;
-        }
-        return "WATCH_ANISETTE_UNAVAILABLE";
+        return mapWatchErrorOrDefault(error, "WATCH_ANISETTE_UNAVAILABLE");
     }
 
     private static String mapWatchOrNetworkError(IOException error) {
+        return mapWatchErrorOrDefault(error, "NETWORK_ERROR");
+    }
+
+    private static String mapWatchErrorOrDefault(IOException error, String fallback) {
         String msg = error.getMessage();
         if (msg != null && ("WATCH_NOT_CONNECTED".equals(msg)
                 || "ANISETTE_TIMEOUT".equals(msg)
@@ -1470,7 +1336,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 || "SESSION_RESET".equals(msg))) {
             return msg;
         }
-        return "NETWORK_ERROR";
+        return fallback;
     }
 
     private long clampedNowMs() {
@@ -1484,18 +1350,6 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             } catch (RuntimeException ignored) {
                 // Never allow listener exceptions to break coordinator state transitions.
             }
-        }
-    }
-
-    private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
-        }
-    }
-
-    private static void wipeChars(char[] chars) {
-        if (chars != null) {
-            Arrays.fill(chars, '\0');
         }
     }
 }

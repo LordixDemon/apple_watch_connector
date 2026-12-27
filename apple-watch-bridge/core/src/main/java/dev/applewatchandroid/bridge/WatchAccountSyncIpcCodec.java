@@ -1,6 +1,5 @@
 package dev.applewatchandroid.bridge;
 
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
@@ -481,15 +480,15 @@ final class WatchAccountSyncIpcCodec {
             if (request.promptIdn != null) {
                 map.put("promptIdn", request.promptIdn.toString());
             }
-            putIfPresent(map, "appleId", request.appleIdUtf8());
-            putIfPresent(map, "altDsid", request.altDsidUtf8());
-            putIfPresent(map, "dsid", request.dsidUtf8());
-            putIfPresent(map, "petOrPassword", request.petOrPasswordUtf8());
-            putIfPresent(map, "plt", request.pltUtf8());
-            putIfPresent(map, "idmsData", request.idmsDataUtf8());
-            putIfPresent(map, "rawPassword", request.rawPasswordUtf8());
-            putIfPresent(map, "storefront", request.storefrontUtf8());
-            putIfPresent(map, "targetIdentifier", request.targetIdentifierUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "appleId", request.appleIdUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "altDsid", request.altDsidUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "dsid", request.dsidUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "petOrPassword", request.petOrPasswordUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "plt", request.pltUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "idmsData", request.idmsDataUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "rawPassword", request.rawPasswordUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "storefront", request.storefrontUtf8());
+            BridgeCodecSupport.putNonEmptyBytesOrWipe(map, "targetIdentifier", request.targetIdentifierUtf8());
 
             byte[] encoded = AppleBinaryPropertyList.encodeBounded(map, MAX_FRAME);
             if (encoded.length > MAX_FRAME) {
@@ -512,17 +511,13 @@ final class WatchAccountSyncIpcCodec {
             if (!(decoded instanceof Map<?, ?> map)) {
                 throw new IllegalArgumentException("Watch account sync IPC root is not a dictionary");
             }
-            for (Object key : map.keySet()) {
-                if (!(key instanceof String name) || !ALLOWED_KEYS.contains(name)) {
-                    throw new IllegalArgumentException("Unexpected Watch account sync IPC field");
-                }
-            }
+            BridgeCodecSupport.requireAllowedKeys(map, ALLOWED_KEYS, "Watch account sync IPC");
             if (!Long.valueOf(VERSION).equals(map.get("v"))) {
                 throw new IllegalArgumentException("Unsupported Watch account sync IPC version");
             }
-            UUID pair = requireCanonicalUuid(map.get("pair"), "pair");
-            UUID epoch = requireCanonicalUuid(map.get("epoch"), "epoch");
-            UUID requestId = requireCanonicalUuid(map.get("requestId"), "requestId");
+            UUID pair = BridgeCodecSupport.requireCanonicalUuidObject(map.get("pair"), "pair");
+            UUID epoch = BridgeCodecSupport.requireCanonicalUuidObject(map.get("epoch"), "epoch");
+            UUID requestId = BridgeCodecSupport.requireCanonicalUuidObject(map.get("requestId"), "requestId");
             Object rawDeadline = map.get("deadlineMs");
             if (!(rawDeadline instanceof Long deadlineMs) || deadlineMs.longValue() < 1L) {
                 throw new IllegalArgumentException("Invalid Watch account sync IPC deadline");
@@ -548,7 +543,7 @@ final class WatchAccountSyncIpcCodec {
             }
             UUID promptIdn = null;
             if (map.get("promptIdn") != null) {
-                promptIdn = requireCanonicalUuid(map.get("promptIdn"), "promptIdn");
+                promptIdn = BridgeCodecSupport.requireCanonicalUuidObject(map.get("promptIdn"), "promptIdn");
             }
 
             return new Request(
@@ -662,21 +657,6 @@ final class WatchAccountSyncIpcCodec {
         }
     }
 
-    private static void putIfPresent(Map<String, Object> target, String key, byte[] val) {
-        if (val != null && val.length > 0) {
-            target.put(key, val);
-        } else {
-            wipe(val);
-        }
-    }
-
-    private static UUID requireCanonicalUuid(Object raw, String label) {
-        if (!(raw instanceof String text)) {
-            throw new IllegalArgumentException("Missing Watch account sync IPC UUID: " + label);
-        }
-        return BridgeCodecSupport.parseCanonicalUuid(text);
-    }
-
     private static String optionalString(Object raw, String label) {
         if (raw == null) {
             return null;
@@ -715,8 +695,6 @@ final class WatchAccountSyncIpcCodec {
     }
 
     private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
-        }
+        BridgeCodecSupport.wipe(bytes);
     }
 }

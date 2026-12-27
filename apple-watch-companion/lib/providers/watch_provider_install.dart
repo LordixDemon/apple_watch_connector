@@ -280,7 +280,6 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
     required ({String pair, String epoch}) session,
     required int uploadGen,
     required int actualLength,
-    required Uint8List chunkBuf,
     required void Function(String uploadId) onUploadStarted,
   }) async {
     var digest = package.sha256;
@@ -405,139 +404,95 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
       ),
     );
 
-    var byteOffset = 0;
-    var filled = 0;
     var lastReportedOffset = 0;
 
-    Future<({String status, String? errorCode, String? detail})?> sendSlice(
-      Uint8List slice,
-    ) async {
-      final resp = await _bridge.appendWatchAppUpload(
-        pairId: session.pair,
-        epoch: session.epoch,
-        uploadId: uploadId,
-        byteOffset: byteOffset,
-        chunk: slice,
-      );
-      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
-        return (status: 'CANCELLED', errorCode: null, detail: null);
-      }
-      final expectedEnd = byteOffset + slice.length;
-      if (resp.status != 'UPLOADING' || resp.byteOffset != expectedEnd) {
-        return (
-          status: resp.status == 'UPLOADING' ? 'REJECTED' : resp.status,
-          errorCode: resp.errorCode ?? 'UPLOAD_FAILED',
-          detail: resp.detail,
-        );
-      }
-      byteOffset = expectedEnd;
-      if (byteOffset == actualLength ||
-          byteOffset - lastReportedOffset >= 256 * 1024) {
-        lastReportedOffset = byteOffset;
-        _setLocalUploadState(
-          WatchAppLocalUploadState(
-            stage: WatchAppLocalUploadStage.uploading,
-            fileName: package.name,
-            bytesSent: byteOffset,
-            totalBytes: actualLength,
-            uploadId: uploadId,
-          ),
-        );
-      }
-      return null;
-    }
-
-    await for (final rawChunk in file.openRead()) {
-      if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
-        return (
-          uploadId: uploadId,
-          digest: digest,
-          failure: (
-            status: 'CANCELLED',
-            requestId: null,
-            errorCode: null,
-            detail: null,
-          ),
-        );
-      }
-      var pos = 0;
-      while (pos < rawChunk.length) {
-        final take = (rawChunk.length - pos).clamp(
-          0,
-          WatchProvider._uploadChunkBytes - filled,
-        );
-        chunkBuf.setRange(filled, filled + take, rawChunk, pos);
-        filled += take;
-        pos += take;
-        if (filled == WatchProvider._uploadChunkBytes) {
-          final slice = Uint8List.fromList(chunkBuf);
-          filled = 0;
-          final failure = await sendSlice(slice);
-          if (failure != null) {
-            if (failure.status != 'CANCELLED') {
+    final streamResult =
+        await _streamFileInFixedChunks<
+          ({String status, String? errorCode, String? detail})
+        >(
+          file,
+          chunkSize: WatchProvider._uploadChunkBytes,
+          isActive: () => _isUploadActive(uploadGen, session.pair, session.epoch),
+          onChunk: (offset, slice) async {
+            final resp = await _bridge.appendWatchAppUpload(
+              pairId: session.pair,
+              epoch: session.epoch,
+              uploadId: uploadId,
+              byteOffset: offset,
+              chunk: slice,
+            );
+            if (!_isUploadActive(uploadGen, session.pair, session.epoch)) {
+              return (status: 'CANCELLED', errorCode: null, detail: null);
+            }
+            final expectedEnd = offset + slice.length;
+            if (resp.status != 'UPLOADING' || resp.byteOffset != expectedEnd) {
+              return (
+                status: resp.status == 'UPLOADING' ? 'REJECTED' : resp.status,
+                errorCode: resp.errorCode ?? 'UPLOAD_FAILED',
+                detail: resp.detail,
+              );
+            }
+            if (expectedEnd == actualLength ||
+                expectedEnd - lastReportedOffset >= 256 * 1024) {
+              lastReportedOffset = expectedEnd;
               _setLocalUploadState(
                 WatchAppLocalUploadState(
-                  stage: WatchAppLocalUploadStage.failed,
+                  stage: WatchAppLocalUploadStage.uploading,
                   fileName: package.name,
-                  bytesSent: byteOffset,
+                  bytesSent: expectedEnd,
                   totalBytes: actualLength,
-                  errorCode: failure.errorCode,
-                  detail: failure.detail,
+                  uploadId: uploadId,
                 ),
               );
             }
-            return (
-              uploadId: uploadId,
-              digest: digest,
-              failure: (
-                status: failure.status,
-                requestId: null,
-                errorCode: failure.errorCode,
-                detail: failure.detail,
-              ),
-            );
-          }
-        }
-      }
-    }
-    if (filled > 0) {
-      final slice = Uint8List.fromList(
-        Uint8List.sublistView(chunkBuf, 0, filled),
+            return null;
+          },
+        );
+
+    if (streamResult.cancelled) {
+      return (
+        uploadId: uploadId,
+        digest: digest,
+        failure: (
+          status: 'CANCELLED',
+          requestId: null,
+          errorCode: null,
+          detail: null,
+        ),
       );
-      filled = 0;
-      final failure = await sendSlice(slice);
-      if (failure != null) {
-        if (failure.status != 'CANCELLED') {
-          _setLocalUploadState(
-            WatchAppLocalUploadState(
-              stage: WatchAppLocalUploadStage.failed,
-              fileName: package.name,
-              bytesSent: byteOffset,
-              totalBytes: actualLength,
-              errorCode: failure.errorCode,
-              detail: failure.detail,
-            ),
-          );
-        }
-        return (
-          uploadId: uploadId,
-          digest: digest,
-          failure: (
-            status: failure.status,
-            requestId: null,
+    }
+    final failure = streamResult.failure;
+    if (failure != null) {
+      if (failure.status != 'CANCELLED') {
+        _setLocalUploadState(
+          WatchAppLocalUploadState(
+            stage: WatchAppLocalUploadStage.failed,
+            fileName: package.name,
+            bytesSent: streamResult.bytesSent,
+            totalBytes: actualLength,
             errorCode: failure.errorCode,
             detail: failure.detail,
           ),
         );
       }
+      return (
+        uploadId: uploadId,
+        digest: digest,
+        failure: (
+          status: failure.status,
+          requestId: null,
+          errorCode: failure.errorCode,
+          detail: failure.detail,
+        ),
+      );
     }
 
-    if (byteOffset != actualLength) {
+    if (streamResult.bytesSent != actualLength) {
       _setLocalUploadState(
         WatchAppLocalUploadState(
           stage: WatchAppLocalUploadStage.failed,
           fileName: package.name,
-          bytesSent: byteOffset,
+          bytesSent: streamResult.bytesSent,
           totalBytes: actualLength,
           errorCode: 'INCOMPLETE_UPLOAD',
         ),
@@ -641,22 +596,15 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
   Future<_InstallPackageReceipt> installWatchAppPackage(
     PickedWatchAppPackage package,
   ) async {
-    Future<void> deleteTempIfOwned() async {
-      if (!package.isTemporaryFile) return;
-      try {
-        final f = File(package.path);
-        if (await f.exists()) {
-          await f.delete();
-        }
-      } catch (_) {
-        // Best-effort cleanup of Android picker temp file.
-      }
-    }
+    Future<void> deleteTemp() => WatchFaceFiles.deleteTemporaryFile(
+      package.path,
+      isTemporaryFile: package.isTemporaryFile,
+    );
 
     if (_disposed ||
         !_features.appInstaller ||
         !_observations.device.isConnected) {
-      await deleteTempIfOwned();
+      await deleteTemp();
       return (
         status: 'UNAVAILABLE',
         requestId: null,
@@ -668,7 +616,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued ||
         (_watchAppInstallCache.snapshot?.live == true &&
             _watchAppInstallCache.snapshot!.phase.isActive)) {
-      await deleteTempIfOwned();
+      await deleteTemp();
       return (
         status: 'BUSY',
         requestId: null,
@@ -678,7 +626,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
     }
     final session = _activeAppInstallerSession();
     if (session == null) {
-      await deleteTempIfOwned();
+      await deleteTemp();
       return (
         status: 'UNAVAILABLE',
         requestId: null,
@@ -708,7 +656,6 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
     }
     String? uploadId;
     var queued = false;
-    final chunkBuf = Uint8List(WatchProvider._uploadChunkBytes);
 
     try {
       final file = File(package.path);
@@ -780,7 +727,6 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         session: session,
         uploadGen: uploadGen,
         actualLength: actualLength,
-        chunkBuf: chunkBuf,
         onUploadStarted: (startedId) {
           uploadId = startedId;
           _activeLocalUploadId = startedId;
@@ -825,14 +771,13 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         detail: e.message,
       );
     } finally {
-      chunkBuf.fillRange(0, chunkBuf.length, 0);
       if (_activeLocalUploadId == uploadId) {
         _activeLocalUploadId = null;
       }
       if (uploadId != null && !queued) {
         await _bridge.cancelWatchAppUpload(uploadId!);
       }
-      await deleteTempIfOwned();
+      await deleteTemp();
     }
   }
 

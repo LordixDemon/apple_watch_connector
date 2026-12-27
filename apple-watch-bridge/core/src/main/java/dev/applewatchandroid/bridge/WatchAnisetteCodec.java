@@ -35,7 +35,6 @@ final class WatchAnisetteCodec {
 
     private static final int MAX_MESSAGE_OBJECTS = 256;
     private static final int MAX_ARCHIVE_OBJECTS = 64;
-    private static final int MAX_ERROR_DOMAIN_LEN = 128;
 
     private WatchAnisetteCodec() {
     }
@@ -67,8 +66,8 @@ final class WatchAnisetteCodec {
             if (!(aktyp instanceof Long typeValue) || typeValue.longValue() != AK_TYPE_REPLY) {
                 throw new IllegalArgumentException("Anisette message is not a reply");
             }
-            UUID akid = parseCanonicalUuidField(rawMap.get("akid"));
-            UUID akrid = parseCanonicalUuidField(rawMap.get("akrid"));
+            UUID akid = BridgeCodecSupport.requireCanonicalUuidObject(rawMap.get("akid"), "akid");
+            UUID akrid = BridgeCodecSupport.requireCanonicalUuidObject(rawMap.get("akrid"), "akrid");
             Object aksuc = rawMap.get("aksuc");
             if (!(aksuc instanceof Boolean successFlag)) {
                 throw new IllegalArgumentException("Anisette reply success flag is invalid");
@@ -98,9 +97,9 @@ final class WatchAnisetteCodec {
             if (akerd instanceof byte[] errorBytes
                     && errorBytes.length > 0
                     && errorBytes.length <= MAX_ARCHIVE_BYTES) {
-                ErrorInfo errorInfo = extractBestEffortNsError(errorBytes);
-                errorDomain = errorInfo.domain;
-                errorCode = errorInfo.code;
+                KeyedArchiverCodec.ErrorInfo errorInfo = extractBestEffortNsError(errorBytes);
+                errorDomain = errorInfo.domain();
+                errorCode = errorInfo.code();
             }
             return new Reply(akid, akrid, false, null, errorDomain, errorCode);
         } catch (RuntimeException failure) {
@@ -164,7 +163,10 @@ final class WatchAnisetteCodec {
         }
     }
 
-    private static ErrorInfo extractBestEffortNsError(byte[] errorBytes) {
+    private static final KeyedArchiverCodec.ErrorInfo EMPTY_ERROR =
+            new KeyedArchiverCodec.ErrorInfo(null, null);
+
+    private static KeyedArchiverCodec.ErrorInfo extractBestEffortNsError(byte[] errorBytes) {
         KeyedArchiverCodec.Archive archive = null;
         try {
             archive = KeyedArchiverCodec.decodeArchive(
@@ -184,48 +186,18 @@ final class WatchAnisetteCodec {
                         objects, root.get("NSCode"), "NSError code");
                 String rawDomain = KeyedArchiverCodec.optionalStringField(
                         objects, root, "NSDomain", "NSError domain", budget);
-                String domain = isValidErrorDomain(rawDomain) ? rawDomain : null;
-                return new ErrorInfo(domain, code);
+                String domain = KeyedArchiverCodec.isSafeErrorDomain(rawDomain) ? rawDomain : null;
+                return new KeyedArchiverCodec.ErrorInfo(domain, code);
             } finally {
                 budget.exitUid(rootUid);
             }
         } catch (RuntimeException ignored) {
-            return ErrorInfo.EMPTY;
+            return EMPTY_ERROR;
         } finally {
             if (archive != null) {
                 archive.wipeByteArrays();
             }
         }
-    }
-
-    private static UUID parseCanonicalUuidField(Object raw) {
-        if (!(raw instanceof String text) || !BridgeCodecSupport.isCanonicalUuid(text)) {
-            throw new IllegalArgumentException("Anisette reply UUID field is invalid");
-        }
-        return UUID.fromString(text);
-    }
-
-    private static boolean isValidErrorDomain(String domain) {
-        if (domain == null || domain.isEmpty() || domain.length() > MAX_ERROR_DOMAIN_LEN) {
-            return false;
-        }
-        for (int i = 0; i < domain.length(); i++) {
-            char c = domain.charAt(i);
-            boolean ok = (c >= 'A' && c <= 'Z')
-                    || (c >= 'a' && c <= 'z')
-                    || (c >= '0' && c <= '9')
-                    || c == '.'
-                    || c == '_'
-                    || c == '-';
-            if (!ok) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private record ErrorInfo(String domain, Long code) {
-        static final ErrorInfo EMPTY = new ErrorInfo(null, null);
     }
 
     static final class AnisetteData implements AutoCloseable {

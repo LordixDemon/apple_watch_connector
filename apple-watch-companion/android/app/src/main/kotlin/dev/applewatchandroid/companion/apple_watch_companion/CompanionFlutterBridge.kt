@@ -392,22 +392,18 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         val validated = validateAndExtractArguments(call, result) ?: return
         val args = buildIpcArgsBundle(call, validated)
         val sensitiveBuffers = CompanionBridgeContract.collectWipedByteArraysFrom(args::getByteArray)
-        val opticalCode = if (call.method in setOf("beginOpticalPairing", "replacePairOptically")) {
-            val token = call.argument<String>("opticalToken")
-            val payload = token?.let { optical.take(it) }
-            if (payload == null) {
-                CompanionBridgeContract.wipeAndStripSensitiveArgs(
-                    sensitiveBuffers,
-                    args::getByteArray,
-                    args::remove,
-                )
-                result.error("EXPIRED", "Scan the Watch again before pairing", null)
-                return
-            }
-            args.putByteArray("opticalCode", payload)
-            payload
-        } else null
+        var opticalCode: ByteArray? = null
         try {
+            if (call.method in setOf("beginOpticalPairing", "replacePairOptically")) {
+                val token = call.argument<String>("opticalToken")
+                val payload = token?.let { optical.take(it) }
+                if (payload == null) {
+                    result.error("EXPIRED", "Scan the Watch again before pairing", null)
+                    return
+                }
+                opticalCode = payload
+                args.putByteArray("opticalCode", payload)
+            }
             client.send(3, args, object : BridgeResult {
                 override fun success(value: Any?) = result.success(value)
                 override fun error(code: String, message: String, details: Any?) = result.error(code, message, details)

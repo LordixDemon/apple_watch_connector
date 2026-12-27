@@ -29,7 +29,8 @@ import '../models/native_face_collection.dart';
 import 'native_face_observation_cache.dart';
 
 /// Shared UI client; Android Binder and desktop Rust implement its transport.
-class WatchBridgeService with BridgeCommands {
+class WatchBridgeService
+    with BridgeCommands, BridgeAccountCommands, BridgeWalletCommands {
   final BridgeTransport _transport;
   final CompanionPlatform platform;
 

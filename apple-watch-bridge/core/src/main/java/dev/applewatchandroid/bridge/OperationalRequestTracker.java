@@ -159,27 +159,37 @@ final class OperationalRequestTracker {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
         }
     }
-    synchronized void completeNssAccountsRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
+    private void completeTopicRequest(
+            UUID requestId,
+            UUID expectedEpoch,
+            String expectedTopic,
+            Integer expectedResponseType,
+            boolean requireAccountsSync,
+            boolean success,
+            long now) {
         expire(now);
-        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) return;
+        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
+            return;
+        }
         Entry entry = entries.get(requestId);
-        if (entry != null && entry.epoch.equals(this.epoch)
-                && NanoSystemSettingsDiagnostics.TOPIC.equals(entry.topic)
-                && entry.responseType == NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_RESPONSE
+        if (entry != null
+                && (!requireAccountsSync || entry.accountsSync)
+                && entry.epoch.equals(this.epoch)
+                && expectedTopic.equals(entry.topic)
+                && (expectedResponseType == null || entry.responseType == expectedResponseType.intValue())
                 && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
         }
     }
+    synchronized void completeNssAccountsRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
+        completeTopicRequest(
+                requestId, expectedEpoch, NanoSystemSettingsDiagnostics.TOPIC,
+                Integer.valueOf(NanoSystemSettingsDiagnostics.ACCOUNTS_INFO_RESPONSE), false, success, now);
+    }
     synchronized void completeAnisetteRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
-        expire(now);
-        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) return;
-        Entry entry = entries.get(requestId);
-        if (entry != null && entry.epoch.equals(this.epoch)
-                && IdsApplicationRoute.ANISETTE_SERVICE.equals(entry.topic)
-                && entry.responseType == 0
-                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
-            emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
-        }
+        completeTopicRequest(
+                requestId, expectedEpoch, IdsApplicationRoute.ANISETTE_SERVICE,
+                Integer.valueOf(0), false, success, now);
     }
     synchronized boolean acceptAccountsSync(UUID requestId, UUID expectedEpoch, long deadlineMs, long now) {
         expire(now);
@@ -243,29 +253,14 @@ final class OperationalRequestTracker {
         }
     }
     synchronized void completeAccountsSyncRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
-        expire(now);
-        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
-            return;
-        }
-        Entry entry = entries.get(requestId);
-        if (entry != null && entry.accountsSync && entry.epoch.equals(this.epoch)
-                && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(entry.topic)
-                && entry.responseType == 0
-                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
-            emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
-        }
+        completeTopicRequest(
+                requestId, expectedEpoch, IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE,
+                Integer.valueOf(0), true, success, now);
     }
     synchronized void completeWalletRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
-        expire(now);
-        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
-            return;
-        }
-        Entry entry = entries.get(requestId);
-        if (entry != null && entry.epoch.equals(this.epoch)
-                && IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE.equals(entry.topic)
-                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
-            emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
-        }
+        completeTopicRequest(
+                requestId, expectedEpoch, IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE,
+                null, false, success, now);
     }
     synchronized boolean expectsResponse(String topic, String responseId, int responseType, long now) {
         expire(now);

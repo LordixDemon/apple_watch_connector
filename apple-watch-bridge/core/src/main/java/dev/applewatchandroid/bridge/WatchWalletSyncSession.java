@@ -633,119 +633,144 @@ final class WatchWalletSyncSession implements AutoCloseable {
         }
     }
 
+    private static final class ReassembledPassData implements AutoCloseable {
+        final StepOutput earlyReturn;
+        final byte[] passData;
+
+        private ReassembledPassData(StepOutput earlyReturn, byte[] passData) {
+            this.earlyReturn = earlyReturn;
+            this.passData = passData;
+        }
+
+        static ReassembledPassData stop(StepOutput output) {
+            return new ReassembledPassData(output, null);
+        }
+
+        static ReassembledPassData ready(byte[] passData) {
+            return new ReassembledPassData(null, passData);
+        }
+
+        @Override
+        public void close() {
+            BridgeCodecSupport.wipe(passData);
+        }
+    }
+
+    private ReassembledPassData reassembleInboundPassData(
+            WatchWalletSyncCodec.PassSyncStateChange msg,
+            long nowMonoMs) {
+        if (msg.passSegmentTotal == null || msg.passSegmentTotal.intValue() <= 1) {
+            return ReassembledPassData.ready(msg.passData());
+        }
+        int total = msg.passSegmentTotal.intValue();
+        if (msg.passSegmentIndex == null
+                || msg.passSegmentIndex.intValue() < 0
+                || msg.passSegmentIndex.intValue() >= total
+                || total > MAX_INBOUND_SEGMENTS) {
+            clearIncomingSegments();
+            return ReassembledPassData.stop(rejectInboundChange(msg.changeUuid));
+        }
+        int idx = msg.passSegmentIndex.intValue();
+        if (idx == 0) {
+            clearIncomingSegments();
+            incomingSegments = new IncomingSegmentBuffer(
+                    msg.changeUuid, msg.uniqueId, msg.changeType, total, nowMonoMs);
+        } else if (incomingSegments == null
+                || !incomingSegments.changeUuid.equals(msg.changeUuid)
+                || !incomingSegments.uniqueId.equals(msg.uniqueId)
+                || incomingSegments.changeType != msg.changeType
+                || incomingSegments.segmentTotal != total
+                || incomingSegments.nextExpectedIndex != idx) {
+            clearIncomingSegments();
+            return ReassembledPassData.stop(rejectInboundChange(msg.changeUuid));
+        }
+        byte[] segBytes = msg.passData();
+        try {
+            if (segBytes != null && segBytes.length > 0) {
+                if (segBytes.length > MAX_REASSEMBLED_PASS_BYTES - incomingSegments.totalBytes) {
+                    clearIncomingSegments();
+                    return ReassembledPassData.stop(rejectInboundChange(msg.changeUuid));
+                }
+                incomingSegments.append(segBytes);
+            }
+        } finally {
+            BridgeCodecSupport.wipe(segBytes);
+        }
+        incomingSegments.nextExpectedIndex = idx + 1;
+        incomingSegments.lastSegmentMonoMs = nowMonoMs;
+        if (idx < total - 1) {
+            // Await remaining segments; watchOS applies using final segment metadata.
+            return ReassembledPassData.stop(StepOutput.empty());
+        }
+        try {
+            return ReassembledPassData.ready(incomingSegments.assemble());
+        } finally {
+            clearIncomingSegments();
+        }
+    }
+
     private StepOutput handleInboundStateChange(byte[] payload, long nowMonoMs, long nowWallMs) {
         try (WatchWalletSyncCodec.PassSyncStateChange msg =
-                     WatchWalletSyncCodec.decodePassSyncStateChange(payload)) {
-            byte[] effectivePassData = null;
-            try {
-                if (msg.passSegmentTotal != null && msg.passSegmentTotal.intValue() > 1) {
-                    int total = msg.passSegmentTotal.intValue();
-                    if (msg.passSegmentIndex == null
-                            || msg.passSegmentIndex.intValue() < 0
-                            || msg.passSegmentIndex.intValue() >= total
-                            || total > MAX_INBOUND_SEGMENTS) {
-                        clearIncomingSegments();
-                        return rejectInboundChange(msg.changeUuid);
-                    }
-                    int idx = msg.passSegmentIndex.intValue();
-                    if (idx == 0) {
-                        clearIncomingSegments();
-                        incomingSegments = new IncomingSegmentBuffer(
-                                msg.changeUuid, msg.uniqueId, msg.changeType, total, nowMonoMs);
-                    } else if (incomingSegments == null
-                            || !incomingSegments.changeUuid.equals(msg.changeUuid)
-                            || !incomingSegments.uniqueId.equals(msg.uniqueId)
-                            || incomingSegments.changeType != msg.changeType
-                            || incomingSegments.segmentTotal != total
-                            || incomingSegments.nextExpectedIndex != idx) {
-                        clearIncomingSegments();
-                        return rejectInboundChange(msg.changeUuid);
-                    }
-                    byte[] segBytes = msg.passData();
-                    try {
-                        if (segBytes != null && segBytes.length > 0) {
-                            if (segBytes.length > MAX_REASSEMBLED_PASS_BYTES - incomingSegments.totalBytes) {
-                                clearIncomingSegments();
-                                return rejectInboundChange(msg.changeUuid);
-                            }
-                            incomingSegments.append(segBytes);
-                        }
-                    } finally {
-                        if (segBytes != null) Arrays.fill(segBytes, (byte) 0);
-                    }
-                    incomingSegments.nextExpectedIndex = idx + 1;
-                    incomingSegments.lastSegmentMonoMs = nowMonoMs;
-                    if (idx < total - 1) {
-                        // Await remaining segments; watchOS applies using final segment metadata.
-                        return StepOutput.empty();
-                    }
-                    try {
-                        effectivePassData = incomingSegments.assemble();
-                    } finally {
-                        clearIncomingSegments();
-                    }
-                } else {
-                    effectivePassData = msg.passData();
-                }
+                     WatchWalletSyncCodec.decodePassSyncStateChange(payload);
+             ReassembledPassData reassembled = reassembleInboundPassData(msg, nowMonoMs)) {
+            if (reassembled.earlyReturn != null) {
+                return reassembled.earlyReturn;
+            }
+            byte[] effectivePassData = reassembled.passData;
 
-                // If reconciled and Watch's base hash diverges from ours, reply with Type 42.
-                if (reconciled) {
-                    byte[] expected = currentSyncStateHash();
-                    byte[] peerBase = msg.lastKnownReconciledHash();
-                    boolean hashMatches;
-                    try {
-                        hashMatches = (expected == null)
-                                ? (peerBase == null || peerBase.length == 0)
-                                : (peerBase != null && Arrays.equals(expected, peerBase));
-                    } finally {
-                        if (expected != null) Arrays.fill(expected, (byte) 0);
-                        if (peerBase != null) Arrays.fill(peerBase, (byte) 0);
-                    }
-                    if (!hashMatches) {
-                        return sendReconciledUnrecognizedReply(msg.lastKnownReconciledHash());
-                    }
+            // If reconciled and Watch's base hash diverges from ours, reply with Type 42.
+            if (reconciled) {
+                byte[] expected = currentSyncStateHash();
+                byte[] peerBase = msg.lastKnownReconciledHash();
+                boolean hashMatches;
+                try {
+                    hashMatches = (expected == null)
+                            ? (peerBase == null || peerBase.length == 0)
+                            : (peerBase != null && Arrays.equals(expected, peerBase));
+                } finally {
+                    BridgeCodecSupport.wipe(expected);
+                    BridgeCodecSupport.wipe(peerBase);
                 }
-
-                if (msg.changeType == WatchWalletSyncCodec.CHANGE_TYPE_REMOVE) {
-                    removeTrackedPass(msg.uniqueId);
-                    bumpRevision(nowWallMs);
-                    return acceptInboundChange(msg.changeUuid, true);
-                }
-
-                // ADD or UPDATE from Watch.
-                boolean alreadyTracked = reconciledPasses.containsKey(msg.uniqueId);
-                if (!alreadyTracked && reconciledPasses.size() >= WatchWalletSyncCodec.MAX_PASSES) {
-                    return rejectInboundChange(msg.changeUuid);
-                }
-                WatchWalletSyncCodec.PassItem uiSummary = existingUiSummary(msg.uniqueId);
-                // Gracefully skip UI summary for non-canonical Watch uniqueIDs without aborting.
-                if (WatchWalletSyncCodec.isValidCanonicalUniqueId(msg.uniqueId)
-                        && effectivePassData != null
-                        && effectivePassData.length > 0) {
-                    try (WatchWalletPassPackage.WireSyncInput parsed =
-                                 WatchWalletPassPackage.parseBytes(effectivePassData)) {
-                        if (msg.uniqueId.equals(parsed.uniqueId())) {
-                            uiSummary = parsed.summary().toPassItem(WatchWalletSyncCodec.SOURCE_WATCH);
-                        }
-                    } catch (WatchWalletPassPackage.ValidationException ignoredNonStandard) {
-                        // Keep existing UI summary (or omit from UI) without tearing down sync.
-                    }
-                }
-                if (msg.syncStateItem != null) {
-                    putTrackedPass(msg.uniqueId, msg.syncStateItem.copy(), uiSummary);
-                } else if (uiSummary != null && alreadyTracked) {
-                    TrackedPass prev = reconciledPasses.get(msg.uniqueId);
-                    if (prev != null) {
-                        putTrackedPass(msg.uniqueId, prev.syncStateItem.copy(), uiSummary);
-                    }
-                }
-                bumpRevision(nowWallMs);
-                return acceptInboundChange(msg.changeUuid, true);
-            } finally {
-                if (effectivePassData != null) {
-                    Arrays.fill(effectivePassData, (byte) 0);
+                if (!hashMatches) {
+                    return sendReconciledUnrecognizedReply(msg.lastKnownReconciledHash());
                 }
             }
+
+            if (msg.changeType == WatchWalletSyncCodec.CHANGE_TYPE_REMOVE) {
+                removeTrackedPass(msg.uniqueId);
+                bumpRevision(nowWallMs);
+                return acceptInboundChange(msg.changeUuid, true);
+            }
+
+            // ADD or UPDATE from Watch.
+            boolean alreadyTracked = reconciledPasses.containsKey(msg.uniqueId);
+            if (!alreadyTracked && reconciledPasses.size() >= WatchWalletSyncCodec.MAX_PASSES) {
+                return rejectInboundChange(msg.changeUuid);
+            }
+            WatchWalletSyncCodec.PassItem uiSummary = existingUiSummary(msg.uniqueId);
+            // Gracefully skip UI summary for non-canonical Watch uniqueIDs without aborting.
+            if (WatchWalletSyncCodec.isValidCanonicalUniqueId(msg.uniqueId)
+                    && effectivePassData != null
+                    && effectivePassData.length > 0) {
+                try (WatchWalletPassPackage.WireSyncInput parsed =
+                             WatchWalletPassPackage.parseBytes(effectivePassData)) {
+                    if (msg.uniqueId.equals(parsed.uniqueId())) {
+                        uiSummary = parsed.summary().toPassItem(WatchWalletSyncCodec.SOURCE_WATCH);
+                    }
+                } catch (WatchWalletPassPackage.ValidationException ignoredNonStandard) {
+                    // Keep existing UI summary (or omit from UI) without tearing down sync.
+                }
+            }
+            if (msg.syncStateItem != null) {
+                putTrackedPass(msg.uniqueId, msg.syncStateItem.copy(), uiSummary);
+            } else if (uiSummary != null && alreadyTracked) {
+                TrackedPass prev = reconciledPasses.get(msg.uniqueId);
+                if (prev != null) {
+                    putTrackedPass(msg.uniqueId, prev.syncStateItem.copy(), uiSummary);
+                }
+            }
+            bumpRevision(nowWallMs);
+            return acceptInboundChange(msg.changeUuid, true);
         }
     }
 

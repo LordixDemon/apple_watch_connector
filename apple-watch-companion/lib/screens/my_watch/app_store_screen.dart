@@ -14,6 +14,7 @@ import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'apple_account_screen.dart';
 import 'watch_app_ui_helpers.dart';
+import 'watch_readiness_ui_helpers.dart';
 
 typedef _AppStoreSlice = ({
   WatchAppPreferencesSnapshot? snapshot,
@@ -82,22 +83,10 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
           .read<WatchProvider>()
           .refreshWatchReadiness();
       if (!mounted) return;
+      final banner = formatWalletCommandReceiptBanner(receipt, s);
       setState(() {
-        if (receipt.accepted) {
-          _statusMessage = s.walletCommandQueued;
-          _statusIsError = false;
-        } else if (receipt.errorCode == 'RATE_LIMITED') {
-          _statusMessage = s.walletRateLimitedBanner;
-          _statusIsError = true;
-        } else if (receipt.status == 'UNAVAILABLE') {
-          _statusMessage = s.walletCommandUnavailable;
-          _statusIsError = true;
-        } else {
-          _statusMessage = s.walletCommandRejected(
-            receipt.errorCode ?? receipt.status,
-          );
-          _statusIsError = true;
-        }
+        _statusMessage = banner.message;
+        _statusIsError = banner.isError;
       });
     } catch (_) {
       if (!mounted) return;
@@ -110,23 +99,6 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
         setState(() => _probingReadiness = false);
       }
     }
-  }
-
-  Widget _readinessIcon(bool? ok) {
-    if (ok == null) {
-      return const Icon(
-        CupertinoIcons.minus_circle_fill,
-        size: 18,
-        color: IosColors.secondaryLabel,
-      );
-    }
-    return Icon(
-      ok
-          ? CupertinoIcons.checkmark_circle_fill
-          : CupertinoIcons.exclamationmark_circle_fill,
-      size: 18,
-      color: ok ? IosColors.systemGreen : IosColors.systemOrange,
-    );
   }
 
   bool _isActiveSession(
@@ -298,40 +270,6 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
             ) ??
             false) ||
         (slice.appleAccount?.canSyncITunesStore ?? false);
-    final bool? relayOk;
-    final String relayLabel;
-    if (!slice.connected || readiness == null || !readiness.live) {
-      relayOk = null;
-      relayLabel = s.walletReadinessRelayOffline;
-    } else if (readiness.internetRelayLegacyS3) {
-      relayOk = false;
-      relayLabel = s.walletReadinessRelayLegacyS3;
-    } else if (readiness.proxyAnnouncementAcknowledged) {
-      relayOk = true;
-      relayLabel = s.walletReadinessRelayActive(readiness.activeRelayFlows);
-    } else {
-      relayOk = false;
-      relayLabel = s.walletReadinessRelayStandby;
-    }
-    final bool? endpointsOk;
-    final String endpointsLabel;
-    if (readiness == null || !readiness.hasCompletedProbe) {
-      endpointsOk = null;
-      endpointsLabel = s.walletReadinessEndpointsNotChecked;
-    } else {
-      final bag = readiness.appStoreBagReachable == true;
-      final cdn = readiness.appStoreCdnReachable == true;
-      if (bag && cdn) {
-        endpointsOk = true;
-        endpointsLabel = s.walletReadinessEndpointsReachable;
-      } else if (bag || cdn) {
-        endpointsOk = false;
-        endpointsLabel = s.walletReadinessEndpointsDegraded;
-      } else {
-        endpointsOk = false;
-        endpointsLabel = s.walletReadinessEndpointsUnreachable;
-      }
-    }
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
     return CupertinoPageScaffold(
@@ -451,7 +389,7 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
                   subtitle: hasMediaStoreAccount
                       ? s.appStoreReadinessAccountReady
                       : s.appStoreReadinessAccountMissing,
-                  trailing: _readinessIcon(hasMediaStoreAccount),
+                  trailing: WatchReadinessStatusIcon(ok: hasMediaStoreAccount),
                   showChevron: slice.features.appleAccount,
                   onTap: slice.features.appleAccount
                       ? () => Navigator.of(context).push(
@@ -463,38 +401,23 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
                         )
                       : null,
                 ),
-                IosListTile(
-                  icon: CupertinoIcons.wifi,
-                  iconBackgroundColor: IosColors.systemTeal,
-                  title: s.walletReadinessRelayRow,
-                  subtitle: readiness?.socksProxyConfigured == true
-                      ? '$relayLabel · ${s.walletReadinessViaSocks}'
-                      : relayLabel,
-                  showChevron: false,
-                  trailing: _readinessIcon(relayOk),
+                buildWatchReadinessRelayTile(
+                  connected: slice.connected,
+                  readiness: readiness,
+                  strings: s,
                 ),
-                IosListTile(
-                  icon: CupertinoIcons.globe,
-                  iconBackgroundColor: IosColors.systemGreen,
+                buildWatchReadinessEndpointsTile(
                   title: s.walletReadinessAppStoreEndpointsRow,
-                  subtitle: readiness?.probeViaSocksProxy == true
-                      ? '$endpointsLabel · ${s.walletReadinessViaSocks}'
-                      : endpointsLabel,
-                  showChevron: false,
-                  trailing: _readinessIcon(endpointsOk),
+                  readiness: readiness,
+                  primaryReachable: readiness?.appStoreBagReachable == true,
+                  secondaryReachable: readiness?.appStoreCdnReachable == true,
+                  strings: s,
                 ),
-                IosListTile(
+                buildWatchReadinessCheckTile(
                   key: const ValueKey('app_store_check_readiness_row'),
-                  icon: CupertinoIcons.checkmark_shield_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.walletReadinessCheckButton,
-                  isAccentAction: true,
-                  showChevron: false,
-                  enabled: !_probingReadiness,
-                  trailing: _probingReadiness
-                      ? const CupertinoActivityIndicator(radius: 8)
-                      : null,
-                  onTap: _probingReadiness ? null : _handleCheckReadiness,
+                  probing: _probingReadiness,
+                  onTap: _handleCheckReadiness,
+                  strings: s,
                 ),
               ],
             ),

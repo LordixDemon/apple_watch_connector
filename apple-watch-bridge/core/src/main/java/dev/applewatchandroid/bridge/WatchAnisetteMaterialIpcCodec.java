@@ -1,7 +1,6 @@
 package dev.applewatchandroid.bridge;
 
 import java.math.BigInteger;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -187,12 +186,12 @@ final class WatchAnisetteMaterialIpcCodec {
             }
             if (material.watchDevice != null && !material.watchDevice.isDestroyed()) {
                 LinkedHashMap<String, Object> dev = new LinkedHashMap<>();
-                putIfNonEmpty(dev, "udid", material.watchDevice.uniqueDeviceIdentifierUtf8());
-                putIfNonEmpty(dev, "provId", material.watchDevice.provisioningDeviceIdentifierUtf8());
-                putIfNonEmpty(dev, "sfd", material.watchDevice.serverFriendlyDescriptionUtf8());
-                putIfNonEmpty(dev, "rom", material.watchDevice.romAddressUtf8());
-                putIfNonEmpty(dev, "mlb", material.watchDevice.mlbSerialNumberUtf8());
-                putIfNonEmpty(dev, "model", material.watchDevice.modelNumberUtf8());
+                BridgeCodecSupport.putNonEmptyBytesOrWipe(dev, "udid", material.watchDevice.uniqueDeviceIdentifierUtf8());
+                BridgeCodecSupport.putNonEmptyBytesOrWipe(dev, "provId", material.watchDevice.provisioningDeviceIdentifierUtf8());
+                BridgeCodecSupport.putNonEmptyBytesOrWipe(dev, "sfd", material.watchDevice.serverFriendlyDescriptionUtf8());
+                BridgeCodecSupport.putNonEmptyBytesOrWipe(dev, "rom", material.watchDevice.romAddressUtf8());
+                BridgeCodecSupport.putNonEmptyBytesOrWipe(dev, "mlb", material.watchDevice.mlbSerialNumberUtf8());
+                BridgeCodecSupport.putNonEmptyBytesOrWipe(dev, "model", material.watchDevice.modelNumberUtf8());
                 if (material.watchDevice.color() != null) {
                     dev.put("color", material.watchDevice.color());
                 }
@@ -225,7 +224,7 @@ final class WatchAnisetteMaterialIpcCodec {
             }
             byte[] encoded = AppleBinaryPropertyList.encodeBounded(root, MAX_FRAME);
             if (encoded.length > MAX_FRAME) {
-                wipe(encoded);
+                BridgeCodecSupport.wipe(encoded);
                 throw new IllegalArgumentException("Watch auth material IPC frame exceeds limit");
             }
             return encoded;
@@ -246,13 +245,13 @@ final class WatchAnisetteMaterialIpcCodec {
             if (!(decoded instanceof Map<?, ?> root)) {
                 throw new IllegalArgumentException("Watch auth material IPC root is not a dictionary");
             }
-            requireAllowedKeys(root, ROOT_KEYS, "Watch auth material IPC");
+            BridgeCodecSupport.requireAllowedKeys(root, ROOT_KEYS, "Watch auth material IPC");
             if (!Long.valueOf(VERSION).equals(root.get("v"))) {
                 throw new IllegalArgumentException("Unsupported Watch auth material IPC version");
             }
-            UUID pair = requireCanonicalUuid(root.get("pair"), "pair");
-            UUID epoch = requireCanonicalUuid(root.get("epoch"), "epoch");
-            UUID requestId = requireCanonicalUuid(root.get("requestId"), "requestId");
+            UUID pair = BridgeCodecSupport.requireCanonicalUuidObject(root.get("pair"), "pair");
+            UUID epoch = BridgeCodecSupport.requireCanonicalUuidObject(root.get("epoch"), "epoch");
+            UUID requestId = BridgeCodecSupport.requireCanonicalUuidObject(root.get("requestId"), "requestId");
             Object rawOk = root.get("ok");
             if (!(rawOk instanceof Boolean okFlag)) {
                 throw new IllegalArgumentException("Missing Watch auth material ok flag");
@@ -296,7 +295,7 @@ final class WatchAnisetteMaterialIpcCodec {
     }
 
     private static WatchAccountsInfoCodec.WatchAkDevice decodeWatchDevice(Map<?, ?> dev) {
-        requireAllowedKeys(dev, WATCH_DEVICE_KEYS, "Watch auth material watchDevice");
+        BridgeCodecSupport.requireAllowedKeys(dev, WATCH_DEVICE_KEYS, "Watch auth material watchDevice");
         byte[] udid = optionalBytes(dev.get("udid"), MAX_DEVICE_FIELD_BYTES);
         byte[] provId = optionalBytes(dev.get("provId"), MAX_DEVICE_FIELD_BYTES);
         byte[] sfd = optionalBytes(dev.get("sfd"), MAX_DEVICE_FIELD_BYTES);
@@ -327,7 +326,7 @@ final class WatchAnisetteMaterialIpcCodec {
     }
 
     private static WatchAnisetteCodec.AnisetteData decodeAnisette(Map<?, ?> anis) {
-        requireAllowedKeys(anis, ANISETTE_KEYS, "Watch auth material anisette");
+        BridgeCodecSupport.requireAllowedKeys(anis, ANISETTE_KEYS, "Watch auth material anisette");
         byte[] mid = optionalBytes(anis.get("mid"), WatchAnisetteCodec.MAX_FIELD_BYTES);
         byte[] otp = optionalBytes(anis.get("otp"), WatchAnisetteCodec.MAX_FIELD_BYTES);
         if (mid == null || mid.length == 0 || otp == null || otp.length == 0) {
@@ -351,31 +350,7 @@ final class WatchAnisetteMaterialIpcCodec {
     }
 
     static boolean isValidErrorCode(String code) {
-        if (code == null || code.isEmpty() || code.length() > MAX_ERROR_CODE_LEN) {
-            return false;
-        }
-        for (int i = 0; i < code.length(); i++) {
-            char c = code.charAt(i);
-            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private static void requireAllowedKeys(Map<?, ?> map, Set<String> allowed, String label) {
-        for (Object key : map.keySet()) {
-            if (!(key instanceof String name) || !allowed.contains(name)) {
-                throw new IllegalArgumentException("Unexpected field in " + label);
-            }
-        }
-    }
-
-    private static UUID requireCanonicalUuid(Object raw, String label) {
-        if (!(raw instanceof String text)) {
-            throw new IllegalArgumentException("Missing UUID field: " + label);
-        }
-        return BridgeCodecSupport.parseCanonicalUuid(text);
+        return BridgeCodecSupport.isUppercaseIdentifier(code, MAX_ERROR_CODE_LEN);
     }
 
     private static String optionalErrorCode(Object raw) {
@@ -423,19 +398,5 @@ final class WatchAnisetteMaterialIpcCodec {
             throw new IllegalArgumentException("Watch auth material binary field is not valid UTF-8");
         }
         return bytes;
-    }
-
-    private static void putIfNonEmpty(Map<String, Object> target, String key, byte[] val) {
-        if (val != null && val.length > 0) {
-            target.put(key, val);
-        } else {
-            wipe(val);
-        }
-    }
-
-    private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
-        }
     }
 }

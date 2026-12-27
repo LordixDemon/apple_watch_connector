@@ -18,6 +18,11 @@ part 'rust_bridge_transport_account.dart';
 part 'rust_bridge_transport_apps.dart';
 part 'rust_bridge_transport_wallet.dart';
 
+typedef _TransportCommandResult = ({
+  Map<String, dynamic>? response,
+  Map<String, dynamic>? request,
+});
+
 /// Projects observed Rust facts into the same contract used by Android Binder.
 /// No native device UUID is a persisted pairing, and no BLE callback is IDS.
 final class RustBridgeTransport implements OwnedBridgeTransport {
@@ -53,6 +58,50 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
   static const String _defaultTestSectionName = 'Watch Companion';
   static const String _defaultTestTitle = 'Test Notification';
   static const String _defaultTestMessage = 'Apple Watch Companion test alert';
+
+  /// Copies [raw] before Base64-encoding and zeroes ONLY the temporary copy
+  /// in `finally`, leaving the caller's `Uint8List` unmodified.
+  static String? _encodeBytesBase64Zeroized(Object? raw, {int? maxBytes}) {
+    if (raw is! Uint8List ||
+        raw.isEmpty ||
+        (maxBytes != null && raw.length > maxBytes)) {
+      return null;
+    }
+    final copy = Uint8List.fromList(raw);
+    try {
+      return base64Encode(copy);
+    } finally {
+      copy.fillRange(0, copy.length, 0);
+    }
+  }
+
+  static _TransportCommandResult _transportRejected({
+    String? errorCode,
+    bool includeAccepted = true,
+  }) => (
+    response: {
+      'status': 'REJECTED',
+      if (includeAccepted) 'accepted': false,
+      'errorCode': ?errorCode,
+    },
+    request: null,
+  );
+
+  static _TransportCommandResult _transportUnavailable({
+    String? errorCode,
+    bool includeAccepted = true,
+  }) => (
+    response: {
+      'status': 'UNAVAILABLE',
+      if (includeAccepted) 'accepted': false,
+      'errorCode': ?errorCode,
+    },
+    request: null,
+  );
+
+  static _TransportCommandResult _transportRequest(
+    Map<String, dynamic> request,
+  ) => (response: null, request: request);
 
   final CoreApi _api;
   late final StreamController<dynamic> _events;
@@ -367,7 +416,10 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         validFaceEpoch: validFaceEpoch,
         uuidPattern: _uuidPattern,
       );
-      final appleAccountSeq = _syncAppleAccountSeqFromSnapshot(snapshot);
+      final appleAccountSeq = _appleAccountDomain.syncSeqOnly(
+        snapshot,
+        'appleAccountSeq',
+      );
       final watchAccountsMeta = _watchAccountsDomain.syncFromSnapshot(
         snapshot,
         prefix: 'watchAccounts',
@@ -392,7 +444,10 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         validFaceEpoch: validFaceEpoch,
         uuidPattern: _uuidPattern,
       );
-      final watchReadinessSeq = _syncWatchReadinessSeqFromSnapshot(snapshot);
+      final watchReadinessSeq = _watchReadinessDomain.syncSeqOnly(
+        snapshot,
+        'watchReadinessSeq',
+      );
       final rawReadinessPair = snapshot['watchReadinessPair'];
       final watchReadinessPair =
           ready &&

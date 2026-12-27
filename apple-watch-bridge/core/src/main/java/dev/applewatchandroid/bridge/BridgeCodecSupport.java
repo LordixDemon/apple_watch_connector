@@ -1,8 +1,11 @@
 package dev.applewatchandroid.bridge;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
  * Shared JSON escaping, truncation, field-extraction, UUID, SHA-256, and control-character
@@ -301,5 +304,94 @@ final class BridgeCodecSupport {
             }
         }
         return true;
+    }
+
+    static boolean isUppercaseIdentifier(String value, int maxLen) {
+        if (value == null || value.isEmpty() || value.length() > maxLen) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static UUID optionalLowercaseCanonicalUuid(Map<?, ?> map, String key) {
+        String text = optionalString(map, key);
+        if (text == null) {
+            return null;
+        }
+        if (!isLowercaseCanonicalUuid(text)) {
+            throw new IllegalArgumentException("Invalid UUID field: " + key);
+        }
+        return UUID.fromString(text);
+    }
+
+    static void appendNullableJsonString(StringBuilder out, String value) {
+        if (value == null) {
+            out.append("null");
+        } else {
+            appendJsonString(out, value);
+        }
+    }
+
+    static byte[] encodeBoundedJsonUtf8(String json, int maxBytes, String label) {
+        byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
+        if (utf8.length > maxBytes) {
+            Arrays.fill(utf8, (byte) 0);
+            throw new IllegalArgumentException(label + " exceeds maximum size");
+        }
+        return utf8;
+    }
+
+    static <T> T decodeJsonString(String json, int maxBytes, Function<byte[], T> decoder) {
+        if (json == null || json.isEmpty()) {
+            throw new IllegalArgumentException("Empty JSON payload");
+        }
+        byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
+        try {
+            if (utf8.length > maxBytes) {
+                throw new IllegalArgumentException("JSON payload exceeds maximum size");
+            }
+            return decoder.apply(utf8);
+        } finally {
+            Arrays.fill(utf8, (byte) 0);
+        }
+    }
+
+    static void requireValidEpochMs(long ms, String label) {
+        if (ms < 0L || ms > MAX_EPOCH_MS) {
+            throw new IllegalArgumentException("Invalid " + label);
+        }
+    }
+
+    static UUID requireCanonicalUuidObject(Object raw, String label) {
+        if (!(raw instanceof String text) || !isCanonicalUuid(text)) {
+            throw new IllegalArgumentException("Invalid UUID field: " + label);
+        }
+        return UUID.fromString(text);
+    }
+
+    static void wipe(byte[] bytes) {
+        if (bytes != null) {
+            Arrays.fill(bytes, (byte) 0);
+        }
+    }
+
+    static void wipe(char[] chars) {
+        if (chars != null) {
+            Arrays.fill(chars, '\0');
+        }
+    }
+
+    static void putNonEmptyBytesOrWipe(Map<String, Object> target, String key, byte[] value) {
+        if (value != null && value.length > 0) {
+            target.put(key, value);
+        } else {
+            wipe(value);
+        }
     }
 }

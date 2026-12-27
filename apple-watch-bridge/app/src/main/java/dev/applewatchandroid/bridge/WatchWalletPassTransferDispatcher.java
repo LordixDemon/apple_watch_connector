@@ -4,23 +4,14 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.SystemClock;
 import java.io.IOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
-import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 /**
  * Memory-safe staged-file transfer manager for Apple Wallet {@code .pkpass} bundles
@@ -49,40 +40,6 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
         boolean isConnected();
         String currentPairing();
         UUID readyEpoch();
-    }
-
-    private static final class Upload {
-        final String pairId;
-        final String epoch;
-        final String uploadId;
-        final long totalBytes;
-        final String expectedSha256;
-        final long createdMonoMs;
-        final Path partialPath;
-        final FileChannel channel;
-        final MessageDigest sha256;
-        long bytesWritten;
-
-        Upload(
-                String pairId,
-                String epoch,
-                String uploadId,
-                long totalBytes,
-                String expectedSha256,
-                long createdMonoMs,
-                Path partialPath,
-                FileChannel channel,
-                MessageDigest sha256) {
-            this.pairId = pairId;
-            this.epoch = epoch;
-            this.uploadId = uploadId;
-            this.totalBytes = totalBytes;
-            this.expectedSha256 = expectedSha256;
-            this.createdMonoMs = createdMonoMs;
-            this.partialPath = partialPath;
-            this.channel = channel;
-            this.sha256 = sha256;
-        }
     }
 
     static final class DetachedUpload {
@@ -121,10 +78,7 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
         }
 
         void discardQuietly() {
-            try {
-                channel.close();
-            } catch (IOException ignored) {
-            }
+            StagedChunkUploadStore.closeChannelQuietly(channel);
             DurableFileIo.deleteRegularFileWindowsSafe(partialPath);
         }
     }
@@ -132,13 +86,10 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
     record DetachResult(DetachedUpload detached, Bundle errorResponse) {
     }
 
-    private final Path stagingRoot;
+    private final StagedChunkUploadStore store;
     private final SessionContext session;
     private final CommandSender commandSender;
-    private final LongSupplier monoClock;
-    private final LongSupplier wallClock;
     private final Supplier<Bundle> bundleFactory;
-    private final Map<String, Upload> uploads = new HashMap<>();
 
     WatchWalletPassTransferDispatcher(Context context) {
         this(
@@ -157,11 +108,15 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
             LongSupplier monoClock,
             LongSupplier wallClock,
             Supplier<Bundle> bundleFactory) {
-        this.stagingRoot = Objects.requireNonNull(stagingRoot, "Missing stagingRoot");
+        this.store = new StagedChunkUploadStore(
+                stagingRoot,
+                monoClock,
+                wallClock,
+                MAX_CONCURRENT_UPLOADS,
+                UPLOAD_TTL_MS,
+                name -> name.matches("[0-9a-f-]{36}\\.(pkpass|partial)"));
         this.session = Objects.requireNonNull(session, "Missing session");
         this.commandSender = Objects.requireNonNull(commandSender, "Missing commandSender");
-        this.monoClock = Objects.requireNonNull(monoClock, "Missing monoClock");
-        this.wallClock = Objects.requireNonNull(wallClock, "Missing wallClock");
         this.bundleFactory = Objects.requireNonNull(bundleFactory, "Missing bundleFactory");
     }
 
@@ -198,14 +153,14 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
     }
 
     private Bundle beginUpload(Bundle data, String requestId) {
-        expireQuietly();
+        store.expireQuietly();
         Bundle sessionErr = validateRequiredActiveSession(data, requestId);
         if (sessionErr != null) {
             return sessionErr;
         }
         String pairId = data.getString("pairId");
         String epoch = data.getString("epoch");
-        Long totalBytes = readOptionalLongArg(data, "totalBytes");
+        Long totalBytes = CompanionIpcSupport.readOptionalLongArg(data, "totalBytes");
         if (totalBytes == null) {
             return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
         }
@@ -216,68 +171,27 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
             return errorReply(requestId, "REJECTED", "OVERSIZED");
         }
         String sha256Hex = data.getString("sha256");
-        if (!BridgeCodecSupport.isLowercaseSha256Hex(sha256Hex)) {
-            return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
-        }
-        if (!BridgeCodecSupport.isLowercaseCanonicalUuid(requestId)) {
+        if (!BridgeCodecSupport.isLowercaseSha256Hex(sha256Hex)
+                || !BridgeCodecSupport.isLowercaseCanonicalUuid(requestId)) {
             return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
         }
         String uploadId = requestId;
-        synchronized (uploads) {
-            if (uploads.containsKey(uploadId)) {
-                return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
-            }
-            if (uploads.size() >= MAX_CONCURRENT_UPLOADS) {
-                return errorReply(requestId, "REJECTED", "TOO_MANY_UPLOADS");
-            }
-            Path partialPath = null;
-            FileChannel channel = null;
-            try {
-                if (Files.isSymbolicLink(stagingRoot)) {
-                    return errorReply(requestId, "REJECTED", "SYMLINK_REJECTED");
-                }
-                ensurePrivateStagingDir();
-                partialPath = stagingRoot.resolve(uploadId + ".partial");
-                if (Files.isSymbolicLink(partialPath)) {
-                    return errorReply(requestId, "REJECTED", "SYMLINK_REJECTED");
-                }
-                DurableFileIo.createPrivateFile(partialPath);
-                channel = FileChannel.open(partialPath, StandardOpenOption.WRITE);
-                MessageDigest digest = DurableFileIo.newSha256();
-                Upload upload = new Upload(
-                        pairId,
-                        epoch,
-                        uploadId,
-                        totalBytes.longValue(),
-                        sha256Hex,
-                        monoClock.getAsLong(),
-                        partialPath,
-                        channel,
-                        digest);
-                uploads.put(uploadId, upload);
-                channel = null;
-                Bundle out = reply(requestId, "UPLOADING", true);
-                out.putString("uploadId", uploadId);
-                out.putLong("byteOffset", 0L);
-                out.putLong("totalBytes", totalBytes.longValue());
-                return out;
-            } catch (IOException ioError) {
-                if (channel != null) {
-                    try {
-                        channel.close();
-                    } catch (IOException ignored) {
-                    }
-                }
-                DurableFileIo.deleteRegularFileWindowsSafe(partialPath);
-                return errorReply(requestId, "REJECTED", "STAGING_UNAVAILABLE");
-            }
+        try {
+            store.begin(pairId, epoch, uploadId, totalBytes.longValue(), sha256Hex);
+            Bundle out = reply(requestId, "UPLOADING", true);
+            out.putString("uploadId", uploadId);
+            out.putLong("byteOffset", 0L);
+            out.putLong("totalBytes", totalBytes.longValue());
+            return out;
+        } catch (StagedChunkUploadStore.StagingException err) {
+            return errorReply(requestId, "REJECTED", mapStagingErrorCode(err.error));
         }
     }
 
     private Bundle appendUpload(Bundle data, String requestId) {
         byte[] chunk = data != null ? data.getByteArray("chunk") : null;
         try {
-            expireQuietly();
+            store.expireQuietly();
             Bundle sessionErr = validateRequiredActiveSession(data, requestId);
             if (sessionErr != null) {
                 return sessionErr;
@@ -288,40 +202,23 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
             if (!BridgeCodecSupport.isLowercaseCanonicalUuid(uploadId)) {
                 return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
             }
-            Long byteOffset = readOptionalLongArg(data, "byteOffset");
+            Long byteOffset = CompanionIpcSupport.readOptionalLongArg(data, "byteOffset");
             if (byteOffset == null || byteOffset.longValue() < 0L) {
                 return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
             }
             if (chunk == null || chunk.length < 1 || chunk.length > CHUNK_BYTES) {
                 return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
             }
-            synchronized (uploads) {
-                Upload upload = uploads.get(uploadId);
-                if (upload == null || !upload.pairId.equals(pairId) || !upload.epoch.equals(epoch)) {
-                    return errorReply(requestId, "REJECTED", "UPLOAD_NOT_FOUND");
-                }
-                if (byteOffset.longValue() != upload.bytesWritten) {
-                    return errorReply(requestId, "REJECTED", "OFFSET_MISMATCH");
-                }
-                if (byteOffset.longValue() > upload.totalBytes - chunk.length) {
-                    return errorReply(requestId, "REJECTED", "OVERSIZED");
-                }
-                try {
-                    ByteBuffer buf = ByteBuffer.wrap(chunk);
-                    while (buf.hasRemaining()) {
-                        upload.channel.write(buf);
-                    }
-                    upload.sha256.update(chunk, 0, chunk.length);
-                    upload.bytesWritten += chunk.length;
-                    Bundle out = reply(requestId, "UPLOADING", true);
-                    out.putString("uploadId", uploadId);
-                    out.putLong("byteOffset", upload.bytesWritten);
-                    out.putLong("totalBytes", upload.totalBytes);
-                    return out;
-                } catch (IOException ioError) {
-                    discardUploadLocked(uploadId);
-                    return errorReply(requestId, "REJECTED", "STAGING_UNAVAILABLE");
-                }
+            try {
+                StagedChunkUploadStore.AppendProgress progress =
+                        store.append(pairId, epoch, uploadId, byteOffset.longValue(), chunk);
+                Bundle out = reply(requestId, "UPLOADING", true);
+                out.putString("uploadId", uploadId);
+                out.putLong("byteOffset", progress.byteOffset());
+                out.putLong("totalBytes", progress.totalBytes());
+                return out;
+            } catch (StagedChunkUploadStore.StagingException err) {
+                return errorReply(requestId, "REJECTED", mapStagingErrorCode(err.error));
             }
         } finally {
             if (chunk != null) {
@@ -334,7 +231,7 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
     }
 
     private Bundle cancelUpload(Bundle data, String requestId) {
-        expireQuietly();
+        store.expireQuietly();
         if (data == null) {
             return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
         }
@@ -350,14 +247,14 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
         if (optEpoch != null && !BridgeCodecSupport.isCanonicalUuid(optEpoch)) {
             return errorReply(requestId, "REJECTED", "INVALID_ARGUMENT");
         }
-        discardUpload(uploadId);
+        store.discard(uploadId);
         Bundle out = reply(requestId, "CANCELLED", true);
         out.putString("uploadId", uploadId);
         return out;
     }
 
     DetachResult detachForFinish(Bundle data, String requestId) {
-        expireQuietly();
+        store.expireQuietly();
         Bundle sessionErr = validateRequiredActiveSession(data, requestId);
         if (sessionErr != null) {
             return new DetachResult(null, sessionErr);
@@ -373,36 +270,24 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
                 || !BridgeCodecSupport.isLowercaseSha256Hex(sha256Hex)) {
             return new DetachResult(null, errorReply(requestId, "REJECTED", "INVALID_ARGUMENT"));
         }
-        synchronized (uploads) {
-            Upload upload = uploads.remove(uploadId);
-            if (upload == null || !upload.pairId.equals(pairId) || !upload.epoch.equals(epoch)) {
-                if (upload != null) {
-                    closeAndDeleteUpload(upload);
-                }
-                return new DetachResult(null, errorReply(requestId, "REJECTED", "UPLOAD_NOT_FOUND"));
-            }
-            if (upload.bytesWritten != upload.totalBytes) {
-                closeAndDeleteUpload(upload);
-                return new DetachResult(null, errorReply(requestId, "REJECTED", "OFFSET_MISMATCH"));
-            }
-            if (!upload.expectedSha256.equals(sha256Hex)) {
-                closeAndDeleteUpload(upload);
-                return new DetachResult(null, errorReply(requestId, "REJECTED", "SHA256_MISMATCH"));
-            }
-            Path readyPath = stagingRoot.resolve(uploadId + ".pkpass");
+        try {
+            StagedChunkUploadStore.DetachedEntry entry =
+                    store.detach(pairId, epoch, uploadId, sha256Hex, ".pkpass");
             return new DetachResult(
                     new DetachedUpload(
-                            upload.pairId,
-                            upload.epoch,
-                            upload.uploadId,
+                            entry.pairId,
+                            entry.epoch,
+                            entry.uploadId,
                             requestId,
-                            upload.totalBytes,
-                            upload.expectedSha256,
-                            upload.partialPath,
-                            readyPath,
-                            upload.channel,
-                            upload.sha256),
+                            entry.totalBytes,
+                            entry.expectedSha256,
+                            entry.partialPath,
+                            entry.readyPath,
+                            entry.channel,
+                            entry.sha256),
                     null);
+        } catch (StagedChunkUploadStore.StagingException err) {
+            return new DetachResult(null, errorReply(requestId, "REJECTED", mapStagingErrorCode(err.error)));
         }
     }
 
@@ -411,11 +296,8 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
         boolean moved = false;
         boolean queued = false;
         try {
-            detached.channel.force(true);
-            detached.channel.close();
-
-            String actualSha256 = DurableFileIo.toLowerHex(detached.sha256.digest());
-            if (!detached.expectedSha256.equals(actualSha256)) {
+            if (!StagedChunkUploadStore.flushAndVerifySha256(
+                    detached.channel, detached.sha256, detached.expectedSha256)) {
                 return errorReply(detached.requestId, "REJECTED", "SHA256_MISMATCH");
             }
 
@@ -426,12 +308,13 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
                 return errorReply(detached.requestId, "REJECTED", invalid.errorCode);
             }
 
-            if (Files.isSymbolicLink(detached.readyPath)) {
-                return errorReply(detached.requestId, "REJECTED", "SYMLINK_REJECTED");
+            try {
+                StagedChunkUploadStore.promoteAtomically(
+                        detached.partialPath, detached.readyPath, store.stagingRoot());
+            } catch (StagedChunkUploadStore.StagingException err) {
+                return errorReply(detached.requestId, "REJECTED", mapStagingErrorCode(err.error));
             }
-            DurableFileIo.atomicMove(detached.partialPath, detached.readyPath, true);
             moved = true;
-            DurableFileIo.syncDirectory(stagingRoot);
 
             String command = WatchWalletSyncCodec.addCommand(detached.uploadId, detached.expectedSha256);
             // Reuse the EXACT incoming Binder requestId UUID for 1:1 operation tracking.
@@ -447,10 +330,7 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
         } catch (IOException | RuntimeException failure) {
             return errorReply(detached.requestId, "REJECTED", "STAGING_UNAVAILABLE");
         } finally {
-            try {
-                detached.channel.close();
-            } catch (IOException ignored) {
-            }
+            StagedChunkUploadStore.closeChannelQuietly(detached.channel);
             if (!moved) {
                 DurableFileIo.deleteRegularFileWindowsSafe(detached.partialPath);
             } else if (!queued) {
@@ -460,164 +340,46 @@ final class WatchWalletPassTransferDispatcher implements AutoCloseable {
     }
 
     void clearActiveUploads() {
-        synchronized (uploads) {
-            List<String> ids = new ArrayList<>(uploads.keySet());
-            for (String id : ids) {
-                discardUploadLocked(id);
-            }
-            uploads.clear();
-        }
+        store.clearActiveUploads();
     }
 
     @Override
     public void close() {
-        clearActiveUploads();
+        store.close();
     }
 
     /** Null-safe, symlink-safe, Windows-safe cleanup of {@code <filesDir>/wallet-pass-staging/}. */
     static void clearAll(Path filesDir) {
-        if (filesDir == null) {
-            return;
-        }
-        Path staging = filesDir.resolve(STAGING_DIR_NAME);
-        if (Files.isSymbolicLink(staging) || !Files.exists(staging, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        if (!Files.isDirectory(staging, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        try {
-            Path realFiles = filesDir.toRealPath();
-            Path realStaging = staging.toRealPath();
-            if (!realFiles.equals(realStaging.getParent())) {
-                return;
-            }
-            try (Stream<Path> listing = Files.list(realStaging)) {
-                List<Path> entries = new ArrayList<>();
-                listing.forEach(entries::add);
-                for (Path entry : entries) {
-                    DurableFileIo.deleteRegularFileWindowsSafe(entry);
-                }
-            }
-            Files.deleteIfExists(realStaging);
-        } catch (IOException | SecurityException ignored) {
-        }
+        StagedChunkUploadStore.clearAll(filesDir, STAGING_DIR_NAME);
     }
 
-    private void ensurePrivateStagingDir() throws IOException {
-        if (Files.isSymbolicLink(stagingRoot)) {
-            throw new IOException("Wallet staging directory must not be a symlink");
-        }
-        if (!Files.exists(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
-            DurableFileIo.createPrivateDirectory(stagingRoot);
-        } else if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Wallet staging path is not a directory");
-        }
-    }
-
-    private void expireQuietly() {
-        long nowMono = monoClock.getAsLong();
-        long nowWall = wallClock.getAsLong();
-        synchronized (uploads) {
-            List<String> ids = new ArrayList<>(uploads.keySet());
-            for (String id : ids) {
-                Upload u = uploads.get(id);
-                if (u != null && nowMono - u.createdMonoMs >= UPLOAD_TTL_MS) {
-                    discardUploadLocked(id);
-                }
-            }
-        }
-        if (Files.isSymbolicLink(stagingRoot) || !Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        try (Stream<Path> listing = Files.list(stagingRoot)) {
-            List<Path> entries = new ArrayList<>();
-            listing.forEach(entries::add);
-            for (Path entry : entries) {
-                if (Files.isSymbolicLink(entry) || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
-                    continue;
-                }
-                String name = entry.getFileName().toString();
-                if (name.matches("[0-9a-f-]{36}\\.(pkpass|partial)")) {
-                    long modified = Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis();
-                    if (nowWall - modified > UPLOAD_TTL_MS) {
-                        DurableFileIo.deleteRegularFileWindowsSafe(entry);
-                    }
-                }
-            }
-        } catch (IOException ignored) {
-        }
-    }
-
-    private void discardUpload(String uploadId) {
-        synchronized (uploads) {
-            discardUploadLocked(uploadId);
-        }
-    }
-
-    private void discardUploadLocked(String uploadId) {
-        Upload upload = uploads.remove(uploadId);
-        if (upload != null) {
-            closeAndDeleteUpload(upload);
-        }
-    }
-
-    private static void closeAndDeleteUpload(Upload upload) {
-        try {
-            upload.channel.close();
-        } catch (IOException ignored) {
-        }
-        DurableFileIo.deleteRegularFileWindowsSafe(upload.partialPath);
+    private static String mapStagingErrorCode(StagedChunkUploadStore.StagingError error) {
+        return switch (error) {
+            case DUPLICATE_UPLOAD_ID -> "INVALID_ARGUMENT";
+            case TOO_MANY_UPLOADS -> "TOO_MANY_UPLOADS";
+            case SYMLINK_REJECTED -> "SYMLINK_REJECTED";
+            case STAGING_UNAVAILABLE -> "STAGING_UNAVAILABLE";
+            case UPLOAD_NOT_FOUND -> "UPLOAD_NOT_FOUND";
+            case OFFSET_MISMATCH -> "OFFSET_MISMATCH";
+            case OVERSIZED -> "OVERSIZED";
+            case SHA256_MISMATCH -> "SHA256_MISMATCH";
+        };
     }
 
     private Bundle validateRequiredActiveSession(Bundle data, String requestId) {
-        boolean connected = session.isConnected();
-        String currentPair = session.currentPairing();
-        UUID currentEpoch = session.readyEpoch();
-        if (!connected || currentPair == null || currentEpoch == null) {
-            return errorReply(requestId, "UNAVAILABLE", "WATCH_NOT_CONNECTED");
-        }
-        if (data == null) {
-            return errorReply(requestId, "REJECTED", "SESSION_MISMATCH");
-        }
-        String reqPair = data.getString("pairId");
-        String reqEpoch = data.getString("epoch");
-        if (!BridgeCodecSupport.isCanonicalUuid(reqPair)
-                || !reqPair.equalsIgnoreCase(currentPair)
-                || !BridgeCodecSupport.isCanonicalUuid(reqEpoch)
-                || !reqEpoch.equalsIgnoreCase(currentEpoch.toString())) {
-            return errorReply(requestId, "REJECTED", "SESSION_MISMATCH");
-        }
-        return null;
-    }
-
-    @SuppressWarnings("deprecation")
-    private static Long readOptionalLongArg(Bundle data, String key) {
-        if (data == null || !data.containsKey(key)) {
+        String err = CompanionIpcSupport.validateRequiredWatchSession(
+                data, session.isConnected(), session.currentPairing(), session.readyEpoch());
+        if (err == null) {
             return null;
         }
-        Object raw = data.get(key);
-        if (raw instanceof Long l) {
-            return l;
-        }
-        if (raw instanceof Integer i) {
-            return Long.valueOf(i.longValue());
-        }
-        return null;
+        return errorReply(requestId, CompanionIpcSupport.statusForSessionError(err), err);
     }
 
     private Bundle reply(String requestId, String status, boolean accepted) {
-        Bundle out = bundleFactory.get();
-        out.putInt("version", 1);
-        out.putString("requestId", requestId);
-        out.putString("status", status);
-        out.putBoolean("accepted", accepted);
-        return out;
+        return CompanionIpcSupport.reply(bundleFactory, requestId, status, accepted);
     }
 
     private Bundle errorReply(String requestId, String status, String errorCode) {
-        Bundle out = reply(requestId, status, false);
-        out.putString("errorCode", errorCode);
-        return out;
+        return CompanionIpcSupport.errorReply(bundleFactory, requestId, status, errorCode);
     }
 }

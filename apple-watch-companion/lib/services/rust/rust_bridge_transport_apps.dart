@@ -19,6 +19,16 @@ final class _SeqCachedDomain {
     _lastEpoch = null;
   }
 
+  int? syncSeqOnly(Map<String, dynamic> snapshot, String seqKey) {
+    final rawSeq = snapshot[seqKey];
+    final seq = rawSeq is int && rawSeq >= 0 ? rawSeq : null;
+    if (seq != lastSeq) {
+      clearCache();
+    }
+    lastSeq = seq;
+    return seq;
+  }
+
   ({int? seq, String? pair, String? epoch}) syncFromSnapshot(
     Map<String, dynamic> snapshot, {
     required String prefix,
@@ -182,8 +192,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
     return (pair: currentPair, epoch: currentEpoch);
   }
 
-  ({Map<String, dynamic>? response, Map<String, dynamic>? request})?
-  _handleAppEcosystemCommand(
+  _TransportCommandResult? _handleAppEcosystemCommand(
     String method,
     Map<String, dynamic>? arguments,
     _PreRefreshSession preRefresh,
@@ -207,7 +216,9 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           final bundleId = arguments?['bundleId'];
           if (bundleId is! String ||
               !WatchAppCatalog.isValidBundleId(bundleId)) {
-            return (response: {'status': 'REJECTED'}, request: null);
+            return RustBridgeTransport._transportRejected(
+              includeAccepted: false,
+            );
           }
         }
         final session = _resolveConnectedDomainSession(
@@ -220,18 +231,16 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           allowFreshConnect: method == 'refreshWatchApps',
         );
         if (session == null) {
-          return (response: {'status': 'UNAVAILABLE'}, request: null);
+          return RustBridgeTransport._transportUnavailable(
+            includeAccepted: false,
+          );
         }
-        return (
-          response: null,
-          request: {
-            'method': method,
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            if (method != 'refreshWatchApps')
-              'bundleId': arguments!['bundleId'],
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': method,
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          if (method != 'refreshWatchApps') 'bundleId': arguments!['bundleId'],
+        });
       case 'getWatchStorage':
         return (
           response: _invokeSeqCachedRead(
@@ -249,7 +258,9 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           final bundleId = arguments?['bundleId'];
           if (bundleId is! String ||
               !WatchStorageSnapshot.isValidBundleId(bundleId)) {
-            return (response: {'status': 'REJECTED'}, request: null);
+            return RustBridgeTransport._transportRejected(
+              includeAccepted: false,
+            );
           }
         }
         final session = _resolveConnectedDomainSession(
@@ -262,18 +273,17 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           allowFreshConnect: method == 'refreshWatchStorage',
         );
         if (session == null) {
-          return (response: {'status': 'UNAVAILABLE'}, request: null);
+          return RustBridgeTransport._transportUnavailable(
+            includeAccepted: false,
+          );
         }
-        return (
-          response: null,
-          request: {
-            'method': method,
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            if (method == 'purgeWatchStorageCache')
-              'bundleId': arguments!['bundleId'],
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': method,
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          if (method == 'purgeWatchStorageCache')
+            'bundleId': arguments!['bundleId'],
+        });
       case 'getWatchAppPreferences':
         return (
           response: _invokeSeqCachedRead(
@@ -292,7 +302,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
             RustBridgeTransport._controlCharsPattern.hasMatch(payloadJson) ||
             utf8.encode(payloadJson).length >
                 WatchAppPreferencesSnapshot.maxCommandJsonBytes) {
-          return (response: {'status': 'REJECTED'}, request: null);
+          return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
         final session = _resolveConnectedDomainSession(
           arguments,
@@ -303,17 +313,16 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           checkPreRefresh: true,
         );
         if (session == null) {
-          return (response: {'status': 'UNAVAILABLE'}, request: null);
+          return RustBridgeTransport._transportUnavailable(
+            includeAccepted: false,
+          );
         }
-        return (
-          response: null,
-          request: {
-            'method': 'updateWatchAppPreferences',
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            'payloadJson': payloadJson,
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'updateWatchAppPreferences',
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          'payloadJson': payloadJson,
+        });
       case 'getWatchAppInstallState':
         return (
           response: _invokeSeqCachedRead(
@@ -340,12 +349,12 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
         final uploadId = arguments?['uploadId'];
         if (uploadId is! String ||
             !RustBridgeTransport._uuidPattern.hasMatch(uploadId)) {
-          return (response: {'status': 'REJECTED'}, request: null);
+          return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
-        return (
-          response: null,
-          request: {'method': 'cancelWatchAppUpload', 'uploadId': uploadId},
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'cancelWatchAppUpload',
+          'uploadId': uploadId,
+        });
       case 'beginWatchAppUpload':
       case 'appendWatchAppUpload':
       case 'finishWatchAppUpload':
@@ -376,8 +385,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
     }
   }
 
-  ({Map<String, dynamic>? response, Map<String, dynamic>? request})
-  _handleWatchAppInstallCommand(
+  _TransportCommandResult _handleWatchAppInstallCommand(
     String method,
     Map<String, dynamic>? arguments,
     _PreRefreshSession preRefresh,
@@ -391,7 +399,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
       checkPreRefresh: method != 'cancelWatchAppInstall',
     );
     if (session == null) {
-      return (response: {'status': 'UNAVAILABLE'}, request: null);
+      return RustBridgeTransport._transportUnavailable(includeAccepted: false);
     }
     switch (method) {
       case 'beginWatchAppUpload':
@@ -402,42 +410,37 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
             totalBytes > 128 * 1024 * 1024 ||
             digest is! String ||
             !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
-          return (response: {'status': 'REJECTED'}, request: null);
+          return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
-        return (
-          response: null,
-          request: {
-            'method': 'beginWatchAppUpload',
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            'totalBytes': totalBytes,
-            'sha256': digest,
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'beginWatchAppUpload',
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          'totalBytes': totalBytes,
+          'sha256': digest,
+        });
       case 'appendWatchAppUpload':
         final uploadId = arguments?['uploadId'];
         final byteOffset = arguments?['byteOffset'];
-        final chunk = arguments?['chunk'];
+        final chunkB64 = RustBridgeTransport._encodeBytesBase64Zeroized(
+          arguments?['chunk'],
+          maxBytes: 65536,
+        );
         if (uploadId is! String ||
             !RustBridgeTransport._uuidPattern.hasMatch(uploadId) ||
             byteOffset is! int ||
             byteOffset < 0 ||
-            chunk is! Uint8List ||
-            chunk.isEmpty ||
-            chunk.length > 65536) {
-          return (response: {'status': 'REJECTED'}, request: null);
+            chunkB64 == null) {
+          return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
-        return (
-          response: null,
-          request: {
-            'method': 'appendWatchAppUpload',
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            'uploadId': uploadId,
-            'byteOffset': byteOffset,
-            'chunk': base64Encode(chunk),
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'appendWatchAppUpload',
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          'uploadId': uploadId,
+          'byteOffset': byteOffset,
+          'chunk': chunkB64,
+        });
       case 'finishWatchAppUpload':
         final uploadId = arguments?['uploadId'];
         final digest = arguments?['sha256'];
@@ -445,49 +448,39 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
             !RustBridgeTransport._uuidPattern.hasMatch(uploadId) ||
             digest is! String ||
             !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
-          return (response: {'status': 'REJECTED'}, request: null);
+          return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
-        return (
-          response: null,
-          request: {
-            'method': 'finishWatchAppUpload',
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            'uploadId': uploadId,
-            'sha256': digest,
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'finishWatchAppUpload',
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          'uploadId': uploadId,
+          'sha256': digest,
+        });
       case 'installWatchAppFromPath':
         final filePath = arguments?['filePath'];
         if (filePath is! String ||
             filePath.isEmpty ||
             filePath.length > 4096 ||
             RustBridgeTransport._controlCharsPattern.hasMatch(filePath)) {
-          return (response: {'status': 'REJECTED'}, request: null);
+          return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
-        return (
-          response: null,
-          request: {
-            'method': 'installWatchAppFromPath',
-            'pairId': session.pair,
-            'epoch': session.epoch,
-            'filePath': filePath,
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'installWatchAppFromPath',
+          'pairId': session.pair,
+          'epoch': session.epoch,
+          'filePath': filePath,
+        });
       default:
-        return (
-          response: null,
-          request: {
-            'method': 'cancelWatchAppInstall',
-            'pairId': session.pair,
-            'epoch': session.epoch,
-          },
-        );
+        return RustBridgeTransport._transportRequest({
+          'method': 'cancelWatchAppInstall',
+          'pairId': session.pair,
+          'epoch': session.epoch,
+        });
     }
   }
 
-  ({Map<String, dynamic>? response, Map<String, dynamic>? request})
-  _handleWatchProfileCommand(
+  _TransportCommandResult _handleWatchProfileCommand(
     String method,
     Map<String, dynamic>? arguments,
     _PreRefreshSession preRefresh,
@@ -502,63 +495,54 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
       allowFreshConnect: method == 'refreshWatchProfiles',
     );
     if (session == null) {
-      return (response: {'status': 'UNAVAILABLE'}, request: null);
+      return RustBridgeTransport._transportUnavailable(includeAccepted: false);
     }
     if (method == 'refreshWatchProfiles') {
-      return (
-        response: null,
-        request: {
-          'method': 'refreshWatchProfiles',
-          'pairId': session.pair,
-          'epoch': session.epoch,
-        },
-      );
+      return RustBridgeTransport._transportRequest({
+        'method': 'refreshWatchProfiles',
+        'pairId': session.pair,
+        'epoch': session.epoch,
+      });
     }
     if (method == 'installWatchProfile') {
-      final profileBytes = arguments?['profileBytes'];
+      final profileB64 = RustBridgeTransport._encodeBytesBase64Zeroized(
+        arguments?['profileBytes'],
+        maxBytes: 128 * 1024,
+      );
       final digest = arguments?['sha256'];
-      if (profileBytes is! Uint8List ||
-          profileBytes.isEmpty ||
-          profileBytes.length > 128 * 1024 ||
+      if (profileB64 == null ||
           digest is! String ||
           !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
-        return (response: {'status': 'REJECTED'}, request: null);
+        return RustBridgeTransport._transportRejected(includeAccepted: false);
       }
-      return (
-        response: null,
-        request: {
-          'method': 'installWatchProfile',
-          'pairId': session.pair,
-          'epoch': session.epoch,
-          'profileBytes': base64Encode(profileBytes),
-          'sha256': digest,
-        },
-      );
+      return RustBridgeTransport._transportRequest({
+        'method': 'installWatchProfile',
+        'pairId': session.pair,
+        'epoch': session.epoch,
+        'profileBytes': profileB64,
+        'sha256': digest,
+      });
     }
     final profileUuid = arguments?['profileUuid'];
     if (profileUuid is! String ||
         !WatchProfilesSnapshot.isValidProfileUuid(profileUuid)) {
-      return (response: {'status': 'REJECTED'}, request: null);
+      return RustBridgeTransport._transportRejected(includeAccepted: false);
     }
-    return (
-      response: null,
-      request: {
-        'method': 'removeWatchProfile',
-        'pairId': session.pair,
-        'epoch': session.epoch,
-        'profileUuid': profileUuid,
-      },
-    );
+    return RustBridgeTransport._transportRequest({
+      'method': 'removeWatchProfile',
+      'pairId': session.pair,
+      'epoch': session.epoch,
+      'profileUuid': profileUuid,
+    });
   }
 
-  ({Map<String, dynamic>? response, Map<String, dynamic>? request})
-  _handleWatchConnectivityCommand(
+  _TransportCommandResult _handleWatchConnectivityCommand(
     String method,
     Map<String, dynamic>? arguments,
   ) {
     final wcFeatures = _connection['features'];
     if (wcFeatures is! Map || wcFeatures['watchConnectivity'] != true) {
-      return (response: {'status': 'UNAVAILABLE'}, request: null);
+      return RustBridgeTransport._transportUnavailable(includeAccepted: false);
     }
     final isConnected = _connection['connected'] == true;
     final hasPair = _connection['hasPair'] == true;
@@ -566,11 +550,11 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
     if ((!isConnected && !hasPair) ||
         currentPair is! String ||
         !RustBridgeTransport._uuidPattern.hasMatch(currentPair)) {
-      return (response: {'status': 'UNAVAILABLE'}, request: null);
+      return RustBridgeTransport._transportUnavailable(includeAccepted: false);
     }
     final argPair = arguments?['pairId'];
     if (argPair != null && argPair != currentPair) {
-      return (response: {'status': 'REJECTED'}, request: null);
+      return RustBridgeTransport._transportRejected(includeAccepted: false);
     }
     if (method == 'approveWatchConnectivityPlugin') {
       final bundleId = arguments?['watchAppBundleId'];
@@ -581,32 +565,26 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           rawName.trim().isEmpty ||
           rawName.trim().length > 80 ||
           RustBridgeTransport._controlCharsPattern.hasMatch(rawName)) {
-        return (response: {'status': 'REJECTED'}, request: null);
+        return RustBridgeTransport._transportRejected(includeAccepted: false);
       }
       _watchConnectivityDomain.clearCache();
-      return (
-        response: null,
-        request: {
-          'method': method,
-          'pairId': currentPair,
-          'pluginName': rawName.trim(),
-          'watchAppBundleId': bundleId,
-        },
-      );
+      return RustBridgeTransport._transportRequest({
+        'method': method,
+        'pairId': currentPair,
+        'pluginName': rawName.trim(),
+        'watchAppBundleId': bundleId,
+      });
     }
     final bindingId = arguments?['bindingId'];
     if (bindingId is! String ||
         !RustBridgeTransport._uuidPattern.hasMatch(bindingId)) {
-      return (response: {'status': 'REJECTED'}, request: null);
+      return RustBridgeTransport._transportRejected(includeAccepted: false);
     }
     _watchConnectivityDomain.clearCache();
-    return (
-      response: null,
-      request: {
-        'method': method,
-        'pairId': currentPair,
-        'bindingId': bindingId,
-      },
-    );
+    return RustBridgeTransport._transportRequest({
+      'method': method,
+      'pairId': currentPair,
+      'bindingId': bindingId,
+    });
   }
 }

@@ -29,11 +29,6 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
     static final long PROBE_COOLDOWN_MS = 5_000L;
 
     @FunctionalInterface
-    interface ReplySender {
-        void send(Messenger replyTo, Bundle payload);
-    }
-
-    @FunctionalInterface
     interface ProbeRunner {
         WatchReadinessProbe.ProbeResult run();
     }
@@ -48,7 +43,7 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
     private final LongSupplier monoClock;
     private final BooleanSupplier destroyed;
     private final Supplier<Bundle> bundleFactory;
-    private final ReplySender replySender;
+    private final CompanionIpcSupport.ReplySender replySender;
     private final Object rateLimitLock = new Object();
     private long lastProbeTriggerMonoMs = Long.MIN_VALUE;
 
@@ -57,7 +52,7 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
             Handler main,
             WatchWalletPassTransferDispatcher transfers,
             BooleanSupplier destroyed,
-            ReplySender replySender) {
+            CompanionIpcSupport.ReplySender replySender) {
         this(
                 transfers,
                 BridgeIpcDispatcher.getInstance(),
@@ -87,7 +82,7 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
             LongSupplier monoClock,
             BooleanSupplier destroyed,
             Supplier<Bundle> bundleFactory,
-            ReplySender replySender) {
+            CompanionIpcSupport.ReplySender replySender) {
         this.transfers = Objects.requireNonNull(transfers, "Missing transfers");
         this.dispatcher = Objects.requireNonNull(dispatcher, "Missing dispatcher");
         this.session = Objects.requireNonNull(session, "Missing session");
@@ -287,24 +282,12 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
     }
 
     private void handleRemoveWatchWalletPass(Bundle data, String requestId, Messenger replyTo) {
-        boolean connected = session.isConnected();
-        String currentPair = session.currentPairing();
         UUID currentEpoch = session.readyEpoch();
-        if (!connected || currentPair == null || currentEpoch == null) {
-            replySender.send(replyTo, errorReply(requestId, "UNAVAILABLE", "WATCH_NOT_CONNECTED"));
-            return;
-        }
-        if (data == null) {
-            replySender.send(replyTo, errorReply(requestId, "REJECTED", "SESSION_MISMATCH"));
-            return;
-        }
-        String reqPair = data.getString("pairId");
-        String reqEpoch = data.getString("epoch");
-        if (!BridgeCodecSupport.isCanonicalUuid(reqPair)
-                || !reqPair.equalsIgnoreCase(currentPair)
-                || !BridgeCodecSupport.isCanonicalUuid(reqEpoch)
-                || !reqEpoch.equalsIgnoreCase(currentEpoch.toString())) {
-            replySender.send(replyTo, errorReply(requestId, "REJECTED", "SESSION_MISMATCH"));
+        String sessionErr = CompanionIpcSupport.validateRequiredWatchSession(
+                data, session.isConnected(), session.currentPairing(), currentEpoch);
+        if (sessionErr != null) {
+            replySender.send(replyTo,
+                    errorReply(requestId, CompanionIpcSupport.statusForSessionError(sessionErr), sessionErr));
             return;
         }
         String uniqueId = data.getString("uniqueId");
@@ -325,7 +308,8 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
     }
 
     private void handleGetWatchReadinessState(Bundle data, String requestId, Messenger replyTo) {
-        String sessionErr = validateOptionalSessionAllowingOffline(data);
+        String sessionErr = CompanionIpcSupport.validateOptionalSessionAllowingOffline(
+                data, session.isConnected(), session.currentPairing(), session.readyEpoch());
         if (sessionErr != null) {
             replySender.send(replyTo, errorReply(requestId, "REJECTED", sessionErr));
             return;
@@ -336,7 +320,8 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
     }
 
     private void handleRefreshWatchReadiness(Bundle data, String requestId, Messenger replyTo) {
-        String sessionErr = validateOptionalSessionAllowingOffline(data);
+        String sessionErr = CompanionIpcSupport.validateOptionalSessionAllowingOffline(
+                data, session.isConnected(), session.currentPairing(), session.readyEpoch());
         if (sessionErr != null) {
             replySender.send(replyTo, errorReply(requestId, "REJECTED", sessionErr));
             return;
@@ -401,47 +386,13 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
         boolean connected = session.isConnected();
         String currentPair = session.currentPairing();
         UUID currentEpoch = session.readyEpoch();
-        String err = AppleAccountCompanionIpcHandler.validateOptionalWatchSession(
+        String err = CompanionIpcSupport.validateOptionalWatchSession(
                 data, connected, currentPair, currentEpoch);
         if (err != null) {
-            String status = "WATCH_NOT_CONNECTED".equals(err) ? "UNAVAILABLE" : "REJECTED";
-            replySender.send(replyTo, errorReply(requestId, status, err));
+            replySender.send(replyTo, errorReply(requestId, CompanionIpcSupport.statusForSessionError(err), err));
             return null;
         }
         return new ValidatedSession(UUID.fromString(currentPair), currentEpoch);
-    }
-
-    @SuppressWarnings("deprecation")
-    private String validateOptionalSessionAllowingOffline(Bundle data) {
-        if (data == null) {
-            return null;
-        }
-        boolean connected = session.isConnected();
-        String currentPair = session.currentPairing();
-        UUID currentEpoch = session.readyEpoch();
-        if (data.containsKey("pairId")) {
-            Object rawPair = data.get("pairId");
-            if (rawPair != null) {
-                if (!(rawPair instanceof String reqPair) || !BridgeCodecSupport.isCanonicalUuid(reqPair)) {
-                    return connected ? "SESSION_MISMATCH" : "INVALID_ARGUMENT";
-                }
-                if (connected && currentPair != null && !reqPair.equalsIgnoreCase(currentPair)) {
-                    return "SESSION_MISMATCH";
-                }
-            }
-        }
-        if (data.containsKey("epoch")) {
-            Object rawEpoch = data.get("epoch");
-            if (rawEpoch != null) {
-                if (!(rawEpoch instanceof String reqEpoch) || !BridgeCodecSupport.isCanonicalUuid(reqEpoch)) {
-                    return connected ? "SESSION_MISMATCH" : "INVALID_ARGUMENT";
-                }
-                if (connected && currentEpoch != null && !reqEpoch.equalsIgnoreCase(currentEpoch.toString())) {
-                    return "SESSION_MISMATCH";
-                }
-            }
-        }
-        return null;
     }
 
     private void populateMergedReadinessFields(Bundle target) {
@@ -463,17 +414,10 @@ final class WatchWalletCompanionIpcHandler implements AutoCloseable {
     }
 
     private Bundle reply(String requestId, String status, boolean accepted) {
-        Bundle out = bundleFactory.get();
-        out.putInt("version", 1);
-        out.putString("requestId", requestId);
-        out.putString("status", status);
-        out.putBoolean("accepted", accepted);
-        return out;
+        return CompanionIpcSupport.reply(bundleFactory, requestId, status, accepted);
     }
 
     private Bundle errorReply(String requestId, String status, String errorCode) {
-        Bundle out = reply(requestId, status, false);
-        out.putString("errorCode", errorCode);
-        return out;
+        return CompanionIpcSupport.errorReply(bundleFactory, requestId, status, errorCode);
     }
 }

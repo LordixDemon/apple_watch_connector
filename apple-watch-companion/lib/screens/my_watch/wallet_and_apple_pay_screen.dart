@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
@@ -16,6 +15,7 @@ import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
 import 'apple_account_screen.dart';
 import 'watch_app_ui_helpers.dart';
+import 'watch_readiness_ui_helpers.dart';
 
 typedef _WalletScreenSlice = ({
   WatchWalletSnapshot? wallet,
@@ -71,22 +71,10 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
 
   void _reportReceipt(WatchWalletCommandReceipt receipt, AppLocalizations s) {
     if (!mounted) return;
+    final banner = formatWalletCommandReceiptBanner(receipt, s);
     setState(() {
-      if (receipt.accepted) {
-        _bannerMessage = s.walletCommandQueued;
-        _bannerIsError = false;
-      } else if (receipt.errorCode == 'RATE_LIMITED') {
-        _bannerMessage = s.walletRateLimitedBanner;
-        _bannerIsError = true;
-      } else if (receipt.status == 'UNAVAILABLE') {
-        _bannerMessage = s.walletCommandUnavailable;
-        _bannerIsError = true;
-      } else {
-        _bannerMessage = s.walletCommandRejected(
-          receipt.errorCode ?? receipt.status,
-        );
-        _bannerIsError = true;
-      }
+      _bannerMessage = banner.message;
+      _bannerIsError = banner.isError;
     });
   }
 
@@ -141,13 +129,10 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       }
       if (picked == null) return;
       if (!mounted) {
-        if (picked.isTemporaryFile) {
-          try {
-            await File(picked.path).delete();
-          } catch (_) {
-            // Best-effort cleanup of Android picker temp file on unmount.
-          }
-        }
+        await WatchFaceFiles.deleteTemporaryFile(
+          picked.path,
+          isTemporaryFile: picked.isTemporaryFile,
+        );
         return;
       }
       final receipt = await provider.importWalletPass(picked);
@@ -285,23 +270,6 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
         WatchWalletPassStyle.storeCard => s.walletPassStyleStoreCard,
         WatchWalletPassStyle.generic => s.walletPassStyleGeneric,
       };
-
-  Widget _statusIcon(bool? ok, {bool neutral = false}) {
-    if (neutral || ok == null) {
-      return const Icon(
-        CupertinoIcons.minus_circle_fill,
-        size: 18,
-        color: IosColors.secondaryLabel,
-      );
-    }
-    return Icon(
-      ok
-          ? CupertinoIcons.checkmark_circle_fill
-          : CupertinoIcons.exclamationmark_circle_fill,
-      size: 18,
-      color: ok ? IosColors.systemGreen : IosColors.systemOrange,
-    );
-  }
 
   Widget _buildPassCard(
     WatchWalletPassItem pass,
@@ -520,42 +488,6 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       passcodeTrailing = s.walletReadinessPasscodeNotSet;
     }
 
-    final bool? relayOk;
-    final String relayTrailing;
-    if (!slice.connected || readiness == null || !readiness.live) {
-      relayOk = null;
-      relayTrailing = s.walletReadinessRelayOffline;
-    } else if (readiness.internetRelayLegacyS3) {
-      relayOk = false;
-      relayTrailing = s.walletReadinessRelayLegacyS3;
-    } else if (readiness.proxyAnnouncementAcknowledged) {
-      relayOk = true;
-      relayTrailing = s.walletReadinessRelayActive(readiness.activeRelayFlows);
-    } else {
-      relayOk = false;
-      relayTrailing = s.walletReadinessRelayStandby;
-    }
-
-    final bool? endpointsOk;
-    final String endpointsTrailing;
-    if (readiness == null || !readiness.hasCompletedProbe) {
-      endpointsOk = null;
-      endpointsTrailing = s.walletReadinessEndpointsNotChecked;
-    } else {
-      final ap = readiness.applePayEndpointReachable == true;
-      final apns = readiness.apnsEndpointReachable == true;
-      if (ap && apns) {
-        endpointsOk = true;
-        endpointsTrailing = s.walletReadinessEndpointsReachable;
-      } else if (ap || apns) {
-        endpointsOk = false;
-        endpointsTrailing = s.walletReadinessEndpointsDegraded;
-      } else {
-        endpointsOk = false;
-        endpointsTrailing = s.walletReadinessEndpointsUnreachable;
-      }
-    }
-
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
     return CupertinoPageScaffold(
@@ -677,8 +609,8 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
                 iconBackgroundColor: IosColors.systemBlue,
                 title: s.walletReadinessAppleAccountRow,
                 subtitle: accountTrailing,
-                trailing: _statusIcon(
-                  accountReady,
+                trailing: WatchReadinessStatusIcon(
+                  ok: accountReady,
                   neutral: appleAccount == null,
                 ),
                 showChevron: slice.features.appleAccount,
@@ -698,40 +630,25 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
                 title: s.walletReadinessPasscodeRow,
                 subtitle: passcodeTrailing,
                 showChevron: false,
-                trailing: _statusIcon(passcodeOk),
+                trailing: WatchReadinessStatusIcon(ok: passcodeOk),
               ),
-              IosListTile(
-                icon: CupertinoIcons.wifi,
-                iconBackgroundColor: IosColors.systemTeal,
-                title: s.walletReadinessRelayRow,
-                subtitle: readiness?.socksProxyConfigured == true
-                    ? '$relayTrailing · ${s.walletReadinessViaSocks}'
-                    : relayTrailing,
-                showChevron: false,
-                trailing: _statusIcon(relayOk),
+              buildWatchReadinessRelayTile(
+                connected: slice.connected,
+                readiness: readiness,
+                strings: s,
               ),
-              IosListTile(
-                icon: CupertinoIcons.globe,
-                iconBackgroundColor: IosColors.systemGreen,
+              buildWatchReadinessEndpointsTile(
                 title: s.walletReadinessApplePayEndpointsRow,
-                subtitle: readiness?.probeViaSocksProxy == true
-                    ? '$endpointsTrailing · ${s.walletReadinessViaSocks}'
-                    : endpointsTrailing,
-                showChevron: false,
-                trailing: _statusIcon(endpointsOk),
+                readiness: readiness,
+                primaryReachable: readiness?.applePayEndpointReachable == true,
+                secondaryReachable: readiness?.apnsEndpointReachable == true,
+                strings: s,
               ),
-              IosListTile(
+              buildWatchReadinessCheckTile(
                 key: const ValueKey('wallet_check_readiness_row'),
-                icon: CupertinoIcons.checkmark_shield_fill,
-                iconBackgroundColor: IosColors.systemBlue,
-                title: s.walletReadinessCheckButton,
-                isAccentAction: true,
-                showChevron: false,
-                enabled: !_probing,
-                trailing: _probing
-                    ? const CupertinoActivityIndicator(radius: 8)
-                    : null,
-                onTap: _probing ? null : _handleCheckReadiness,
+                probing: _probing,
+                onTap: _handleCheckReadiness,
+                strings: s,
               ),
             ],
           ),

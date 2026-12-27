@@ -2,7 +2,6 @@ package dev.applewatchandroid.bridge;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -112,9 +111,7 @@ final class AppleAccountAuthStatusCodec {
             if (revision < 0L || revision > BridgeCodecSupport.MAX_SAFE_JSON_INT) {
                 throw new IllegalArgumentException("Invalid Apple account status revision");
             }
-            if (updatedAtMs < 0L || updatedAtMs > BridgeCodecSupport.MAX_EPOCH_MS) {
-                throw new IllegalArgumentException("Invalid Apple account status timestamp");
-            }
+            BridgeCodecSupport.requireValidEpochMs(updatedAtMs, "Apple account status timestamp");
             Objects.requireNonNull(phase, "Missing Apple account auth phase");
             authType = normalizeAuthType(authType);
             anisetteMode = normalizeAnisetteMode(anisetteMode);
@@ -239,16 +236,7 @@ final class AppleAccountAuthStatusCodec {
     }
 
     static boolean isValidErrorCode(String value) {
-        if (value == null || value.isEmpty() || value.length() > MAX_ERROR_CODE_LEN) {
-            return false;
-        }
-        for (int i = 0; i < value.length(); i++) {
-            char c = value.charAt(i);
-            if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
-                return false;
-            }
-        }
-        return true;
+        return BridgeCodecSupport.isUppercaseIdentifier(value, MAX_ERROR_CODE_LEN);
     }
 
     static String encodeJson(Snapshot snapshot) {
@@ -263,17 +251,9 @@ final class AppleAccountAuthStatusCodec {
         BridgeCodecSupport.appendJsonString(out, snapshot.phase().name());
         out.append(",\"signedIn\":").append(snapshot.signedIn());
         out.append(",\"authType\":");
-        if (snapshot.authType() != null) {
-            BridgeCodecSupport.appendJsonString(out, snapshot.authType());
-        } else {
-            out.append("null");
-        }
+        BridgeCodecSupport.appendNullableJsonString(out, snapshot.authType());
         out.append(",\"anisetteMode\":");
-        if (snapshot.anisetteMode() != null) {
-            BridgeCodecSupport.appendJsonString(out, snapshot.anisetteMode());
-        } else {
-            out.append("null");
-        }
+        BridgeCodecSupport.appendNullableJsonString(out, snapshot.anisetteMode());
         out.append(",\"companionAnisetteConfigured\":").append(snapshot.companionAnisetteConfigured());
         out.append(",\"hasPet\":").append(snapshot.hasPet());
         out.append(",\"hasPlt\":").append(snapshot.hasPlt());
@@ -299,19 +279,11 @@ final class AppleAccountAuthStatusCodec {
             out.append(",\"obfuscatedNumber\":");
             BridgeCodecSupport.appendJsonString(out, phone.obfuscatedNumber());
             out.append(",\"pushMode\":");
-            if (phone.pushMode() != null) {
-                BridgeCodecSupport.appendJsonString(out, phone.pushMode());
-            } else {
-                out.append("null");
-            }
+            BridgeCodecSupport.appendNullableJsonString(out, phone.pushMode());
             out.append('}');
         }
         out.append("],\"errorCode\":");
-        if (snapshot.errorCode() != null) {
-            BridgeCodecSupport.appendJsonString(out, snapshot.errorCode());
-        } else {
-            out.append("null");
-        }
+        BridgeCodecSupport.appendNullableJsonString(out, snapshot.errorCode());
         out.append(",\"serverErrorCode\":");
         if (snapshot.serverErrorCode() != null) {
             out.append(snapshot.serverErrorCode().longValue());
@@ -327,24 +299,13 @@ final class AppleAccountAuthStatusCodec {
     }
 
     static byte[] encodeUtf8(Snapshot snapshot) {
-        byte[] utf8 = encodeJson(snapshot).getBytes(StandardCharsets.UTF_8);
-        if (utf8.length > MAX_JSON_BYTES) {
-            Arrays.fill(utf8, (byte) 0);
-            throw new IllegalArgumentException("Apple account status JSON exceeds maximum size");
-        }
-        return utf8;
+        return BridgeCodecSupport.encodeBoundedJsonUtf8(
+                encodeJson(snapshot), MAX_JSON_BYTES, "Apple account status JSON");
     }
 
     static Snapshot decodeJson(String json) {
-        if (json == null || json.isEmpty()) {
-            throw new IllegalArgumentException("Empty Apple account status JSON");
-        }
-        byte[] utf8 = json.getBytes(StandardCharsets.UTF_8);
-        try {
-            return decodeUtf8(utf8);
-        } finally {
-            Arrays.fill(utf8, (byte) 0);
-        }
+        return BridgeCodecSupport.decodeJsonString(
+                json, MAX_JSON_BYTES, AppleAccountAuthStatusCodec::decodeUtf8);
     }
 
     static Snapshot decodeUtf8(byte[] utf8) {

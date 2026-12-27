@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import static dev.applewatchandroid.bridge.ProtocolHost.*;
 
@@ -29,7 +30,15 @@ final class LinuxProtocolOutput implements AutoCloseable {
             String bridgePrefix,
             byte[] desktopPrefixBytes,
             int maxBytes,
-            Function<String, byte[]> validatorAndEncoder) {
+            BiFunction<String, DesktopAppleAccountAuthController, byte[]> validatorAndEncoder) {
+        BridgeJsonForwardRule(
+                String bridgePrefix,
+                byte[] desktopPrefixBytes,
+                int maxBytes,
+                Function<String, byte[]> validatorAndEncoder) {
+            this(bridgePrefix, desktopPrefixBytes, maxBytes,
+                    (raw, ignoredAuth) -> validatorAndEncoder.apply(raw));
+        }
     }
 
     private static final List<BridgeJsonForwardRule> BRIDGE_JSON_FORWARD_RULES = List.of(
@@ -47,12 +56,26 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     WatchAccountsInfoCodec.BRIDGE_PREFIX,
                     WatchAccountsInfoCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
                     WatchAccountsInfoCodec.MAX_JSON_BYTES,
-                    raw -> WatchAccountsInfoCodec.encodeUtf8(WatchAccountsInfoCodec.decodeJson(raw))),
+                    (raw, auth) -> {
+                        WatchAccountsInfoCodec.Snapshot accounts = WatchAccountsInfoCodec.decodeJson(raw);
+                        byte[] utf8 = WatchAccountsInfoCodec.encodeUtf8(accounts);
+                        if (auth != null) {
+                            auth.onWatchAccountsObserved(accounts);
+                        }
+                        return utf8;
+                    }),
             new BridgeJsonForwardRule(
                     WatchAccountSyncCodec.BRIDGE_PREFIX,
                     WatchAccountSyncCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
                     WatchAccountSyncCodec.MAX_JSON_BYTES,
-                    raw -> WatchAccountSyncCodec.encodeUtf8(WatchAccountSyncCodec.decodeJson(raw))),
+                    (raw, auth) -> {
+                        WatchAccountSyncCodec.SyncSnapshot sync = WatchAccountSyncCodec.decodeJson(raw);
+                        byte[] utf8 = WatchAccountSyncCodec.encodeUtf8(sync);
+                        if (auth != null) {
+                            auth.onWatchAccountSyncObserved(sync);
+                        }
+                        return utf8;
+                    }),
             new BridgeJsonForwardRule(
                     AppleAccountAuthStatusCodec.BRIDGE_PREFIX,
                     AppleAccountAuthStatusCodec.DESKTOP_PREFIX.getBytes(StandardCharsets.US_ASCII),
@@ -361,17 +384,7 @@ final class LinuxProtocolOutput implements AutoCloseable {
             byte[] utf8 = null;
             try {
                 String payload = text.substring(rule.bridgePrefix().length());
-                if (currentAccountAuth != null && WatchAccountsInfoCodec.BRIDGE_PREFIX.equals(rule.bridgePrefix())) {
-                    WatchAccountsInfoCodec.Snapshot accounts = WatchAccountsInfoCodec.decodeJson(payload);
-                    utf8 = WatchAccountsInfoCodec.encodeUtf8(accounts);
-                    currentAccountAuth.onWatchAccountsObserved(accounts);
-                } else if (currentAccountAuth != null && WatchAccountSyncCodec.BRIDGE_PREFIX.equals(rule.bridgePrefix())) {
-                    WatchAccountSyncCodec.SyncSnapshot sync = WatchAccountSyncCodec.decodeJson(payload);
-                    utf8 = WatchAccountSyncCodec.encodeUtf8(sync);
-                    currentAccountAuth.onWatchAccountSyncObserved(sync);
-                } else {
-                    utf8 = rule.validatorAndEncoder().apply(payload);
-                }
+                utf8 = rule.validatorAndEncoder().apply(payload, currentAccountAuth);
                 if (utf8 != null && utf8.length <= rule.maxBytes()) {
                     previous.write(rule.desktopPrefixBytes());
                     previous.write(utf8);

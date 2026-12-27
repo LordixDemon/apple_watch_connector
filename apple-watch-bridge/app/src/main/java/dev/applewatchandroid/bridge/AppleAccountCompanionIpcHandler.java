@@ -4,9 +4,6 @@ import android.content.Context;
 import android.os.Bundle;
 import android.os.Messenger;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
@@ -15,6 +12,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
+import java.util.function.ToLongFunction;
 
 /**
  * Phase A4 Apple Account companion auth, live Watch Accounts ({@code NSSAccountsInfo}), and
@@ -26,23 +25,16 @@ import java.util.function.BooleanSupplier;
  * compatible.</p>
  */
 final class AppleAccountCompanionIpcHandler implements AutoCloseable {
-    private static final long SEQUENCED_DELETE_TIMEOUT_MS = 15_000L;
-
-    @FunctionalInterface
-    interface ReplySender {
-        void send(Messenger replyTo, Bundle payload);
-    }
-
     private final AppleAccountVaultStore vaultStore;
     private final AppleAccountAuthCoordinator coordinator;
     private final ExecutorService syncExecutor;
     private final BooleanSupplier destroyed;
-    private final ReplySender replySender;
+    private final CompanionIpcSupport.ReplySender replySender;
 
     AppleAccountCompanionIpcHandler(
             Context context,
             BooleanSupplier destroyed,
-            ReplySender replySender,
+            CompanionIpcSupport.ReplySender replySender,
             Runnable statePublisher) {
         this.vaultStore = new AppleAccountVaultStore(context);
         this.destroyed = destroyed;
@@ -108,19 +100,33 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
                 yield true;
             }
             case "getWatchAccounts" -> {
-                handleGetWatchAccounts(requestId, replyTo);
+                sendLiveSnapshotReply(
+                        requestId,
+                        replyTo,
+                        CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchAccounts),
+                        "watchAccounts",
+                        WatchAccountsInfoCodec::encodeUtf8,
+                        WatchAccountsInfoCodec.Snapshot::revision,
+                        WatchAccountsInfoCodec.Snapshot::observedAtMs);
                 yield true;
             }
             case "getWatchAccountSync" -> {
-                handleGetWatchAccountSync(requestId, replyTo);
+                sendLiveSnapshotReply(
+                        requestId,
+                        replyTo,
+                        CompanionIpcSupport.queryLiveDomain(BridgeIpcDispatcher::watchAccountSync),
+                        "watchAccountSync",
+                        WatchAccountSyncCodec::encodeUtf8,
+                        WatchAccountSyncCodec.SyncSnapshot::revision,
+                        WatchAccountSyncCodec.SyncSnapshot::observedAtMs);
                 yield true;
             }
             case "refreshWatchAccounts" -> {
-                handleRefreshWatchAccounts(data, requestId, replyTo);
+                handleWatchRefresh(data, requestId, replyTo, OperationalWatchService::requestWatchAccountsRefresh);
                 yield true;
             }
             case "refreshWatchAnisette" -> {
-                handleRefreshWatchAnisette(data, requestId, replyTo);
+                handleWatchRefresh(data, requestId, replyTo, OperationalWatchService::requestWatchAnisetteRefresh);
                 yield true;
             }
             case "appleAccountBeginSignIn" -> {
@@ -230,79 +236,57 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
         byte[] utf8 = null;
         try {
             utf8 = AppleAccountAuthStatusCodec.encodeUtf8(snap);
-            Bundle result = response(requestId, "OK");
+            Bundle result = CompanionIpcSupport.response(requestId, "OK");
             result.putByteArray("appleAccountUtf8", utf8);
             result.putLong("appleAccountRevision", snap.revision());
             result.putLong("appleAccountUpdatedAt", snap.updatedAtMs());
             replySender.send(replyTo, result);
         } finally {
-            wipe(utf8);
+            BridgeCodecSupport.wipe(utf8);
         }
     }
 
-    private void handleGetWatchAccounts(String requestId, Messenger replyTo) {
-        WatchAccountsInfoCodec.Snapshot live = queryLiveWatchAccounts();
+    private <T> void sendLiveSnapshotReply(
+            String requestId,
+            Messenger replyTo,
+            T live,
+            String prefix,
+            Function<T, byte[]> encoder,
+            ToLongFunction<T> revisionGetter,
+            ToLongFunction<T> observedAtGetter) {
         byte[] utf8 = null;
         try {
-            Bundle result = response(requestId, "OK");
+            Bundle result = CompanionIpcSupport.response(requestId, "OK");
             if (live != null) {
-                utf8 = WatchAccountsInfoCodec.encodeUtf8(live);
-                result.putBoolean("watchAccountsLive", true);
-                result.putByteArray("watchAccountsUtf8", utf8);
-                result.putLong("watchAccountsRevision", live.revision());
-                result.putLong("watchAccountsObservedAt", live.observedAtMs());
+                utf8 = encoder.apply(live);
+                result.putBoolean(prefix + "Live", true);
+                result.putByteArray(prefix + "Utf8", utf8);
+                result.putLong(prefix + "Revision", revisionGetter.applyAsLong(live));
+                result.putLong(prefix + "ObservedAt", observedAtGetter.applyAsLong(live));
             } else {
-                result.putBoolean("watchAccountsLive", false);
+                result.putBoolean(prefix + "Live", false);
             }
             replySender.send(replyTo, result);
         } finally {
-            wipe(utf8);
+            BridgeCodecSupport.wipe(utf8);
         }
     }
 
-    private void handleGetWatchAccountSync(String requestId, Messenger replyTo) {
-        WatchAccountSyncCodec.SyncSnapshot live = queryLiveWatchAccountSync();
-        byte[] utf8 = null;
-        try {
-            Bundle result = response(requestId, "OK");
-            if (live != null) {
-                utf8 = WatchAccountSyncCodec.encodeUtf8(live);
-                result.putBoolean("watchAccountSyncLive", true);
-                result.putByteArray("watchAccountSyncUtf8", utf8);
-                result.putLong("watchAccountSyncRevision", live.revision());
-                result.putLong("watchAccountSyncObservedAt", live.observedAtMs());
-            } else {
-                result.putBoolean("watchAccountSyncLive", false);
-            }
-            replySender.send(replyTo, result);
-        } finally {
-            wipe(utf8);
-        }
-    }
-
-    private void handleRefreshWatchAccounts(Bundle data, String requestId, Messenger replyTo) {
+    private void handleWatchRefresh(
+            Bundle data,
+            String requestId,
+            Messenger replyTo,
+            Function<UUID, UUID> refresher) {
         ValidatedWatchSession session = requireLiveWatchSession(data, requestId, replyTo);
         if (session == null) {
             return;
         }
-        UUID reqId = OperationalWatchService.requestWatchAccountsRefresh(session.epoch());
+        UUID reqId = refresher.apply(session.epoch());
         if (reqId != null) {
-            replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
+            replySender.send(replyTo, CompanionIpcSupport.asyncReceipt(requestId, "QUEUED", true, null));
         } else {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "WATCH_NOT_CONNECTED"));
-        }
-    }
-
-    private void handleRefreshWatchAnisette(Bundle data, String requestId, Messenger replyTo) {
-        ValidatedWatchSession session = requireLiveWatchSession(data, requestId, replyTo);
-        if (session == null) {
-            return;
-        }
-        UUID reqId = OperationalWatchService.requestWatchAnisetteRefresh(session.epoch());
-        if (reqId != null) {
-            replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
-        } else {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "WATCH_NOT_CONNECTED"));
+            replySender.send(replyTo,
+                    CompanionIpcSupport.asyncReceipt(requestId, "UNAVAILABLE", false, "WATCH_NOT_CONNECTED"));
         }
     }
 
@@ -316,8 +300,8 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
                     appleIdUtf8, passwordUtf8, anisetteMode, companionAnisetteUrl);
             sendReceipt(requestId, replyTo, receipt);
         } finally {
-            wipe(appleIdUtf8);
-            wipe(passwordUtf8);
+            BridgeCodecSupport.wipe(appleIdUtf8);
+            BridgeCodecSupport.wipe(passwordUtf8);
             data.remove("appleIdUtf8");
             data.remove("passwordUtf8");
             data.remove("companionAnisetteUrl");
@@ -329,14 +313,15 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
         try {
             sendReceipt(requestId, replyTo, coordinator.submitTwoFactorCode(codeUtf8));
         } finally {
-            wipe(codeUtf8);
+            BridgeCodecSupport.wipe(codeUtf8);
             data.remove("twoFactorCodeUtf8");
         }
     }
 
     private void handleRequestSmsCode(Bundle data, String requestId, Messenger replyTo) {
         if (!data.containsKey("phoneId")) {
-            replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_PHONE_ID"));
+            replySender.send(replyTo,
+                    CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_PHONE_ID"));
             return;
         }
         int phoneId = data.getInt("phoneId", -1);
@@ -347,13 +332,14 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
         byte[] codeUtf8 = data.getByteArray("twoFactorCodeUtf8");
         try {
             if (!data.containsKey("phoneId")) {
-                replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_PHONE_ID"));
+                replySender.send(replyTo,
+                        CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_PHONE_ID"));
                 return;
             }
             int phoneId = data.getInt("phoneId", -1);
             sendReceipt(requestId, replyTo, coordinator.submitSmsCode(phoneId, codeUtf8));
         } finally {
-            wipe(codeUtf8);
+            BridgeCodecSupport.wipe(codeUtf8);
             data.remove("twoFactorCodeUtf8");
         }
     }
@@ -365,49 +351,16 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             return;
         }
         if (destroyed.getAsBoolean() || syncExecutor.isShutdown()) {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
+            replySender.send(replyTo, CompanionIpcSupport.asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
             return;
         }
-        final java.util.concurrent.atomic.AtomicReference<AppleAccountVaultCodec.VaultRecord> capturedVault =
-                new java.util.concurrent.atomic.AtomicReference<>();
-        // Synchronously cancels any in-flight auth session, clears the persistent vault in
-        // coordinator FIFO generation order (never aborting or wiping a newer beginSignIn()),
-        // and hands the pre-clear vault copy off to syncExecutor for sequenced Watch deletes.
-        AppleAccountAuthCoordinator.CommandReceipt receipt = coordinator.signOut(
-                () -> {
-                    try {
-                        capturedVault.set(vaultStore.load());
-                    } catch (Exception ignored) {
-                        capturedVault.set(null);
-                    }
-                },
-                () -> {
-                    AppleAccountVaultCodec.VaultRecord vaultCopy = capturedVault.getAndSet(null);
-                    if (vaultCopy == null) {
-                        return;
-                    }
-                    boolean handedOff = false;
-                    try {
-                        syncExecutor.execute(() -> {
-                            try (AppleAccountVaultCodec.VaultRecord owned = vaultCopy) {
-                                runSequencedRemoveFromWatch(owned);
-                            }
-                        });
-                        handedOff = true;
-                    } catch (RejectedExecutionException shutdown) {
-                        // Closing; vaultCopy closed below.
-                    } finally {
-                        if (!handedOff) {
-                            vaultCopy.close();
-                        }
-                    }
-                });
-        if (!receipt.accepted()) {
-            AppleAccountVaultCodec.VaultRecord leaked = capturedVault.getAndSet(null);
-            if (leaked != null) {
-                leaked.close();
-            }
-        }
+        AppleAccountAuthCoordinator.CommandReceipt receipt =
+                AppleAccountSignOutSupport.signOutWithPreClearVault(
+                        coordinator,
+                        vaultStore::load,
+                        syncExecutor,
+                        () -> !destroyed.getAsBoolean() && !syncExecutor.isShutdown(),
+                        this::runSequencedRemoveFromWatch);
         sendReceipt(requestId, replyTo, receipt);
     }
 
@@ -427,7 +380,8 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             return;
         }
 
-        List<String> typesToDelete = resolveAccountTypesToDeleteOnWatch(pair, epoch);
+        List<String> typesToDelete = AppleAccountSignOutSupport.resolveAccountTypesToDelete(
+                BridgeIpcDispatcher.getInstance().watchAccounts(pair, epoch));
         for (String accountType : typesToDelete) {
             if (destroyed.getAsBoolean()
                     || !OperationalWatchService.isConnected()
@@ -436,33 +390,6 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             }
             sendDeleteAndAwaitCompletion(pair, epoch, vaultCopy, accountType);
         }
-    }
-
-    private static List<String> resolveAccountTypesToDeleteOnWatch(UUID pair, UUID epoch) {
-        WatchAccountsInfoCodec.Snapshot accounts =
-                BridgeIpcDispatcher.getInstance().watchAccounts(pair, epoch);
-        List<String> targets = new ArrayList<>(2);
-        if (accounts != null) {
-            boolean hasItunes = false;
-            boolean hasApple = false;
-            for (WatchAccountsInfoCodec.AccountSummary entry : accounts.accounts()) {
-                if (WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(entry.type())) {
-                    hasItunes = true;
-                } else if (WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(entry.type())) {
-                    hasApple = true;
-                }
-            }
-            if (hasItunes) {
-                targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE);
-            }
-            if (hasApple) {
-                targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT);
-            }
-            return targets;
-        }
-        targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE);
-        targets.add(WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT);
-        return targets;
     }
 
     private static void sendDeleteAndAwaitCompletion(
@@ -476,9 +403,7 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
         CountDownLatch latch = new CountDownLatch(1);
         BridgeIpcDispatcher.OnWatchAccountSyncListener listener = () -> {
             WatchAccountSyncCodec.SyncSnapshot cur = dispatcher.watchAccountSync(pair, epoch);
-            if (cur != null
-                    && cur.revision() > preSendRevision
-                    && cur.state() != WatchAccountSyncCodec.SyncState.SYNCING) {
+            if (AppleAccountSignOutSupport.isTerminalSyncUpdate(cur, pair, epoch, preSendRevision)) {
                 latch.countDown();
             }
         };
@@ -490,12 +415,10 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
                 return;
             }
             WatchAccountSyncCodec.SyncSnapshot immediate = dispatcher.watchAccountSync(pair, epoch);
-            if (immediate != null
-                    && immediate.revision() > preSendRevision
-                    && immediate.state() != WatchAccountSyncCodec.SyncState.SYNCING) {
+            if (AppleAccountSignOutSupport.isTerminalSyncUpdate(immediate, pair, epoch, preSendRevision)) {
                 return;
             }
-            latch.await(SEQUENCED_DELETE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            latch.await(AppleAccountSignOutSupport.SEQUENCED_DELETE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         } finally {
@@ -511,7 +434,8 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             String accountType = data.getString("accountType");
             boolean skipInventoryCheck = data.getBoolean("skipInventoryCheck", false);
             if (!isSupportedWatchSyncAccountType(accountType)) {
-                replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_ACCOUNT_TYPE"));
+                replySender.send(replyTo,
+                        CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_ACCOUNT_TYPE"));
                 return;
             }
             ValidatedWatchSession session = requireLiveWatchSession(data, requestId, replyTo);
@@ -519,46 +443,30 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
                 return;
             }
             if (!coordinator.snapshot().signedIn()) {
-                replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "NOT_SIGNED_IN"));
+                replySender.send(replyTo,
+                        CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "NOT_SIGNED_IN"));
                 return;
             }
             if (rawPassword != null && rawPassword.length > 0) {
                 if (rawPassword.length > WatchAccountSyncCodec.MAX_FIELD_BYTES
                         || !WatchAccountsInfoCodec.isValidUtf8(rawPassword, 0, rawPassword.length)) {
-                    replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_ARGUMENT"));
+                    replySender.send(replyTo,
+                            CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_ARGUMENT"));
                     return;
                 }
                 rawPasswordCopy = rawPassword.clone();
             }
-            if (destroyed.getAsBoolean() || syncExecutor.isShutdown()) {
-                replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-                return;
-            }
             final byte[] taskRawPassword = rawPasswordCopy;
             final UUID syncReqId = UUID.fromString(requestId);
-            try {
-                syncExecutor.execute(() -> {
-                    try {
-                        if (!session.pair().equals(OperationalWatchService.currentPairing())
-                                || !session.epoch().equals(OperationalWatchService.readyEpoch())) {
-                            return;
-                        }
-                        OperationalWatchService.pushSignedInAccountToWatch(
-                                accountType, taskRawPassword, null, skipInventoryCheck, syncReqId);
-                    } finally {
-                        wipe(taskRawPassword);
-                    }
-                });
-                handedOff = true;
-                replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
-            } catch (RejectedExecutionException shutdown) {
-                replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-            }
+            handedOff = tryEnqueueSessionScopedSync(session, taskRawPassword, () ->
+                    OperationalWatchService.pushSignedInAccountToWatch(
+                            accountType, taskRawPassword, null, skipInventoryCheck, syncReqId));
+            sendEnqueueReply(requestId, replyTo, handedOff);
         } finally {
-            wipe(rawPassword);
+            BridgeCodecSupport.wipe(rawPassword);
             data.remove("rawPasswordUtf8");
             if (!handedOff) {
-                wipe(rawPasswordCopy);
+                BridgeCodecSupport.wipe(rawPasswordCopy);
             }
         }
     }
@@ -566,7 +474,8 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
     private void handleDeleteWatchAppleAccount(Bundle data, String requestId, Messenger replyTo) {
         String accountType = data.getString("accountType");
         if (!isSupportedWatchSyncAccountType(accountType)) {
-            replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_ACCOUNT_TYPE"));
+            replySender.send(replyTo,
+                    CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_ACCOUNT_TYPE"));
             return;
         }
         ValidatedWatchSession session = requireLiveWatchSession(data, requestId, replyTo);
@@ -574,26 +483,14 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             return;
         }
         if (!coordinator.snapshot().signedIn()) {
-            replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "NOT_SIGNED_IN"));
-            return;
-        }
-        if (destroyed.getAsBoolean() || syncExecutor.isShutdown()) {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
+            replySender.send(replyTo,
+                    CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "NOT_SIGNED_IN"));
             return;
         }
         final UUID delReqId = UUID.fromString(requestId);
-        try {
-            syncExecutor.execute(() -> {
-                if (!session.pair().equals(OperationalWatchService.currentPairing())
-                        || !session.epoch().equals(OperationalWatchService.readyEpoch())) {
-                    return;
-                }
-                OperationalWatchService.deleteSignedInAccountFromWatch(accountType, null, delReqId);
-            });
-            replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
-        } catch (RejectedExecutionException shutdown) {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-        }
+        boolean queued = tryEnqueueSessionScopedSync(session, null, () ->
+                OperationalWatchService.deleteSignedInAccountFromWatch(accountType, null, delReqId));
+        sendEnqueueReply(requestId, replyTo, queued);
     }
 
     private void handleRespondWatchAccountPrompt(Bundle data, String requestId, Messenger replyTo) {
@@ -603,49 +500,33 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
         try {
             String rawPromptIdn = data.getString("promptIdn");
             if (rawPromptIdn == null || !BridgeCodecSupport.isCanonicalUuid(rawPromptIdn)) {
-                replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_PROMPT_ID"));
+                replySender.send(replyTo,
+                        CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_PROMPT_ID"));
                 return;
             }
             if (cred == null || cred.length == 0
                     || cred.length > WatchAccountSyncCodec.MAX_FIELD_BYTES
                     || !WatchAccountsInfoCodec.isValidUtf8(cred, 0, cred.length)) {
-                replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_CREDENTIAL"));
+                replySender.send(replyTo,
+                        CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_CREDENTIAL"));
                 return;
             }
             ValidatedWatchSession session = requireLiveWatchSession(data, requestId, replyTo);
             if (session == null) {
                 return;
             }
-            if (destroyed.getAsBoolean() || syncExecutor.isShutdown()) {
-                replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-                return;
-            }
             credCopy = cred.clone();
             final UUID promptUuid = UUID.fromString(rawPromptIdn);
             final UUID reqUuid = UUID.fromString(requestId);
             final byte[] taskCred = credCopy;
-            try {
-                syncExecutor.execute(() -> {
-                    try {
-                        if (!session.pair().equals(OperationalWatchService.currentPairing())
-                                || !session.epoch().equals(OperationalWatchService.readyEpoch())) {
-                            return;
-                        }
-                        OperationalWatchService.respondWatchAccountPrompt(promptUuid, taskCred, reqUuid);
-                    } finally {
-                        wipe(taskCred);
-                    }
-                });
-                handedOff = true;
-                replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
-            } catch (RejectedExecutionException shutdown) {
-                replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-            }
+            handedOff = tryEnqueueSessionScopedSync(session, taskCred, () ->
+                    OperationalWatchService.respondWatchAccountPrompt(promptUuid, taskCred, reqUuid));
+            sendEnqueueReply(requestId, replyTo, handedOff);
         } finally {
-            wipe(cred);
+            BridgeCodecSupport.wipe(cred);
             data.remove("credentialUtf8");
             if (!handedOff) {
-                wipe(credCopy);
+                BridgeCodecSupport.wipe(credCopy);
             }
         }
     }
@@ -653,31 +534,19 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
     private void handleCancelWatchAccountPrompt(Bundle data, String requestId, Messenger replyTo) {
         String rawPromptIdn = data.getString("promptIdn");
         if (rawPromptIdn == null || !BridgeCodecSupport.isCanonicalUuid(rawPromptIdn)) {
-            replySender.send(replyTo, asyncReceipt(requestId, "REJECTED", false, "INVALID_PROMPT_ID"));
+            replySender.send(replyTo,
+                    CompanionIpcSupport.asyncReceipt(requestId, "REJECTED", false, "INVALID_PROMPT_ID"));
             return;
         }
         ValidatedWatchSession session = requireLiveWatchSession(data, requestId, replyTo);
         if (session == null) {
             return;
         }
-        if (destroyed.getAsBoolean() || syncExecutor.isShutdown()) {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-            return;
-        }
         final UUID promptUuid = UUID.fromString(rawPromptIdn);
         final UUID reqUuid = UUID.fromString(requestId);
-        try {
-            syncExecutor.execute(() -> {
-                if (!session.pair().equals(OperationalWatchService.currentPairing())
-                        || !session.epoch().equals(OperationalWatchService.readyEpoch())) {
-                    return;
-                }
-                OperationalWatchService.cancelWatchAccountPrompt(promptUuid, reqUuid);
-            });
-            replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
-        } catch (RejectedExecutionException shutdown) {
-            replySender.send(replyTo, asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
-        }
+        boolean queued = tryEnqueueSessionScopedSync(session, null, () ->
+                OperationalWatchService.cancelWatchAccountPrompt(promptUuid, reqUuid));
+        sendEnqueueReply(requestId, replyTo, queued);
     }
 
     // -------------------------------------------------------------------------
@@ -691,38 +560,13 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
                 || WatchAccountSyncCodec.ACCOUNT_TYPE_APPLE_ACCOUNT.equals(accountType);
     }
 
-    @SuppressWarnings("deprecation")
     static String validateOptionalWatchSession(
             Bundle data,
             boolean connected,
             String currentPair,
             UUID currentEpoch) {
-        if (!connected || currentPair == null || currentEpoch == null) {
-            return "WATCH_NOT_CONNECTED";
-        }
-        if (data != null) {
-            if (data.containsKey("pairId")) {
-                Object rawPair = data.get("pairId");
-                if (rawPair != null) {
-                    if (!(rawPair instanceof String reqPair)
-                            || !BridgeCodecSupport.isCanonicalUuid(reqPair)
-                            || !reqPair.equals(currentPair)) {
-                        return "SESSION_MISMATCH";
-                    }
-                }
-            }
-            if (data.containsKey("epoch")) {
-                Object rawEpoch = data.get("epoch");
-                if (rawEpoch != null) {
-                    if (!(rawEpoch instanceof String reqEpoch)
-                            || !BridgeCodecSupport.isCanonicalUuid(reqEpoch)
-                            || !reqEpoch.equals(currentEpoch.toString())) {
-                        return "SESSION_MISMATCH";
-                    }
-                }
-            }
-        }
-        return null;
+        return CompanionIpcSupport.validateOptionalWatchSession(
+                data, connected, currentPair, currentEpoch);
     }
 
     static String validateOptionalWatchSessionStrings(
@@ -731,19 +575,41 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             boolean connected,
             String currentPair,
             UUID currentEpoch) {
-        if (!connected || currentPair == null || currentEpoch == null) {
-            return "WATCH_NOT_CONNECTED";
+        return CompanionIpcSupport.validateOptionalWatchSessionStrings(
+                reqPair, reqEpoch, connected, currentPair, currentEpoch);
+    }
+
+    private boolean tryEnqueueSessionScopedSync(
+            ValidatedWatchSession session,
+            byte[] ownedSecret,
+            Runnable action) {
+        if (destroyed.getAsBoolean() || syncExecutor.isShutdown()) {
+            return false;
         }
-        if (reqPair != null
-                && (!BridgeCodecSupport.isCanonicalUuid(reqPair) || !reqPair.equals(currentPair))) {
-            return "SESSION_MISMATCH";
+        try {
+            syncExecutor.execute(() -> {
+                try {
+                    if (!session.pair().equals(OperationalWatchService.currentPairing())
+                            || !session.epoch().equals(OperationalWatchService.readyEpoch())) {
+                        return;
+                    }
+                    action.run();
+                } finally {
+                    BridgeCodecSupport.wipe(ownedSecret);
+                }
+            });
+            return true;
+        } catch (RejectedExecutionException shutdown) {
+            return false;
         }
-        if (reqEpoch != null
-                && (!BridgeCodecSupport.isCanonicalUuid(reqEpoch)
-                        || !reqEpoch.equals(currentEpoch.toString()))) {
-            return "SESSION_MISMATCH";
+    }
+
+    private void sendEnqueueReply(String requestId, Messenger replyTo, boolean queued) {
+        if (queued) {
+            replySender.send(replyTo, CompanionIpcSupport.asyncReceipt(requestId, "QUEUED", true, null));
+        } else {
+            replySender.send(replyTo, CompanionIpcSupport.asyncReceipt(requestId, "UNAVAILABLE", false, "CLOSED"));
         }
-        return null;
     }
 
     private ValidatedWatchSession requireLiveWatchSession(
@@ -751,10 +617,11 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
         boolean connected = OperationalWatchService.isConnected();
         String currentPair = OperationalWatchService.currentPairing();
         UUID currentEpoch = OperationalWatchService.readyEpoch();
-        String errorCode = validateOptionalWatchSession(data, connected, currentPair, currentEpoch);
+        String errorCode = CompanionIpcSupport.validateOptionalWatchSession(
+                data, connected, currentPair, currentEpoch);
         if (errorCode != null) {
-            String status = "WATCH_NOT_CONNECTED".equals(errorCode) ? "UNAVAILABLE" : "REJECTED";
-            replySender.send(replyTo, asyncReceipt(requestId, status, false, errorCode));
+            replySender.send(replyTo, CompanionIpcSupport.asyncReceipt(
+                    requestId, CompanionIpcSupport.statusForSessionError(errorCode), false, errorCode));
             return null;
         }
         return new ValidatedWatchSession(currentPair, currentEpoch);
@@ -765,68 +632,12 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
             Messenger replyTo,
             AppleAccountAuthCoordinator.CommandReceipt receipt) {
         if (receipt.accepted()) {
-            replySender.send(replyTo, asyncReceipt(requestId, "QUEUED", true, null));
+            replySender.send(replyTo, CompanionIpcSupport.asyncReceipt(requestId, "QUEUED", true, null));
         } else {
             String status = "CLOSED".equals(receipt.errorCode()) || "WATCH_NOT_CONNECTED".equals(receipt.errorCode())
                     ? "UNAVAILABLE" : "REJECTED";
-            replySender.send(replyTo, asyncReceipt(requestId, status, false, receipt.errorCode()));
-        }
-    }
-
-    private static Bundle asyncReceipt(String requestId, String status, boolean accepted, String errorCode) {
-        Bundle result = response(requestId, status);
-        result.putBoolean("accepted", accepted);
-        if (errorCode != null && !errorCode.isEmpty()) {
-            result.putString("errorCode", errorCode);
-        }
-        return result;
-    }
-
-    private static Bundle response(String id, String status) {
-        Bundle result = new Bundle();
-        result.putInt("version", 1);
-        result.putString("requestId", id);
-        result.putString("status", status);
-        return result;
-    }
-
-    private static WatchAccountsInfoCodec.Snapshot queryLiveWatchAccounts() {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        if (!dispatcher.isConnected()) {
-            return null;
-        }
-        String pair = OperationalWatchService.currentPairing();
-        UUID epoch = OperationalWatchService.readyEpoch();
-        if (pair == null || epoch == null) {
-            return null;
-        }
-        try {
-            return dispatcher.watchAccounts(UUID.fromString(pair), epoch);
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
-    }
-
-    private static WatchAccountSyncCodec.SyncSnapshot queryLiveWatchAccountSync() {
-        BridgeIpcDispatcher dispatcher = BridgeIpcDispatcher.getInstance();
-        if (!dispatcher.isConnected()) {
-            return null;
-        }
-        String pair = OperationalWatchService.currentPairing();
-        UUID epoch = OperationalWatchService.readyEpoch();
-        if (pair == null || epoch == null) {
-            return null;
-        }
-        try {
-            return dispatcher.watchAccountSync(UUID.fromString(pair), epoch);
-        } catch (IllegalArgumentException ignored) {
-            return null;
-        }
-    }
-
-    private static void wipe(byte[] bytes) {
-        if (bytes != null) {
-            Arrays.fill(bytes, (byte) 0);
+            replySender.send(replyTo,
+                    CompanionIpcSupport.asyncReceipt(requestId, status, false, receipt.errorCode()));
         }
     }
 }

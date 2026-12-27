@@ -1,11 +1,15 @@
 //! M1–M5 Watch app ecosystem constants, validators, state observers, and JSON parsers.
 
-use super::{ObserveSideEffects, State, token};
-use crate::{
-    watch_connectivity::{
-        is_safe_wc_request_id, is_valid_wc_bundle_id, is_valid_wc_error_code, sanitize_file_name,
+use super::{
+    ObserveSideEffects, State,
+    json::{
+        MAX_SAFE_JSON_INT, parse_bounded_json_object, parse_epoch_ms, parse_expected_pair_epoch,
+        parse_optional_bool, parse_safe_non_negative_int,
     },
-    watch_settings::MAX_EPOCH_MS,
+    token,
+};
+use crate::watch_connectivity::{
+    is_safe_wc_request_id, is_valid_wc_bundle_id, is_valid_wc_error_code, sanitize_file_name,
 };
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -22,7 +26,6 @@ const WATCH_APPS_MAX_ERROR_DOMAIN_CHARS: usize = 128;
 pub(crate) const WATCH_STORAGE_MAX_JSON_BYTES: usize = 256 * 1024;
 pub(crate) const WATCH_STORAGE_MAX_CATEGORIES: usize = 32;
 pub(crate) const WATCH_STORAGE_MAX_APPS: usize = 512;
-const WATCH_STORAGE_MAX_SAFE_INT: i64 = 9_007_199_254_740_992;
 const WATCH_STORAGE_MAX_CATEGORY_ID_CHARS: usize = 128;
 const WATCH_STORAGE_MAX_NAME_CHARS: usize = 255;
 const WATCH_STORAGE_MAX_VERSION_CHARS: usize = 128;
@@ -361,10 +364,7 @@ impl State {
             return true; // Defensive fence: raw WatchConnectivity envelopes are never logged.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_WC_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_connectivity_state_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -382,10 +382,7 @@ impl State {
             return true; // WatchConnectivity snapshots are never logged to the journal.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_WC_EVENT_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_connectivity_event_json(raw, expected_pair, expected_epoch)
             {
@@ -397,10 +394,7 @@ impl State {
             return true; // Defensive fence: raw app install progress envelopes are never logged.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_APP_INSTALL_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_app_install_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -421,10 +415,7 @@ impl State {
             return true; // Defensive fence: raw provisioning profile snapshots are never logged.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_PROFILES_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_profiles_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -445,10 +436,7 @@ impl State {
             return true; // Defensive fence: raw app preference snapshots are never logged to the journal.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_APP_PREFS_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_app_prefs_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -469,10 +457,7 @@ impl State {
             return true; // Defensive fence: raw storage snapshots are never logged to the journal.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_STORAGE_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_storage_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -493,10 +478,7 @@ impl State {
             return true; // Defensive fence: raw app catalogs are never logged to the journal.
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_APPS_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_apps_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -531,27 +513,13 @@ fn parse_watch_v1_envelope(
     expected_pair: &str,
     expected_epoch: Option<&str>,
 ) -> Option<WatchV1Envelope> {
-    if raw.len() > max_bytes
-        || (reject_control_chars && (raw.is_empty() || raw.chars().any(char::is_control)))
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, max_bytes, reject_control_chars)?;
     if map.get("version").and_then(Value::as_u64) != Some(1) {
         return None;
     }
-    let pair = map
-        .get("pair")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_pair)?
-        .to_owned();
-    let epoch = map
-        .get("epoch")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && expected_epoch.is_none_or(|expected| *s == expected))?
-        .to_owned();
+    let (pair, epoch) = parse_expected_pair_epoch(&map, expected_pair, expected_epoch)?;
+    let pair = pair.to_owned();
+    let epoch = epoch.to_owned();
     let revision = if safe_int_revision {
         parse_safe_non_negative_int(map.get("revision"))?
     } else {
@@ -559,10 +527,7 @@ fn parse_watch_v1_envelope(
             .and_then(Value::as_i64)
             .filter(|&v| v >= 0)?
     };
-    let observed_at = map
-        .get("observedAt")
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let observed_at = parse_epoch_ms(map.get("observedAt"))?;
     Some(WatchV1Envelope {
         map,
         pair,
@@ -630,12 +595,6 @@ fn parse_localized_names(
     }
 }
 
-fn parse_safe_non_negative_int(value: Option<&Value>) -> Option<i64> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=WATCH_STORAGE_MAX_SAFE_INT).contains(&v))
-}
-
 fn parse_optional_safe_non_negative_int(value: Option<&Value>) -> Result<Option<i64>, ()> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -649,9 +608,7 @@ fn parse_error_code_value(value: Option<&Value>) -> Result<Option<Value>, ()> {
         Some(Value::Number(n)) => {
             let code = n
                 .as_i64()
-                .filter(|&v| {
-                    (-WATCH_STORAGE_MAX_SAFE_INT..=WATCH_STORAGE_MAX_SAFE_INT).contains(&v)
-                })
+                .filter(|&v| (-MAX_SAFE_JSON_INT..=MAX_SAFE_JSON_INT).contains(&v))
                 .ok_or(())?;
             Ok(Some(json!(code)))
         }
@@ -983,9 +940,10 @@ pub(crate) fn parse_watch_storage_json(
                 .get("bundleId")
                 .and_then(Value::as_str)
                 .filter(|b| valid_bundle_id(b))?;
-            let code = err.get("code").and_then(Value::as_i64).filter(|&v| {
-                (-WATCH_STORAGE_MAX_SAFE_INT..=WATCH_STORAGE_MAX_SAFE_INT).contains(&v)
-            })?;
+            let code = err
+                .get("code")
+                .and_then(Value::as_i64)
+                .filter(|&v| (-MAX_SAFE_JSON_INT..=MAX_SAFE_JSON_INT).contains(&v))?;
             let domain =
                 parse_bounded_chars(err.get("domain"), WATCH_STORAGE_MAX_ERROR_DOMAIN_CHARS)
                     .ok()??;
@@ -1038,11 +996,7 @@ pub(crate) fn parse_watch_app_prefs_json(
     )?;
     let map = &env.map;
     let can_edit = map.get("canEdit").and_then(Value::as_bool)?;
-    let truncated = match map.get("truncated") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(b)) => Some(*b),
-        Some(_) => return None,
-    };
+    let truncated = parse_optional_bool(map.get("truncated")).ok()?;
 
     // 1. appStore (never expose or accept raw Apple DSID fields)
     let app_store_obj = map.get("appStore").and_then(Value::as_object)?;
@@ -1476,10 +1430,7 @@ pub(crate) fn parse_watch_profiles_json(
         let app_id = parse_bounded_chars(row.get("appId"), WATCH_APPS_MAX_NAME_CHARS).ok()?;
         let expiration_epoch_ms = match row.get("expirationEpochMs") {
             None | Some(Value::Null) => None,
-            Some(v) => Some(
-                v.as_i64()
-                    .filter(|&ms| (0..=MAX_EPOCH_MS).contains(&ms))?,
-            ),
+            Some(v) => Some(parse_epoch_ms(Some(v))?),
         };
         let expired = row.get("expired").and_then(Value::as_bool)?;
         let provisions_all_devices = row.get("provisionsAllDevices").and_then(Value::as_bool)?;
@@ -1646,26 +1597,11 @@ pub(crate) fn parse_watch_connectivity_event_json(
     expected_pair: &str,
     expected_epoch: &str,
 ) -> Option<Value> {
-    if raw.is_empty()
-        || raw.len() > WATCH_CONNECTIVITY_MAX_EVENT_JSON_BYTES
-        || raw.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, WATCH_CONNECTIVITY_MAX_EVENT_JSON_BYTES, true)?;
     if map.get("version").and_then(Value::as_u64) != Some(1) {
         return None;
     }
-    let pair = map
-        .get("pair")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_pair)?;
-    let epoch = map
-        .get("epoch")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_epoch)?;
+    let (pair, epoch) = parse_expected_pair_epoch(&map, expected_pair, Some(expected_epoch))?;
     let event_id = map
         .get("eventId")
         .and_then(Value::as_str)
@@ -1678,10 +1614,7 @@ pub(crate) fn parse_watch_connectivity_event_json(
         .get("channel")
         .and_then(Value::as_str)
         .filter(|c| WATCH_CONNECTIVITY_CHANNELS.contains(c))?;
-    let observed_at = map
-        .get("observedAt")
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))?;
+    let observed_at = parse_epoch_ms(map.get("observedAt"))?;
 
     let mut projected = serde_json::Map::with_capacity(16);
     projected.insert("version".into(), json!(1));

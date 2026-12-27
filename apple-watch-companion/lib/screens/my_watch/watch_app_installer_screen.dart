@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
@@ -115,15 +114,11 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
       }
     }
     if (!mounted) {
-      if (picked != null && picked.isTemporaryFile) {
-        try {
-          final f = File(picked.path);
-          if (await f.exists()) {
-            await f.delete();
-          }
-        } catch (_) {
-          // Best-effort cleanup of Android picker temp file.
-        }
+      if (picked != null) {
+        await WatchFaceFiles.deleteTemporaryFile(
+          picked.path,
+          isTemporaryFile: picked.isTemporaryFile,
+        );
       }
       return;
     }

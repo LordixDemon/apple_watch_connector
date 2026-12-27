@@ -16,6 +16,7 @@ final class ModernIdsAppServiceBridge {
     private final ModernIdsWatchStorageAndPrefsBridge storageAndPrefs;
     private final ModernIdsWatchConnectivityBridge watchConnectivity;
     private final ModernIdsWatchAccountBridge watchAccount;
+    private final ModernIdsWatchAccountSyncBridge watchAccountSync;
     private final ModernIdsWalletBridge wallet;
 
     /** WatchOS 10 peers (max <= 21) use resumable image transfers and may alias session replies. */
@@ -39,6 +40,9 @@ final class ModernIdsAppServiceBridge {
         this.storageAndPrefs = new ModernIdsWatchStorageAndPrefsBridge(session, runner);
         this.watchConnectivity = new ModernIdsWatchConnectivityBridge(session, runner);
         this.watchAccount = new ModernIdsWatchAccountBridge(session, runner);
+        this.watchAccountSync = new ModernIdsWatchAccountSyncBridge(
+                session, runner, watchAccount::sendInternalAccountsRefresh, watchAccount::pollWatchAccount);
+        this.watchAccount.attachSyncBridge(this.watchAccountSync);
         this.wallet = new ModernIdsWalletBridge(session, runner);
     }
 
@@ -224,7 +228,7 @@ final class ModernIdsAppServiceBridge {
                 }
                 if (msg.accountSync != null
                         && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(msg.topic)) {
-                    watchAccount.handleAccountsSyncCommand(msg, remoteCid);
+                    watchAccountSync.handleAccountsSyncCommand(msg, remoteCid);
                     continue;
                 }
                 if (msg.request != null
@@ -1341,23 +1345,24 @@ final class ModernIdsAppServiceBridge {
     }
 
     void handleAccountsSyncDataEvent(IdsModernSessionCoordinator.SessionEvent event, int remoteCid) {
-        watchAccount.handleAccountsSyncDataEvent(event, remoteCid);
+        watchAccountSync.handleAccountsSyncDataEvent(event, remoteCid);
     }
 
     void pollWatchAccount() {
-        watchAccount.pollWatchAccount();
+        pollWatchAccount(BridgeClock.elapsedRealtime(), System.currentTimeMillis(), -1);
     }
 
     void pollWatchAccount(int remoteCid) {
-        watchAccount.pollWatchAccount(remoteCid);
+        pollWatchAccount(BridgeClock.elapsedRealtime(), System.currentTimeMillis(), remoteCid);
     }
 
     void pollWatchAccount(long nowElapsed, long nowWall) {
-        watchAccount.pollWatchAccount(nowElapsed, nowWall);
+        pollWatchAccount(nowElapsed, nowWall, -1);
     }
 
     void pollWatchAccount(long nowElapsed, long nowWall, int remoteCid) {
-        watchAccount.pollWatchAccount(nowElapsed, nowWall, remoteCid);
+        watchAccount.pollWatchAccountsOnly(nowElapsed, nowWall);
+        watchAccountSync.pollWatchAccountSync(nowElapsed, nowWall, remoteCid);
     }
 
     void handlePassbookGeneralEvent(IdsModernSessionCoordinator.SessionEvent event, int remoteCid) {

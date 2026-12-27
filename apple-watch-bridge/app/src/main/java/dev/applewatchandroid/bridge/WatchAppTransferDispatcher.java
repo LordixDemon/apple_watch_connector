@@ -7,20 +7,13 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
-import java.util.stream.Stream;
 
 /**
  * Memory-safe staged-file transfer manager for WatchKit {@code .ipa} packages ({@code <= 128 MiB})
@@ -50,40 +43,6 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         String currentPairing();
         UUID readyEpoch();
         String observedWatchUdid();
-    }
-
-    private static final class Upload {
-        final String pairId;
-        final String epoch;
-        final String uploadId;
-        final long totalBytes;
-        final String expectedSha256;
-        final long createdMonoMs;
-        final Path partialPath;
-        final FileChannel channel;
-        final MessageDigest sha256;
-        long bytesWritten;
-
-        Upload(
-                String pairId,
-                String epoch,
-                String uploadId,
-                long totalBytes,
-                String expectedSha256,
-                long createdMonoMs,
-                Path partialPath,
-                FileChannel channel,
-                MessageDigest sha256) {
-            this.pairId = pairId;
-            this.epoch = epoch;
-            this.uploadId = uploadId;
-            this.totalBytes = totalBytes;
-            this.expectedSha256 = expectedSha256;
-            this.createdMonoMs = createdMonoMs;
-            this.partialPath = partialPath;
-            this.channel = channel;
-            this.sha256 = sha256;
-        }
     }
 
     static final class DetachedUpload {
@@ -122,21 +81,16 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         }
 
         void discardQuietly() {
-            try {
-                channel.close();
-            } catch (IOException ignored) {
-            }
+            StagedChunkUploadStore.closeChannelQuietly(channel);
             DurableFileIo.deleteRegularFileWindowsSafe(partialPath);
         }
     }
 
-    private final Path stagingRoot;
+    private final StagedChunkUploadStore store;
     private final SessionContext session;
     private final CommandSender commandSender;
-    private final LongSupplier monoClock;
     private final LongSupplier wallClock;
     private final Supplier<Bundle> bundleFactory;
-    private final Map<String, Upload> uploads = new HashMap<>();
 
     WatchAppTransferDispatcher(Context context) {
         this(
@@ -155,12 +109,22 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             LongSupplier monoClock,
             LongSupplier wallClock,
             Supplier<Bundle> bundleFactory) {
-        this.stagingRoot = Objects.requireNonNull(stagingRoot, "Missing stagingRoot");
+        this.store = new StagedChunkUploadStore(
+                stagingRoot,
+                monoClock,
+                wallClock,
+                MAX_CONCURRENT_UPLOADS,
+                UPLOAD_TTL_MS,
+                WatchAppTransferDispatcher::isStaleStagingFileName);
         this.session = Objects.requireNonNull(session, "Missing session");
         this.commandSender = Objects.requireNonNull(commandSender, "Missing commandSender");
-        this.monoClock = Objects.requireNonNull(monoClock, "Missing monoClock");
         this.wallClock = Objects.requireNonNull(wallClock, "Missing wallClock");
         this.bundleFactory = Objects.requireNonNull(bundleFactory, "Missing bundleFactory");
+    }
+
+    private static boolean isStaleStagingFileName(String name) {
+        return name.matches("[0-9a-f-]{36}\\.(ipa|partial|mobileprovision)")
+                || name.matches("\\.[0-9a-f-]{36}\\.mobileprovision\\.tmp");
     }
 
     private static SessionContext defaultSessionContext() {
@@ -191,10 +155,10 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
 
     Bundle handleSync(String method, Bundle data, String requestId) {
         if ("cancelWatchAppUpload".equals(method)) {
-            expireQuietly();
+            store.expireQuietly();
             String uploadId = requireLowercaseUuid(data, "uploadId");
-            discardUpload(uploadId);
-            return reply(requestId, "CANCELLED");
+            store.discard(uploadId);
+            return CompanionIpcSupport.response(bundleFactory, requestId, "CANCELLED");
         }
         if ("beginWatchAppUpload".equals(method)) {
             return beginUpload(data, requestId);
@@ -209,7 +173,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
     }
 
     private Bundle beginUpload(Bundle data, String requestId) {
-        expireQuietly();
+        store.expireQuietly();
         String pairId = requireActivePair(data);
         String epoch = requireActiveEpoch(data);
         long totalBytes = requireLongArg(data, "totalBytes");
@@ -218,53 +182,26 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             throw new IllegalArgumentException("Watch app package size out of bounds");
         }
         String uploadId = requireLowercaseUuidValue(requestId);
-        synchronized (uploads) {
-            if (uploads.size() >= MAX_CONCURRENT_UPLOADS) {
+        try {
+            store.begin(pairId, epoch, uploadId, totalBytes, sha256Hex);
+            Bundle out = CompanionIpcSupport.response(bundleFactory, requestId, "UPLOADING");
+            out.putString("uploadId", uploadId);
+            out.putLong("byteOffset", 0L);
+            out.putLong("totalBytes", totalBytes);
+            return out;
+        } catch (StagedChunkUploadStore.StagingException err) {
+            if (err.error == StagedChunkUploadStore.StagingError.TOO_MANY_UPLOADS) {
                 throw new IllegalArgumentException("Concurrent Watch app upload limit reached");
             }
-            Path partialPath = null;
-            FileChannel channel = null;
-            try {
-                ensurePrivateStagingDir();
-                partialPath = stagingRoot.resolve(uploadId + ".partial");
-                if (Files.isSymbolicLink(partialPath)) {
-                    throw new IOException("Staging file path must not be a symlink");
-                }
-                DurableFileIo.createPrivateFile(partialPath);
-                channel = FileChannel.open(partialPath, StandardOpenOption.WRITE);
-                MessageDigest digest = DurableFileIo.newSha256();
-                Upload upload = new Upload(
-                        pairId,
-                        epoch,
-                        uploadId,
-                        totalBytes,
-                        sha256Hex,
-                        monoClock.getAsLong(),
-                        partialPath,
-                        channel,
-                        digest);
-                uploads.put(uploadId, upload);
-                channel = null;
-                Bundle out = reply(requestId, "UPLOADING");
-                out.putString("uploadId", uploadId);
-                out.putLong("byteOffset", 0L);
-                out.putLong("totalBytes", totalBytes);
-                return out;
-            } catch (IOException ioError) {
-                if (channel != null) {
-                    try {
-                        channel.close();
-                    } catch (IOException ignored) {
-                    }
-                }
-                DurableFileIo.deleteRegularFileWindowsSafe(partialPath);
-                throw new IllegalArgumentException("Unable to stage Watch app upload", ioError);
+            if (err.error == StagedChunkUploadStore.StagingError.DUPLICATE_UPLOAD_ID) {
+                throw new IllegalArgumentException("Duplicate Watch app upload ID");
             }
+            throw new IllegalArgumentException("Unable to stage Watch app upload", err.getCause());
         }
     }
 
     private Bundle appendUpload(Bundle data, String requestId) {
-        expireQuietly();
+        store.expireQuietly();
         String pairId = requireActivePair(data);
         String epoch = requireActiveEpoch(data);
         String uploadId = requireLowercaseUuid(data, "uploadId");
@@ -273,30 +210,23 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         if (chunk == null || chunk.length < 1 || chunk.length > CHUNK_BYTES) {
             throw new IllegalArgumentException("Invalid Watch app upload chunk size");
         }
-        synchronized (uploads) {
-            Upload upload = uploads.get(uploadId);
-            if (upload == null || !upload.pairId.equals(pairId) || !upload.epoch.equals(epoch)) {
+        try {
+            StagedChunkUploadStore.AppendProgress progress =
+                    store.append(pairId, epoch, uploadId, byteOffset, chunk);
+            Bundle out = CompanionIpcSupport.response(bundleFactory, requestId, "UPLOADING");
+            out.putString("uploadId", uploadId);
+            out.putLong("byteOffset", progress.byteOffset());
+            out.putLong("totalBytes", progress.totalBytes());
+            return out;
+        } catch (StagedChunkUploadStore.StagingException err) {
+            if (err.error == StagedChunkUploadStore.StagingError.UPLOAD_NOT_FOUND) {
                 throw new IllegalArgumentException("Expired or unknown Watch app upload");
             }
-            if (byteOffset != upload.bytesWritten || byteOffset > upload.totalBytes - chunk.length) {
+            if (err.error == StagedChunkUploadStore.StagingError.OFFSET_MISMATCH
+                    || err.error == StagedChunkUploadStore.StagingError.OVERSIZED) {
                 throw new IllegalArgumentException("Out-of-order or oversized Watch app upload chunk");
             }
-            try {
-                ByteBuffer buf = ByteBuffer.wrap(chunk);
-                while (buf.hasRemaining()) {
-                    upload.channel.write(buf);
-                }
-                upload.sha256.update(chunk, 0, chunk.length);
-                upload.bytesWritten += chunk.length;
-                Bundle out = reply(requestId, "UPLOADING");
-                out.putString("uploadId", uploadId);
-                out.putLong("byteOffset", upload.bytesWritten);
-                out.putLong("totalBytes", upload.totalBytes);
-                return out;
-            } catch (IOException ioError) {
-                discardUploadLocked(uploadId);
-                throw new IllegalArgumentException("Failed writing Watch app upload chunk", ioError);
-            }
+            throw new IllegalArgumentException("Failed writing Watch app upload chunk", err.getCause());
         }
     }
 
@@ -306,35 +236,30 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
      * executes safely on {@link CompanionBridgeService}'s background executor.
      */
     DetachedUpload detachForFinish(Bundle data, String requestId) {
-        expireQuietly();
+        store.expireQuietly();
         String pairId = requireActivePair(data);
         String epoch = requireActiveEpoch(data);
         String uploadId = requireLowercaseUuid(data, "uploadId");
         String sha256Hex = requireSha256(data, "sha256");
-        synchronized (uploads) {
-            Upload upload = uploads.remove(uploadId);
-            if (upload == null || !upload.pairId.equals(pairId) || !upload.epoch.equals(epoch)) {
-                if (upload != null) {
-                    closeAndDeleteUpload(upload);
-                }
+        try {
+            StagedChunkUploadStore.DetachedEntry entry =
+                    store.detach(pairId, epoch, uploadId, sha256Hex, ".ipa");
+            return new DetachedUpload(
+                    entry.pairId,
+                    entry.epoch,
+                    entry.uploadId,
+                    requestId,
+                    entry.totalBytes,
+                    entry.expectedSha256,
+                    entry.partialPath,
+                    entry.readyPath,
+                    entry.channel,
+                    entry.sha256);
+        } catch (StagedChunkUploadStore.StagingException err) {
+            if (err.error == StagedChunkUploadStore.StagingError.UPLOAD_NOT_FOUND) {
                 throw new IllegalArgumentException("Expired or unknown Watch app upload");
             }
-            if (upload.bytesWritten != upload.totalBytes || !upload.expectedSha256.equals(sha256Hex)) {
-                closeAndDeleteUpload(upload);
-                throw new IllegalArgumentException("Incomplete or mismatched Watch app upload");
-            }
-            Path readyPath = stagingRoot.resolve(uploadId + ".ipa");
-            return new DetachedUpload(
-                    upload.pairId,
-                    upload.epoch,
-                    upload.uploadId,
-                    requestId,
-                    upload.totalBytes,
-                    upload.expectedSha256,
-                    upload.partialPath,
-                    readyPath,
-                    upload.channel,
-                    upload.sha256);
+            throw new IllegalArgumentException("Incomplete or mismatched Watch app upload");
         }
     }
 
@@ -344,15 +269,9 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         boolean moved = false;
         boolean queued = false;
         try {
-            detached.channel.force(true);
-            detached.channel.close();
-
-            String actualSha256 = DurableFileIo.toLowerHex(detached.sha256.digest());
-            if (!detached.expectedSha256.equals(actualSha256)) {
-                Bundle rejected = reply(detached.requestId, "REJECTED");
-                rejected.putString("errorCode", "SHA256_MISMATCH");
-                rejected.putString("detail", "Uploaded package SHA-256 digest mismatch");
-                return rejected;
+            if (!StagedChunkUploadStore.flushAndVerifySha256(
+                    detached.channel, detached.sha256, detached.expectedSha256)) {
+                return rejected(detached.requestId, "SHA256_MISMATCH", "Uploaded package SHA-256 digest mismatch");
             }
 
             String observedUdid = session.observedWatchUdid();
@@ -361,27 +280,21 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
                 inspection = WatchAppPackageValidator.inspect(
                         detached.partialPath, observedUdid, wallClock.getAsLong());
             } catch (WatchAppPackageValidator.ValidationException invalid) {
-                Bundle rejected = reply(detached.requestId, "REJECTED");
-                rejected.putString("errorCode", invalid.errorCode);
-                rejected.putString("detail", safeDetail(invalid.getMessage()));
-                return rejected;
+                return rejected(detached.requestId, invalid.errorCode, safeDetail(invalid.getMessage()));
             }
 
-            if (Files.isSymbolicLink(detached.readyPath)) {
-                throw new IOException("Staged destination path must not be a symlink");
-            }
-            DurableFileIo.atomicMove(detached.partialPath, detached.readyPath, true);
+            StagedChunkUploadStore.promoteAtomically(
+                    detached.partialPath, detached.readyPath, store.stagingRoot());
             moved = true;
-            DurableFileIo.syncDirectory(stagingRoot);
 
             String command = WatchAppInstallCodec.installAppCommand(detached.uploadId, detached.expectedSha256);
             queued = commandSender.send(
                     command, UUID.fromString(detached.requestId), UUID.fromString(detached.epoch));
             if (!queued) {
                 DurableFileIo.deleteRegularFileWindowsSafe(detached.readyPath);
-                return reply(detached.requestId, "UNAVAILABLE");
+                return CompanionIpcSupport.response(bundleFactory, detached.requestId, "UNAVAILABLE");
             }
-            Bundle out = reply(detached.requestId, "QUEUED");
+            Bundle out = CompanionIpcSupport.response(bundleFactory, detached.requestId, "QUEUED");
             out.putString("uploadId", detached.uploadId);
             out.putString("bundleId", inspection.bundleId());
             if (inspection.displayName() != null) {
@@ -392,16 +305,10 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             }
             out.putString("profileUdidStatus", inspection.profileUdidStatus().name());
             return out;
-        } catch (IOException | RuntimeException failure) {
-            Bundle rejected = reply(detached.requestId, "REJECTED");
-            rejected.putString("errorCode", "STAGING_FAILED");
-            rejected.putString("detail", safeDetail(failure.getMessage()));
-            return rejected;
+        } catch (StagedChunkUploadStore.StagingException | IOException | RuntimeException failure) {
+            return rejected(detached.requestId, "STAGING_FAILED", safeDetail(failure.getMessage()));
         } finally {
-            try {
-                detached.channel.close();
-            } catch (IOException ignored) {
-            }
+            StagedChunkUploadStore.closeChannelQuietly(detached.channel);
             if (!moved) {
                 DurableFileIo.deleteRegularFileWindowsSafe(detached.partialPath);
             } else if (!queued) {
@@ -418,7 +325,7 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         boolean moved = false;
         boolean queued = false;
         try {
-            expireQuietly();
+            store.expireQuietly();
             requireActivePair(data);
             String epoch = requireActiveEpoch(data);
             String expectedSha256 = requireSha256(data, "sha256");
@@ -429,21 +336,16 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             String tokenUuid = requireLowercaseUuidValue(requestId);
             String actualSha256 = DurableFileIo.computeBytesSha256Hex(copy);
             if (!expectedSha256.equals(actualSha256)) {
-                Bundle rejected = reply(requestId, "REJECTED");
-                rejected.putString("errorCode", "SHA256_MISMATCH");
-                rejected.putString("detail", "Provisioning profile digest mismatch");
-                return rejected;
+                return rejected(requestId, "SHA256_MISMATCH", "Provisioning profile digest mismatch");
             }
             try {
                 WatchAppInstallCodec.inspectMobileProvision(
                         copy, session.observedWatchUdid(), wallClock.getAsLong());
             } catch (IllegalArgumentException invalidProfile) {
-                Bundle rejected = reply(requestId, "REJECTED");
-                rejected.putString("errorCode", "INVALID_PROFILE");
-                rejected.putString("detail", safeDetail(invalidProfile.getMessage()));
-                return rejected;
+                return rejected(requestId, "INVALID_PROFILE", safeDetail(invalidProfile.getMessage()));
             }
-            ensurePrivateStagingDir();
+            store.ensurePrivateStagingDir();
+            Path stagingRoot = store.stagingRoot();
             tempPath = stagingRoot.resolve("." + tokenUuid + ".mobileprovision.tmp");
             readyPath = stagingRoot.resolve(tokenUuid + ".mobileprovision");
             if (Files.isSymbolicLink(tempPath) || Files.isSymbolicLink(readyPath)) {
@@ -466,16 +368,12 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
             if (!queued) {
                 DurableFileIo.deleteRegularFileWindowsSafe(readyPath);
             }
-            return reply(requestId, queued ? "QUEUED" : "UNAVAILABLE");
-        } catch (IOException failure) {
+            return CompanionIpcSupport.response(bundleFactory, requestId, queued ? "QUEUED" : "UNAVAILABLE");
+        } catch (StagedChunkUploadStore.StagingException | IOException failure) {
             throw new IllegalArgumentException("Failed to stage provisioning profile", failure);
         } finally {
-            if (copy != null) {
-                Arrays.fill(copy, (byte) 0);
-            }
-            if (raw != null) {
-                Arrays.fill(raw, (byte) 0);
-            }
+            BridgeCodecSupport.wipe(copy);
+            BridgeCodecSupport.wipe(raw);
             if (data != null) {
                 data.remove("profileBytes");
             }
@@ -487,112 +385,14 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         }
     }
 
-    private void ensurePrivateStagingDir() throws IOException {
-        if (Files.isSymbolicLink(stagingRoot)) {
-            throw new IOException("Staging directory must not be a symlink");
-        }
-        if (!Files.exists(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
-            DurableFileIo.createPrivateDirectory(stagingRoot);
-        } else if (!Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("Staging path is not a directory");
-        }
-    }
-
-    private void expireQuietly() {
-        long nowMono = monoClock.getAsLong();
-        long nowWall = wallClock.getAsLong();
-        synchronized (uploads) {
-            List<String> ids = new ArrayList<>(uploads.keySet());
-            for (String id : ids) {
-                Upload u = uploads.get(id);
-                if (u != null && nowMono - u.createdMonoMs >= UPLOAD_TTL_MS) {
-                    discardUploadLocked(id);
-                }
-            }
-        }
-        if (Files.isSymbolicLink(stagingRoot) || !Files.isDirectory(stagingRoot, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        try (Stream<Path> listing = Files.list(stagingRoot)) {
-            List<Path> entries = new ArrayList<>();
-            listing.forEach(entries::add);
-            for (Path entry : entries) {
-                if (Files.isSymbolicLink(entry) || !Files.isRegularFile(entry, LinkOption.NOFOLLOW_LINKS)) {
-                    continue;
-                }
-                String name = entry.getFileName().toString();
-                if (name.matches("[0-9a-f-]{36}\\.(ipa|partial|mobileprovision)")
-                        || name.matches("\\.[0-9a-f-]{36}\\.mobileprovision\\.tmp")) {
-                    long modified = Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis();
-                    if (nowWall - modified > UPLOAD_TTL_MS) {
-                        DurableFileIo.deleteRegularFileWindowsSafe(entry);
-                    }
-                }
-            }
-        } catch (IOException ignored) {
-        }
-    }
-
-    private void discardUpload(String uploadId) {
-        synchronized (uploads) {
-            discardUploadLocked(uploadId);
-        }
-    }
-
-    private void discardUploadLocked(String uploadId) {
-        Upload upload = uploads.remove(uploadId);
-        if (upload != null) {
-            closeAndDeleteUpload(upload);
-        }
-    }
-
-    private static void closeAndDeleteUpload(Upload upload) {
-        try {
-            upload.channel.close();
-        } catch (IOException ignored) {
-        }
-        DurableFileIo.deleteRegularFileWindowsSafe(upload.partialPath);
-    }
-
     /** Null-safe, symlink-safe, Windows-safe cleanup of {@code <filesDir>/app-install-staging/}. */
     static void clearAll(Path filesDir) {
-        if (filesDir == null) {
-            return;
-        }
-        Path staging = filesDir.resolve(STAGING_DIR_NAME);
-        if (Files.isSymbolicLink(staging) || !Files.exists(staging, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        if (!Files.isDirectory(staging, LinkOption.NOFOLLOW_LINKS)) {
-            return;
-        }
-        try {
-            Path realFiles = filesDir.toRealPath();
-            Path realStaging = staging.toRealPath();
-            if (!realFiles.equals(realStaging.getParent())) {
-                return;
-            }
-            try (Stream<Path> listing = Files.list(realStaging)) {
-                List<Path> entries = new ArrayList<>();
-                listing.forEach(entries::add);
-                for (Path entry : entries) {
-                    DurableFileIo.deleteRegularFileWindowsSafe(entry);
-                }
-            }
-            Files.deleteIfExists(realStaging);
-        } catch (IOException | SecurityException ignored) {
-        }
+        StagedChunkUploadStore.clearAll(filesDir, STAGING_DIR_NAME);
     }
 
     @Override
     public void close() {
-        synchronized (uploads) {
-            List<String> ids = new ArrayList<>(uploads.keySet());
-            for (String id : ids) {
-                discardUploadLocked(id);
-            }
-            uploads.clear();
-        }
+        store.close();
     }
 
     private String requireActivePair(Bundle data) {
@@ -632,24 +432,19 @@ final class WatchAppTransferDispatcher implements AutoCloseable {
         return value;
     }
 
-    @SuppressWarnings("deprecation")
     private static long requireLongArg(Bundle data, String key) {
-        Object raw = data.get(key);
-        if (raw instanceof Long l) {
-            return l;
+        Long value = CompanionIpcSupport.readOptionalLongArg(data, key);
+        if (value == null) {
+            throw new IllegalArgumentException("Missing long argument: " + key);
         }
-        if (raw instanceof Integer i) {
-            return i.longValue();
-        }
-        throw new IllegalArgumentException("Missing long argument: " + key);
+        return value.longValue();
     }
 
-    private Bundle reply(String requestId, String status) {
-        Bundle out = bundleFactory.get();
-        out.putInt("version", 1);
-        out.putString("requestId", requestId);
-        out.putString("status", status);
-        return out;
+    private Bundle rejected(String requestId, String errorCode, String detail) {
+        Bundle rejected = CompanionIpcSupport.response(bundleFactory, requestId, "REJECTED");
+        rejected.putString("errorCode", errorCode);
+        rejected.putString("detail", detail);
+        return rejected;
     }
 
     private static String safeDetail(String raw) {

@@ -1,15 +1,21 @@
 //! Phase A4 Apple Account companion auth status, Watch accounts info, and Watch account sync
 //! constants, validators, revision-monotonic state observers, and JSON parsers.
 
-use super::{State, lowercase_token, token};
-use crate::watch_settings::MAX_EPOCH_MS;
+use super::{
+    State,
+    json::{
+        only_allowed_keys, parse_bounded_json_object, parse_epoch_ms, parse_expected_pair_epoch,
+        parse_optional_bool, parse_optional_safe_signed_int, parse_optional_upper_code,
+        parse_safe_non_negative_int,
+    },
+    lowercase_token,
+};
 use serde_json::{Value, json};
 
 pub(crate) const APPLE_ACCOUNT_MAX_JSON_BYTES: usize = 8 * 1024;
 pub(crate) const WATCH_ACCOUNTS_MAX_JSON_BYTES: usize = 16 * 1024;
 pub(crate) const WATCH_ACCOUNT_SYNC_MAX_JSON_BYTES: usize = 8 * 1024;
 
-const MAX_SAFE_JSON_INT: i64 = 9_007_199_254_740_992;
 const MAX_TRUSTED_PHONES: usize = 16;
 const MAX_SERVICE_TOKEN_NAMES: usize = 64;
 const MAX_WATCH_ACCOUNTS: usize = 32;
@@ -108,33 +114,6 @@ const WATCH_ACCOUNT_SYNC_SNAPSHOT_KEYS: [&str; 17] = [
     "verificationPending",
 ];
 
-fn only_allowed_keys(map: &serde_json::Map<String, Value>, allowed: &[&str]) -> bool {
-    map.keys().all(|k| allowed.contains(&k.as_str()))
-}
-
-fn parse_safe_non_negative_int(value: Option<&Value>) -> Option<i64> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=MAX_SAFE_JSON_INT).contains(&v))
-}
-
-fn parse_epoch_ms(value: Option<&Value>) -> Option<i64> {
-    value
-        .and_then(Value::as_i64)
-        .filter(|&v| (0..=MAX_EPOCH_MS).contains(&v))
-}
-
-fn parse_optional_safe_signed_int(value: Option<&Value>) -> Result<Option<i64>, ()> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(v) => v
-            .as_i64()
-            .filter(|&n| (-MAX_SAFE_JSON_INT..=MAX_SAFE_JSON_INT).contains(&n))
-            .map(Some)
-            .ok_or(()),
-    }
-}
-
 pub(crate) fn valid_watch_account_type(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= MAX_ACCOUNT_TYPE_LEN
@@ -151,14 +130,6 @@ fn valid_service_token_name(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
-fn valid_upper_code(value: &str, max_len: usize) -> bool {
-    !value.is_empty()
-        && value.len() <= max_len
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-}
-
 fn valid_sync_command(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 64
@@ -173,17 +144,6 @@ fn valid_error_domain(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-}
-
-fn parse_optional_upper_code(
-    value: Option<&Value>,
-    max_len: usize,
-) -> Result<Option<String>, ()> {
-    match value {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if valid_upper_code(s, max_len) => Ok(Some(s.clone())),
-        _ => Err(()),
-    }
 }
 
 fn parse_optional_account_type(value: Option<&Value>) -> Result<Option<String>, ()> {
@@ -215,15 +175,7 @@ fn parse_optional_bounded_no_ctrl(
 }
 
 pub(crate) fn parse_apple_account_json(raw: &str) -> Option<Value> {
-    if raw.is_empty()
-        || raw.len() > APPLE_ACCOUNT_MAX_JSON_BYTES
-        || raw.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, APPLE_ACCOUNT_MAX_JSON_BYTES, true)?;
     if !only_allowed_keys(&map, &APPLE_ACCOUNT_SNAPSHOT_KEYS) {
         return None;
     }
@@ -349,29 +301,14 @@ pub(crate) fn parse_watch_accounts_json(
     expected_pair: &str,
     expected_epoch: Option<&str>,
 ) -> Option<Value> {
-    if raw.is_empty()
-        || raw.len() > WATCH_ACCOUNTS_MAX_JSON_BYTES
-        || raw.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, WATCH_ACCOUNTS_MAX_JSON_BYTES, true)?;
     if !only_allowed_keys(&map, &WATCH_ACCOUNTS_SNAPSHOT_KEYS) {
         return None;
     }
     if map.get("version").and_then(Value::as_u64) != Some(1) {
         return None;
     }
-    let pair = map
-        .get("pair")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_pair)?;
-    let epoch = map
-        .get("epoch")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && expected_epoch.is_none_or(|exp| *s == exp))?;
+    let (pair, epoch) = parse_expected_pair_epoch(&map, expected_pair, expected_epoch)?;
     let revision = parse_safe_non_negative_int(map.get("revision"))?;
     let observed_at_ms = parse_epoch_ms(map.get("observedAtMs"))?;
     let raw_accounts = map.get("accounts").and_then(Value::as_array)?;
@@ -448,29 +385,14 @@ pub(crate) fn parse_watch_account_sync_json(
     expected_pair: &str,
     expected_epoch: Option<&str>,
 ) -> Option<Value> {
-    if raw.is_empty()
-        || raw.len() > WATCH_ACCOUNT_SYNC_MAX_JSON_BYTES
-        || raw.chars().any(char::is_control)
-    {
-        return None;
-    }
-    let Value::Object(map) = serde_json::from_str::<Value>(raw).ok()? else {
-        return None;
-    };
+    let map = parse_bounded_json_object(raw, WATCH_ACCOUNT_SYNC_MAX_JSON_BYTES, true)?;
     if !only_allowed_keys(&map, &WATCH_ACCOUNT_SYNC_SNAPSHOT_KEYS) {
         return None;
     }
     if map.get("version").and_then(Value::as_u64) != Some(1) {
         return None;
     }
-    let pair = map
-        .get("pair")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && *s == expected_pair)?;
-    let epoch = map
-        .get("epoch")
-        .and_then(Value::as_str)
-        .filter(|s| token(s) && expected_epoch.is_none_or(|exp| *s == exp))?;
+    let (pair, epoch) = parse_expected_pair_epoch(&map, expected_pair, expected_epoch)?;
     let revision = parse_safe_non_negative_int(map.get("revision"))?;
     let observed_at_ms = parse_epoch_ms(map.get("observedAtMs"))?;
     let sync_state = map
@@ -484,11 +406,7 @@ pub(crate) fn parse_watch_account_sync_json(
         Some(Value::String(s)) if valid_sync_command(s) => Some(s.clone()),
         _ => return None,
     };
-    let last_reply_success = match map.get("lastReplySuccess") {
-        None | Some(Value::Null) => None,
-        Some(Value::Bool(b)) => Some(*b),
-        _ => return None,
-    };
+    let last_reply_success = parse_optional_bool(map.get("lastReplySuccess")).ok()?;
     let last_error_domain = match map.get("lastErrorDomain") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if valid_error_domain(s) => Some(s.clone()),
@@ -660,10 +578,7 @@ impl State {
             return true;
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_WATCH_ACCOUNTS_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_accounts_json(raw, expected_pair, Some(expected_epoch))
             {
@@ -685,10 +600,7 @@ impl State {
             return true;
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_WATCH_ACCOUNT_SYNC_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids()
                 && let Some(projected) =
                     parse_watch_account_sync_json(raw, expected_pair, Some(expected_epoch))
             {

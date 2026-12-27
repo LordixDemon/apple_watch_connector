@@ -240,6 +240,56 @@ pub(crate) fn read_bounded_private_json_file(
     String::from_utf8(bytes).ok()
 }
 
+pub(crate) fn atomic_promote_staged_file(
+    staging_dir: &Path,
+    partial_path: &Path,
+    final_path: &Path,
+) -> bool {
+    if let Ok(dir_meta) = std::fs::symlink_metadata(staging_dir) {
+        if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(final_path)
+        && meta.file_type().is_symlink()
+    {
+        return false;
+    }
+    if std::fs::rename(partial_path, final_path).is_err() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(final_path, std::fs::Permissions::from_mode(0o600));
+        if let Ok(dir_file) = File::open(staging_dir) {
+            let _ = dir_file.sync_all();
+        }
+    }
+    true
+}
+
+pub(crate) fn cleanup_private_subdir_files(state_dir: &Path, subdir: &str) {
+    let Some(staging_dir) = verified_private_subdir(state_dir, subdir) else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(&staging_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let entry_path = entry.path();
+        let Ok(entry_meta) = std::fs::symlink_metadata(&entry_path) else {
+            continue;
+        };
+        if entry_meta.file_type().is_symlink() || !entry_meta.is_file() {
+            continue;
+        }
+        remove_regular_file_safe(&entry_path);
+    }
+}
+
 pub(crate) fn unix_now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

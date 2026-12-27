@@ -3,6 +3,8 @@
 mod account;
 #[path = "state_apps.rs"]
 mod apps;
+#[path = "state_json.rs"]
+mod json;
 #[path = "state_wallet.rs"]
 mod wallet;
 pub(crate) use apps::*;
@@ -622,15 +624,16 @@ impl State {
         }
     }
 
-    pub(crate) fn fail(&mut self, reason: impl Into<String>) {
-        self.phase = "FAILED".into();
-        self.error = Some(reason.into());
-        self.ready = false;
-        self.ids_ready = false;
-        self.about = None;
-        self.clear_device_properties();
-        self.clear_sysdiagnose_inventory();
-        self.clear_notification_state();
+    pub(super) fn verified_session_ids(&self) -> Option<(&str, &str)> {
+        if !self.ready || !self.verified {
+            return None;
+        }
+        Some((self.pair_id.as_deref()?, self.transport_epoch.as_deref()?))
+    }
+
+    /// Clears all Watch-session-scoped domain snapshots and pending initial pull flags
+    /// while preserving companion `apple_account` and offline `local_readiness_probe`.
+    pub(crate) fn clear_watch_session_domains(&mut self) {
         self.clear_face_list();
         self.clear_watch_apps();
         self.clear_watch_storage();
@@ -642,37 +645,53 @@ impl State {
         self.clear_watch_account_sync();
         self.clear_watch_wallet();
         self.clear_watch_readiness_live();
-        self.activation_challenge = None;
-        self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
         self.pending_initial_accounts_epoch = None;
         self.pending_initial_wc_allowlist_epoch = None;
     }
 
-    pub(crate) fn begin_stop(&mut self) {
-        self.phase = "DISCONNECTING".into();
+    /// Clears ephemeral active-link state while preserving `activation_challenge`,
+    /// `watch_settings`, companion `apple_account`, and offline `local_readiness_probe`.
+    pub(crate) fn clear_ephemeral_link_state(&mut self) {
         self.ready = false;
         self.ids_ready = false;
         self.about = None;
         self.clear_device_properties();
         self.clear_sysdiagnose_inventory();
         self.clear_notification_state();
-        self.clear_face_list();
-        self.clear_watch_apps();
-        self.clear_watch_storage();
-        self.clear_watch_app_prefs();
-        self.clear_watch_app_install();
-        self.clear_watch_profiles();
-        self.clear_watch_connectivity();
-        self.clear_watch_accounts();
-        self.clear_watch_account_sync();
-        self.clear_watch_wallet();
-        self.clear_watch_readiness_live();
-        self.activation_challenge = None;
+        self.clear_watch_session_domains();
         self.pending_initial_about_epoch = None;
-        self.pending_initial_apps_epoch = None;
-        self.pending_initial_accounts_epoch = None;
-        self.pending_initial_wc_allowlist_epoch = None;
+    }
+
+    fn schedule_initial_pulls(&mut self) {
+        let Some(epoch) = self.transport_epoch.clone() else {
+            return;
+        };
+        if self.ready && self.about.is_none() {
+            self.pending_initial_about_epoch = Some(epoch.clone());
+        }
+        if self.ready && self.verified {
+            if self.watch_apps.is_none() {
+                self.pending_initial_apps_epoch = Some(epoch.clone());
+            }
+            if self.watch_accounts.is_none() {
+                self.pending_initial_accounts_epoch = Some(epoch.clone());
+            }
+            self.pending_initial_wc_allowlist_epoch = Some(epoch);
+        }
+    }
+
+    pub(crate) fn fail(&mut self, reason: impl Into<String>) {
+        self.phase = "FAILED".into();
+        self.error = Some(reason.into());
+        self.clear_ephemeral_link_state();
+        self.activation_challenge = None;
+    }
+
+    pub(crate) fn begin_stop(&mut self) {
+        self.phase = "DISCONNECTING".into();
+        self.clear_ephemeral_link_state();
+        self.activation_challenge = None;
     }
 
     fn push_journal(&mut self, line: &str) {
@@ -703,20 +722,7 @@ impl State {
             self.clear_watch_settings();
             self.clear_device_properties();
             self.clear_sysdiagnose_inventory();
-            self.clear_face_list();
-            self.clear_watch_apps();
-            self.clear_watch_storage();
-            self.clear_watch_app_prefs();
-            self.clear_watch_app_install();
-            self.clear_watch_profiles();
-            self.clear_watch_connectivity();
-            self.clear_watch_accounts();
-            self.clear_watch_account_sync();
-            self.clear_watch_wallet();
-            self.clear_watch_readiness_live();
-            self.pending_initial_apps_epoch = None;
-            self.pending_initial_accounts_epoch = None;
-            self.pending_initial_wc_allowlist_epoch = None;
+            self.clear_watch_session_domains();
         }
         self.pair_id = Some(id.into());
         self.pairing_strategy = match value.get("pairingStrategy") {
@@ -761,34 +767,10 @@ impl State {
             .filter(|s| token(s))
         {
             if self.transport_epoch.as_deref() != Some(epoch) {
-                self.clear_face_list();
-                self.clear_watch_apps();
-                self.clear_watch_storage();
-                self.clear_watch_app_prefs();
-                self.clear_watch_app_install();
-                self.clear_watch_profiles();
-                self.clear_watch_connectivity();
-                self.clear_watch_accounts();
-                self.clear_watch_account_sync();
-                self.clear_watch_wallet();
-                self.clear_watch_readiness_live();
-                self.pending_initial_apps_epoch = None;
-                self.pending_initial_accounts_epoch = None;
-                self.pending_initial_wc_allowlist_epoch = None;
+                self.clear_watch_session_domains();
             }
             self.transport_epoch = Some(epoch.to_owned());
-            if self.ready && self.about.is_none() {
-                self.pending_initial_about_epoch = Some(epoch.to_owned());
-            }
-            if self.ready && self.verified && self.watch_apps.is_none() {
-                self.pending_initial_apps_epoch = Some(epoch.to_owned());
-            }
-            if self.ready && self.verified && self.watch_accounts.is_none() {
-                self.pending_initial_accounts_epoch = Some(epoch.to_owned());
-            }
-            if self.ready && self.verified {
-                self.pending_initial_wc_allowlist_epoch = Some(epoch.to_owned());
-            }
+            self.schedule_initial_pulls();
         }
         if let Some(rest) = line.strip_prefix("ACTIVATION-CHALLENGE-V1:") {
             let parts: Vec<&str> = rest.split(':').collect();
@@ -1194,11 +1176,7 @@ impl State {
             return;
         }
         if let Some(raw) = line.strip_prefix("DESKTOP_FACES_V1:") {
-            if self.ready
-                && self.verified
-                && let (Some(expected_pair), Some(expected_epoch)) =
-                    (self.pair_id.as_deref(), self.transport_epoch.as_deref())
-            {
+            if let Some((expected_pair, expected_epoch)) = self.verified_session_ids() {
                 let min_time = self
                     .face_list
                     .as_ref()
@@ -1273,20 +1251,7 @@ impl State {
                 self.clear_watch_settings();
                 self.clear_device_properties();
                 self.clear_sysdiagnose_inventory();
-                self.clear_face_list();
-                self.clear_watch_apps();
-                self.clear_watch_storage();
-                self.clear_watch_app_prefs();
-                self.clear_watch_app_install();
-                self.clear_watch_profiles();
-                self.clear_watch_connectivity();
-                self.clear_watch_accounts();
-                self.clear_watch_account_sync();
-                self.clear_watch_wallet();
-                self.clear_watch_readiness_live();
-                self.pending_initial_apps_epoch = None;
-                self.pending_initial_accounts_epoch = None;
-                self.pending_initial_wc_allowlist_epoch = None;
+                self.clear_watch_session_domains();
             }
             side_effects.new_pair = Some(pair.to_owned());
             self.pair_id = Some(pair.into());
@@ -1337,27 +1302,7 @@ impl State {
             self.adapter = "POWERED_ON".into();
         }
         if line.contains("LE ACL CONNECTED:") {
-            self.ready = false;
-            self.ids_ready = false;
-            self.about = None;
-            self.clear_device_properties();
-            self.clear_sysdiagnose_inventory();
-            self.clear_notification_state();
-            self.clear_face_list();
-            self.clear_watch_apps();
-            self.clear_watch_storage();
-            self.clear_watch_app_prefs();
-            self.clear_watch_app_install();
-            self.clear_watch_profiles();
-            self.clear_watch_connectivity();
-            self.clear_watch_accounts();
-            self.clear_watch_account_sync();
-            self.clear_watch_wallet();
-            self.clear_watch_readiness_live();
-            self.pending_initial_about_epoch = None;
-            self.pending_initial_apps_epoch = None;
-            self.pending_initial_accounts_epoch = None;
-            self.pending_initial_wc_allowlist_epoch = None;
+            self.clear_ephemeral_link_state();
             self.le_link_summary = None;
             self.phase = "PAIRING_SECURITY".into();
         }
@@ -1371,30 +1316,10 @@ impl State {
         }
         if line == "BRIDGE_TRANSPORT_V1:DOWN" {
             self.transport_epoch = None;
-            self.clear_face_list();
-            self.clear_watch_apps();
-            self.clear_watch_storage();
-            self.clear_watch_app_prefs();
-            self.clear_watch_app_install();
-            self.clear_watch_profiles();
-            self.clear_watch_connectivity();
-            self.clear_watch_accounts();
-            self.clear_watch_account_sync();
-            self.clear_watch_wallet();
-            self.clear_watch_readiness_live();
             self.update = None;
-            self.about = None;
-            self.clear_device_properties();
-            self.clear_sysdiagnose_inventory();
-            self.clear_notification_state();
+            self.clear_ephemeral_link_state();
             self.activation_challenge = None;
-            self.pending_initial_about_epoch = None;
-            self.pending_initial_apps_epoch = None;
-            self.pending_initial_accounts_epoch = None;
-            self.pending_initial_wc_allowlist_epoch = None;
             self.le_link_summary = None;
-            self.ready = false;
-            self.ids_ready = false;
             if self.phase != "DISCONNECTING" {
                 self.phase = "RECONNECTING".into();
             }
@@ -1437,24 +1362,7 @@ impl State {
             if self.verified && self.pair_id.is_some() {
                 self.ready = true;
                 self.phase = "OPERATIONAL".into();
-                if self.about.is_none()
-                    && let Some(epoch) = &self.transport_epoch
-                {
-                    self.pending_initial_about_epoch = Some(epoch.clone());
-                }
-                if self.watch_apps.is_none()
-                    && let Some(epoch) = &self.transport_epoch
-                {
-                    self.pending_initial_apps_epoch = Some(epoch.clone());
-                }
-                if self.watch_accounts.is_none()
-                    && let Some(epoch) = &self.transport_epoch
-                {
-                    self.pending_initial_accounts_epoch = Some(epoch.clone());
-                }
-                if let Some(epoch) = &self.transport_epoch {
-                    self.pending_initial_wc_allowlist_epoch = Some(epoch.clone());
-                }
+                self.schedule_initial_pulls();
             }
         }
         // A transport ACK or an activation response never satisfies this barrier.
@@ -1465,24 +1373,7 @@ impl State {
             self.activated = true;
             self.activation_challenge = None;
             self.phase = "OPERATIONAL".into();
-            if self.about.is_none()
-                && let Some(epoch) = &self.transport_epoch
-            {
-                self.pending_initial_about_epoch = Some(epoch.clone());
-            }
-            if self.watch_apps.is_none()
-                && let Some(epoch) = &self.transport_epoch
-            {
-                self.pending_initial_apps_epoch = Some(epoch.clone());
-            }
-            if self.watch_accounts.is_none()
-                && let Some(epoch) = &self.transport_epoch
-            {
-                self.pending_initial_accounts_epoch = Some(epoch.clone());
-            }
-            if let Some(epoch) = &self.transport_epoch {
-                self.pending_initial_wc_allowlist_epoch = Some(epoch.clone());
-            }
+            self.schedule_initial_pulls();
         }
         if line.contains("LINUX SESSION FAILED:")
             || line.contains("WINDOWS SESSION FAILED:")

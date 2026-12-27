@@ -473,13 +473,20 @@ public final class BridgeIpcDispatcher {
             notifyAll(watchConnectivityListeners, OnWatchConnectivityListener::onWatchConnectivityChanged);
         }
     }
+    private static boolean isStaleRevision(
+            UUID prevPair, UUID prevEpoch, long prevRev,
+            UUID nextPair, UUID nextEpoch, long nextRev) {
+        return prevPair != null && prevEpoch != null
+                && prevPair.equals(nextPair)
+                && prevEpoch.equals(nextEpoch)
+                && nextRev < prevRev;
+    }
     void observeWatchWallet(WatchWalletSyncCodec.WalletSnapshot snapshot) {
         if (!isConnected || snapshot == null) return;
         var previous = watchWallet;
-        if (previous != null
-                && previous.pair().equals(snapshot.pair())
-                && previous.epoch().equals(snapshot.epoch())
-                && snapshot.revision() < previous.revision()) {
+        if (previous != null && isStaleRevision(
+                previous.pair(), previous.epoch(), previous.revision(),
+                snapshot.pair(), snapshot.epoch(), snapshot.revision())) {
             return;
         }
         watchWallet = snapshot;
@@ -495,10 +502,9 @@ public final class BridgeIpcDispatcher {
     void observeWatchReadinessLive(WatchWalletSyncCodec.ReadinessSnapshot snapshot) {
         if (!isConnected || snapshot == null || snapshot.pair() == null || snapshot.epoch() == null) return;
         var previous = watchReadinessLive;
-        if (previous != null
-                && snapshot.pair().equals(previous.pair())
-                && snapshot.epoch().equals(previous.epoch())
-                && snapshot.revision() < previous.revision()) {
+        if (previous != null && isStaleRevision(
+                previous.pair(), previous.epoch(), previous.revision(),
+                snapshot.pair(), snapshot.epoch(), snapshot.revision())) {
             return;
         }
         watchReadinessLive = snapshot;
@@ -608,10 +614,9 @@ public final class BridgeIpcDispatcher {
     void observeWatchAccounts(WatchAccountsInfoCodec.Snapshot snapshot) {
         if (!isConnected || snapshot == null) return;
         var previous = watchAccounts;
-        if (previous != null
-                && previous.pair().equals(snapshot.pair())
-                && previous.epoch().equals(snapshot.epoch())
-                && snapshot.revision() < previous.revision()) {
+        if (previous != null && isStaleRevision(
+                previous.pair(), previous.epoch(), previous.revision(),
+                snapshot.pair(), snapshot.epoch(), snapshot.revision())) {
             return;
         }
         watchAccounts = snapshot;
@@ -627,10 +632,9 @@ public final class BridgeIpcDispatcher {
     void observeWatchAccountSync(WatchAccountSyncCodec.SyncSnapshot snapshot) {
         if (!isConnected || snapshot == null) return;
         var previous = watchAccountSync;
-        if (previous != null
-                && previous.pair().equals(snapshot.pair())
-                && previous.epoch().equals(snapshot.epoch())
-                && snapshot.revision() < previous.revision()) {
+        if (previous != null && isStaleRevision(
+                previous.pair(), previous.epoch(), previous.revision(),
+                snapshot.pair(), snapshot.epoch(), snapshot.revision())) {
             return;
         }
         watchAccountSync = snapshot;
