@@ -4622,4 +4622,209 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appleAccountCommandUnavailable => 'Apple 账户服务不可用。';
+
+  @override
+  String get walletAndApplePayTitle => '钱包与 Apple Pay';
+
+  @override
+  String get walletPassesSectionTitle => '钱包凭证 (.PKPASS)';
+
+  @override
+  String get walletPassesSectionFooter =>
+      '刷新将建立手表钱包同步基线，并显示本次会话同步的凭证以及 Apple Watch 上报的更新。';
+
+  @override
+  String get walletImportPassButton => '导入 .pkpass';
+
+  @override
+  String get walletRefreshButton => '刷新';
+
+  @override
+  String get walletConnectToSyncHint => '连接 Apple Watch 以同步 .pkpass 凭证。';
+
+  @override
+  String get walletNoPassesSynced => '本次会话尚未同步任何凭证。';
+
+  @override
+  String get walletSyncPhaseIdle => '空闲';
+
+  @override
+  String get walletSyncPhaseReconciling => '正在核对基线…';
+
+  @override
+  String get walletSyncPhasePushing => '正在同步凭证…';
+
+  @override
+  String get walletSyncPhaseRemoving => '正在移除凭证…';
+
+  @override
+  String get walletSyncPhaseSynced => '已同步';
+
+  @override
+  String get walletSyncPhaseError => '同步错误';
+
+  @override
+  String get walletBaselineReconciled => '基线已同步';
+
+  @override
+  String get walletBaselineNotReconciled => '待核对基线';
+
+  @override
+  String walletUploadingPass(String fileName, int percent) {
+    return '正在上传 $fileName（$percent%）…';
+  }
+
+  @override
+  String walletTransferProgress(int percent) {
+    return '正在同步至 Apple Watch（$percent%）…';
+  }
+
+  @override
+  String get walletPassStyleBoardingPass => '登机牌';
+
+  @override
+  String get walletPassStyleCoupon => '优惠券';
+
+  @override
+  String get walletPassStyleEventTicket => '活动门票';
+
+  @override
+  String get walletPassStyleStoreCard => '商店卡';
+
+  @override
+  String get walletPassStyleGeneric => '凭证';
+
+  @override
+  String get walletBadgeNfc => 'NFC';
+
+  @override
+  String get walletBadgeBarcode => '条码';
+
+  @override
+  String walletPassExpires(String date) {
+    return '有效期至 $date';
+  }
+
+  @override
+  String get walletPassRemoveButton => '移除';
+
+  @override
+  String get walletPassRemoveDialogTitle => '从 Apple Watch 移除凭证？';
+
+  @override
+  String walletPassRemoveDialogMessage(String passName) {
+    return '确定要从 Apple Watch 的 Apple 钱包中移除“$passName”吗？';
+  }
+
+  @override
+  String get walletCommandQueued => '钱包请求已发送。';
+
+  @override
+  String walletCommandRejected(String code) {
+    return '钱包请求被拒绝（$code）。';
+  }
+
+  @override
+  String get walletCommandUnavailable => '钱包服务不可用。';
+
+  @override
+  String get walletRateLimitedBanner => '请稍候几秒后再重新检查就绪状态。';
+
+  @override
+  String get walletReadinessSectionTitle => '手表独立 APPLE PAY 就绪状态';
+
+  @override
+  String get walletReadinessSectionFooter =>
+      '支付卡片存储在 Apple Watch 的硬件安全隔区（Secure Element）中，必须在手表上直接添加。';
+
+  @override
+  String get walletReadinessAppleAccountRow => 'Apple 账户与钱包授权';
+
+  @override
+  String get walletReadinessAppleAccountReady => '就绪（钱包授权）';
+
+  @override
+  String get walletReadinessAppleAccountSignedInNoAuth => '已登录 · 缺少钱包令牌';
+
+  @override
+  String get walletReadinessAppleAccountNotSignedIn => '未登录';
+
+  @override
+  String get walletReadinessPasscodeRow => '手表密码';
+
+  @override
+  String get walletReadinessPasscodeSetUnlocked => '已设置 · 已解锁';
+
+  @override
+  String get walletReadinessPasscodeSetLocked => '已设置 · 已锁定';
+
+  @override
+  String get walletReadinessPasscodeNotSet => '未设置（必需）';
+
+  @override
+  String get walletReadinessPasscodeUnknown => '连接手表以检查';
+
+  @override
+  String get walletReadinessRelayRow => '手表网络中继';
+
+  @override
+  String walletReadinessRelayActive(int flows) {
+    return '活跃（$flows 条连接）';
+  }
+
+  @override
+  String get walletReadinessRelayLegacyS3 => '旧版 S3 链路';
+
+  @override
+  String get walletReadinessRelayStandby => '待命';
+
+  @override
+  String get walletReadinessRelayOffline => '手表离线';
+
+  @override
+  String get walletReadinessApplePayEndpointsRow => 'Apple Pay 与 APNs 端点';
+
+  @override
+  String get walletReadinessAppStoreEndpointsRow => 'App Store Bag 与 CDN 端点';
+
+  @override
+  String get walletReadinessEndpointsReachable => '可访问';
+
+  @override
+  String get walletReadinessEndpointsDegraded => '部分可访问';
+
+  @override
+  String get walletReadinessEndpointsUnreachable => '不可访问';
+
+  @override
+  String get walletReadinessEndpointsNotChecked => '尚未检查';
+
+  @override
+  String get walletReadinessCheckButton => '检查就绪状态';
+
+  @override
+  String get walletReadinessViaSocks => '经由 SOCKS5 代理';
+
+  @override
+  String get walletAddCardGuideTitle => '如何在 APPLE WATCH 上添加支付卡';
+
+  @override
+  String get walletAddCardGuideSteps =>
+      '1. 登录 Apple 账户并将 iCloud 同步至 Apple Watch。\n2. 确认手表已设置密码并处于解锁状态。\n3. 在 Apple Watch 上打开“钱包”，轻点“添加卡片”(+)，输入卡号并直接在手表上完成银行验证。\n\n支付卡将直接写入手表的硬件安全隔区（Secure Element）。';
+
+  @override
+  String get appStoreReadinessSectionTitle => '手表 APP STORE 就绪状态';
+
+  @override
+  String get appStoreReadinessSectionFooter =>
+      '检查媒体与购买项目账户状态、手表网络中继以及 Apple App Store 端点（bag.itunes.apple.com、is1-ssl.mzstatic.com）。';
+
+  @override
+  String get appStoreReadinessAccountRow => '媒体与购买项目账户';
+
+  @override
+  String get appStoreReadinessAccountReady => '就绪';
+
+  @override
+  String get appStoreReadinessAccountMissing => '需要登录';
 }

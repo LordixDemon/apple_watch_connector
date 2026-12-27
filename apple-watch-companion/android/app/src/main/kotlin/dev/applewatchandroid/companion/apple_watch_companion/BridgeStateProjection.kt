@@ -62,6 +62,8 @@ internal object BridgeStateProjection {
     internal const val MAX_APPLE_ACCOUNT_BYTES = 8 * 1024
     internal const val MAX_WATCH_ACCOUNTS_BYTES = 16 * 1024
     internal const val MAX_WATCH_ACCOUNT_SYNC_BYTES = 8 * 1024
+    internal const val MAX_WATCH_WALLET_BYTES = 128 * 1024
+    internal const val MAX_WATCH_READINESS_BYTES = 16 * 1024
     private const val MAX_BUNDLE_ID_CHARS = 255
     private const val MAX_DETAIL_CHARS = 512
     private const val MAX_SAFE_JSON_INT = 9_007_199_254_740_992L
@@ -93,6 +95,14 @@ internal object BridgeStateProjection {
         "SYNCED",
         "FAILED",
         "PROMPT_PENDING",
+    )
+    private val VALID_WATCH_WALLET_SYNC_PHASES = setOf(
+        "IDLE",
+        "RECONCILING",
+        "PUSHING",
+        "REMOVING",
+        "SYNCED",
+        "ERROR",
     )
 
     private fun sanitizeBoundedAscii(raw: String?, maxLen: Int): String? {
@@ -199,6 +209,7 @@ internal object BridgeStateProjection {
             "phoneFind" to true, "notificationRelay" to true, "softwareUpdates" to true,
             "health" to true, "appManagement" to true, "appStorage" to true, "appLayout" to true,
             "appInstaller" to true, "watchConnectivity" to true, "appleAccount" to true,
+            "watchWallet" to true,
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -465,6 +476,8 @@ internal object BridgeStateProjection {
             }
             putAll(projectDomainJsonResponse(data, "watchAccounts", MAX_WATCH_ACCOUNTS_BYTES))
             putAll(projectDomainJsonResponse(data, "watchAccountSync", MAX_WATCH_ACCOUNT_SYNC_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchWallet", MAX_WATCH_WALLET_BYTES))
+            putAll(projectDomainJsonResponse(data, "watchReadiness", MAX_WATCH_READINESS_BYTES))
             for (key in listOf(
                 "featureStatus",
                 "receivingNumber",
@@ -711,5 +724,27 @@ internal object BridgeStateProjection {
             ?.let { put("watchAccountSyncState", it) }
         putBoundedAscii(source, "watchAccountSyncPair")
         putBoundedAscii(source, "watchAccountSyncEpoch")
+
+        // Phase A5 Wallet & Autonomous Apple Pay / App Store Readiness metadata.
+        putSafeLong(source, "watchWalletSeq")
+        putBoundedAscii(source, "watchWalletPair")
+        putBoundedAscii(source, "watchWalletEpoch")
+        putSafeLong(source, "watchWalletRevision")
+        putEpochMs(source, "watchWalletObservedAt")
+        sanitizeBoundedAscii(source.getString("watchWalletSyncPhase"), 32)
+            ?.takeIf { it in VALID_WATCH_WALLET_SYNC_PHASES }
+            ?.let { put("watchWalletSyncPhase", it) }
+        putBooleanIfPresent(source, "watchWalletReconciled")
+        putNonNegativeInt(source, "watchWalletPassCount")
+
+        putSafeLong(source, "watchReadinessSeq")
+        putBoundedAscii(source, "watchReadinessPair")
+        putBoundedAscii(source, "watchReadinessEpoch")
+        putSafeLong(source, "watchReadinessRevision")
+        putEpochMs(source, "watchReadinessObservedAt")
+        putBooleanIfPresent(source, "watchReadinessPasscodeKnown")
+        putBooleanIfPresent(source, "watchReadinessHasPasscodeSet")
+        putBooleanIfPresent(source, "watchReadinessProxyAck")
+        putEpochMs(source, "watchReadinessLastProbeAt")
     }
 }

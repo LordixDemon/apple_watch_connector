@@ -3,7 +3,9 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_app_preferences.dart';
+import '../../models/watch_apple_account.dart';
 import '../../models/watch_features.dart';
+import '../../models/watch_wallet.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
@@ -16,6 +18,10 @@ import 'watch_app_ui_helpers.dart';
 typedef _AppStoreSlice = ({
   WatchAppPreferencesSnapshot? snapshot,
   bool loading,
+  WatchReadinessSnapshot? readiness,
+  bool readinessLoading,
+  WatchAccountsInfoSnapshot? watchAccounts,
+  AppleAccountCompanionStatus? appleAccount,
   bool connected,
   bool hasPair,
   WatchFeatures features,
@@ -35,6 +41,7 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
   WatchProvider? _provider;
   StreamSubscription<Map<String, dynamic>>? _opSub;
   bool _submitting = false;
+  bool _probingReadiness = false;
   String? _pendingRequestId;
   ({String pair, String epoch})? _submittedSession;
   String? _statusMessage;
@@ -52,7 +59,74 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
       if (provider.features.appLayout) {
         unawaited(provider.getWatchAppPreferences(force: true));
       }
+      if (provider.features.watchWallet) {
+        unawaited(provider.getWatchReadinessState(force: true));
+      }
+      if (provider.features.appleAccount) {
+        unawaited(provider.getAppleAccountState(force: true));
+        if (provider.device.isConnected) {
+          unawaited(provider.getWatchAccounts(force: true));
+        }
+      }
     });
+  }
+
+  Future<void> _handleCheckReadiness() async {
+    if (_probingReadiness) return;
+    final s = Strings.of(context);
+    setState(() {
+      _probingReadiness = true;
+    });
+    try {
+      final receipt = await context
+          .read<WatchProvider>()
+          .refreshWatchReadiness();
+      if (!mounted) return;
+      setState(() {
+        if (receipt.accepted) {
+          _statusMessage = s.walletCommandQueued;
+          _statusIsError = false;
+        } else if (receipt.errorCode == 'RATE_LIMITED') {
+          _statusMessage = s.walletRateLimitedBanner;
+          _statusIsError = true;
+        } else if (receipt.status == 'UNAVAILABLE') {
+          _statusMessage = s.walletCommandUnavailable;
+          _statusIsError = true;
+        } else {
+          _statusMessage = s.walletCommandRejected(
+            receipt.errorCode ?? receipt.status,
+          );
+          _statusIsError = true;
+        }
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _statusMessage = s.walletCommandUnavailable;
+        _statusIsError = true;
+      });
+    } finally {
+      if (mounted) {
+        setState(() => _probingReadiness = false);
+      }
+    }
+  }
+
+  Widget _readinessIcon(bool? ok) {
+    if (ok == null) {
+      return const Icon(
+        CupertinoIcons.minus_circle_fill,
+        size: 18,
+        color: IosColors.secondaryLabel,
+      );
+    }
+    return Icon(
+      ok
+          ? CupertinoIcons.checkmark_circle_fill
+          : CupertinoIcons.exclamationmark_circle_fill,
+      size: 18,
+      color: ok ? IosColors.systemGreen : IosColors.systemOrange,
+    );
   }
 
   bool _isActiveSession(
@@ -195,12 +269,17 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
       (p) => (
         snapshot: p.watchAppPrefsSnapshot,
         loading: p.watchAppPrefsLoading,
+        readiness: p.watchReadinessSnapshot,
+        readinessLoading: p.watchReadinessLoading,
+        watchAccounts: p.watchAccountsSnapshot,
+        appleAccount: p.appleAccountStatus,
         connected: p.device.isConnected,
         hasPair: p.hasPair,
         features: p.features,
       ),
     );
     final snapshot = slice.snapshot;
+    final readiness = slice.readiness;
     final appStore = snapshot?.appStore ?? const WatchAppStorePreferences();
     final canEdit =
         slice.connected &&
@@ -211,6 +290,48 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
         !_submitting;
     final showAccountNotice =
         slice.connected && (snapshot == null || !appStore.activeDsidPresent);
+    final bool hasMediaStoreAccount =
+        appStore.activeDsidPresent ||
+        (slice.watchAccounts?.accounts.any(
+              (a) =>
+                  a.type == kAppleAccountTypeItunesStore && a.authenticated,
+            ) ??
+            false) ||
+        (slice.appleAccount?.canSyncITunesStore ?? false);
+    final bool? relayOk;
+    final String relayLabel;
+    if (!slice.connected || readiness == null || !readiness.live) {
+      relayOk = null;
+      relayLabel = s.walletReadinessRelayOffline;
+    } else if (readiness.internetRelayLegacyS3) {
+      relayOk = false;
+      relayLabel = s.walletReadinessRelayLegacyS3;
+    } else if (readiness.proxyAnnouncementAcknowledged) {
+      relayOk = true;
+      relayLabel = s.walletReadinessRelayActive(readiness.activeRelayFlows);
+    } else {
+      relayOk = false;
+      relayLabel = s.walletReadinessRelayStandby;
+    }
+    final bool? endpointsOk;
+    final String endpointsLabel;
+    if (readiness == null || !readiness.hasCompletedProbe) {
+      endpointsOk = null;
+      endpointsLabel = s.walletReadinessEndpointsNotChecked;
+    } else {
+      final bag = readiness.appStoreBagReachable == true;
+      final cdn = readiness.appStoreCdnReachable == true;
+      if (bag && cdn) {
+        endpointsOk = true;
+        endpointsLabel = s.walletReadinessEndpointsReachable;
+      } else if (bag || cdn) {
+        endpointsOk = false;
+        endpointsLabel = s.walletReadinessEndpointsDegraded;
+      } else {
+        endpointsOk = false;
+        endpointsLabel = s.walletReadinessEndpointsUnreachable;
+      }
+    }
     final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
     return CupertinoPageScaffold(
@@ -218,7 +339,7 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
       navigationBar: iosNavigationBar(
         title: s.appStoreTitle,
         previousPageTitle: widget.previousPageTitle ?? s.myWatch,
-        trailing: slice.loading || _submitting
+        trailing: slice.loading || slice.readinessLoading || _submitting || _probingReadiness
             ? const CupertinoActivityIndicator()
             : null,
       ),
@@ -264,7 +385,7 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
             ),
           if (!slice.connected && snapshot == null)
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 48),
+              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
               child: Text(
                 s.appStoreConnectToLoad,
                 textAlign: TextAlign.center,
@@ -314,6 +435,66 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
                           )
                         : null,
                   ),
+                ),
+              ],
+            ),
+          if (slice.features.watchWallet)
+            IosListSection(
+              key: const ValueKey('app_store_readiness_section'),
+              header: s.appStoreReadinessSectionTitle,
+              footer: s.appStoreReadinessSectionFooter,
+              children: [
+                IosListTile(
+                  icon: CupertinoIcons.person_crop_circle_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.appStoreReadinessAccountRow,
+                  subtitle: hasMediaStoreAccount
+                      ? s.appStoreReadinessAccountReady
+                      : s.appStoreReadinessAccountMissing,
+                  trailing: _readinessIcon(hasMediaStoreAccount),
+                  showChevron: slice.features.appleAccount,
+                  onTap: slice.features.appleAccount
+                      ? () => Navigator.of(context).push(
+                          CupertinoPageRoute<void>(
+                            builder: (_) => AppleAccountScreen(
+                              previousPageTitle: s.appStoreTitle,
+                            ),
+                          ),
+                        )
+                      : null,
+                ),
+                IosListTile(
+                  icon: CupertinoIcons.wifi,
+                  iconBackgroundColor: IosColors.systemTeal,
+                  title: s.walletReadinessRelayRow,
+                  subtitle: readiness?.socksProxyConfigured == true
+                      ? '$relayLabel · ${s.walletReadinessViaSocks}'
+                      : relayLabel,
+                  showChevron: false,
+                  trailing: _readinessIcon(relayOk),
+                ),
+                IosListTile(
+                  icon: CupertinoIcons.globe,
+                  iconBackgroundColor: IosColors.systemGreen,
+                  title: s.walletReadinessAppStoreEndpointsRow,
+                  subtitle: readiness?.probeViaSocksProxy == true
+                      ? '$endpointsLabel · ${s.walletReadinessViaSocks}'
+                      : endpointsLabel,
+                  showChevron: false,
+                  trailing: _readinessIcon(endpointsOk),
+                ),
+                IosListTile(
+                  key: const ValueKey('app_store_check_readiness_row'),
+                  icon: CupertinoIcons.checkmark_shield_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.walletReadinessCheckButton,
+                  isAccentAction: true,
+                  showChevron: false,
+                  enabled: !_probingReadiness,
+                  trailing: _probingReadiness
+                      ? const CupertinoActivityIndicator(radius: 8)
+                      : null,
+                  onTap: _probingReadiness ? null : _handleCheckReadiness,
                 ),
               ],
             ),

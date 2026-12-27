@@ -1493,5 +1493,113 @@
       }
     }
   },
-  "appleAccountCommandUnavailable": "Служба аккаунта Apple недоступна."
+  "appleAccountCommandUnavailable": "Служба аккаунта Apple недоступна.",
+  "walletAndApplePayTitle": "Wallet и Apple Pay",
+  "walletPassesSectionTitle": "КАРТЫ И БИЛЕТЫ WALLET (.PKPASS)",
+  "walletPassesSectionFooter": "Обновление устанавливает базовое состояние синхронизации Wallet и отображает карты, отправленные в текущей сессии, а также обновления с Apple Watch.",
+  "walletImportPassButton": "Импортировать .pkpass",
+  "walletRefreshButton": "Обновить",
+  "walletConnectToSyncHint": "Подключите Apple Watch для синхронизации файлов .pkpass.",
+  "walletNoPassesSynced": "В этой сессии карты ещё не синхронизировались.",
+  "walletSyncPhaseIdle": "Ожидание",
+  "walletSyncPhaseReconciling": "Сверка состояния…",
+  "walletSyncPhasePushing": "Отправка карты…",
+  "walletSyncPhaseRemoving": "Удаление карты…",
+  "walletSyncPhaseSynced": "Синхронизировано",
+  "walletSyncPhaseError": "Ошибка синхронизации",
+  "walletBaselineReconciled": "База сверена",
+  "walletBaselineNotReconciled": "Ожидается сверка",
+  "walletUploadingPass": "Загрузка {fileName} ({percent}%)…",
+  "@walletUploadingPass": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletTransferProgress": "Передача на Apple Watch ({percent}%)…",
+  "@walletTransferProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletPassStyleBoardingPass": "Посадочный талон",
+  "walletPassStyleCoupon": "Купон",
+  "walletPassStyleEventTicket": "Билет",
+  "walletPassStyleStoreCard": "Карта магазина",
+  "walletPassStyleGeneric": "Карта",
+  "walletBadgeNfc": "NFC",
+  "walletBadgeBarcode": "Штрихкод",
+  "walletPassExpires": "Действует до {date}",
+  "@walletPassExpires": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "walletPassRemoveButton": "Удалить",
+  "walletPassRemoveDialogTitle": "Удалить карту с Apple Watch?",
+  "walletPassRemoveDialogMessage": "Удалить «{passName}» из Apple Wallet на ваших Apple Watch?",
+  "@walletPassRemoveDialogMessage": {
+    "placeholders": {
+      "passName": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandQueued": "Запрос Wallet отправлен.",
+  "walletCommandRejected": "Запрос Wallet отклонён ({code}).",
+  "@walletCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandUnavailable": "Служба Wallet недоступна.",
+  "walletRateLimitedBanner": "Подождите несколько секунд перед повторной проверкой готовности.",
+  "walletReadinessSectionTitle": "ГОТОВНОСТЬ АВТОНОМНОГО APPLE PAY",
+  "walletReadinessSectionFooter": "Платёжные карты хранятся в аппаратном модуле Secure Element часов Apple Watch и добавляются непосредственно на часах.",
+  "walletReadinessAppleAccountRow": "Аккаунт Apple и токен Wallet",
+  "walletReadinessAppleAccountReady": "Готово (токен Wallet)",
+  "walletReadinessAppleAccountSignedInNoAuth": "Вход выполнен · Нет токена Wallet",
+  "walletReadinessAppleAccountNotSignedIn": "Вход не выполнен",
+  "walletReadinessPasscodeRow": "Код-пароль часов",
+  "walletReadinessPasscodeSetUnlocked": "Задан · Разблокированы",
+  "walletReadinessPasscodeSetLocked": "Задан · Заблокированы",
+  "walletReadinessPasscodeNotSet": "Не задан (обязателен)",
+  "walletReadinessPasscodeUnknown": "Подключите часы для проверки",
+  "walletReadinessRelayRow": "Интернет-ретранслятор часов",
+  "walletReadinessRelayActive": "Активен ({flows} потоков)",
+  "@walletReadinessRelayActive": {
+    "placeholders": {
+      "flows": {
+        "type": "int"
+      }
+    }
+  },
+  "walletReadinessRelayLegacyS3": "Устаревшее соединение S3",
+  "walletReadinessRelayStandby": "Ожидание",
+  "walletReadinessRelayOffline": "Часы не подключены",
+  "walletReadinessApplePayEndpointsRow": "Серверы Apple Pay и APNs",
+  "walletReadinessAppStoreEndpointsRow": "Серверы App Store (Bag и CDN)",
+  "walletReadinessEndpointsReachable": "Доступны",
+  "walletReadinessEndpointsDegraded": "Частично доступны",
+  "walletReadinessEndpointsUnreachable": "Недоступны",
+  "walletReadinessEndpointsNotChecked": "Ещё не проверялось",
+  "walletReadinessCheckButton": "Проверить готовность",
+  "walletReadinessViaSocks": "Через SOCKS5-прокси",
+  "walletAddCardGuideTitle": "КАК ДОБАВИТЬ КАРТУ НА APPLE WATCH",
+  "walletAddCardGuideSteps": "1. Войдите в аккаунт Apple и синхронизируйте iCloud с Apple Watch.\n2. Убедитесь, что на часах задан код-пароль и они разблокированы.\n3. Откройте Wallet на Apple Watch, нажмите «Добавить карту» (+), введите реквизиты карты и подтвердите её в банке прямо на часах.\n\nКарты записываются напрямую в аппаратный Secure Element часов.",
+  "appStoreReadinessSectionTitle": "ГОТОВНОСТЬ APP STORE НА ЧАСАХ",
+  "appStoreReadinessSectionFooter": "Проверяет статус аккаунта «Медиа и покупки», интернет-ретранслятор часов и серверы App Store (bag.itunes.apple.com, is1-ssl.mzstatic.com).",
+  "appStoreReadinessAccountRow": "Аккаунт «Медиа и покупки»",
+  "appStoreReadinessAccountReady": "Готово",
+  "appStoreReadinessAccountMissing": "Требуется вход"
 }

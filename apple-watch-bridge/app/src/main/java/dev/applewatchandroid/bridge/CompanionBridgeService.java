@@ -38,7 +38,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.OnWatchStorageListener, BridgeIpcDispatcher.OnWatchAppPreferencesListener,
         BridgeIpcDispatcher.OnWatchAppInstallListener, BridgeIpcDispatcher.OnWatchProfilesListener,
         BridgeIpcDispatcher.OnWatchConnectivityListener, BridgeIpcDispatcher.OnWatchAccountsListener,
-        BridgeIpcDispatcher.OnWatchAccountSyncListener, BridgeIpcDispatcher.OnAppleAccountVaultResetListener {
+        BridgeIpcDispatcher.OnWatchAccountSyncListener, BridgeIpcDispatcher.OnAppleAccountVaultResetListener,
+        BridgeIpcDispatcher.OnWatchWalletListener, BridgeIpcDispatcher.OnWatchReadinessListener {
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
     private static final int SUBSCRIBE = 1, GET_STATE = 2, COMMAND = 3;
     private static final int RESPONSE = 101, STATE = 102;
@@ -63,6 +64,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     private WatchAppTransferDispatcher appTransfers;
     private WatchAppsCompanionIpcHandler watchAppsIpc;
     private AppleAccountCompanionIpcHandler appleAccountIpc;
+    private WatchWalletPassTransferDispatcher walletTransfers;
+    private WatchWalletCompanionIpcHandler watchWalletIpc;
     private volatile boolean destroyed;
     private final Runnable sessionListener = this::publishState;
 
@@ -92,6 +95,13 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 () -> destroyed,
                 (replyTo, payload) -> reply(replyTo, RESPONSE, payload),
                 this::publishState);
+        walletTransfers = new WatchWalletPassTransferDispatcher(this);
+        watchWalletIpc = new WatchWalletCompanionIpcHandler(
+                this,
+                main,
+                walletTransfers,
+                () -> destroyed,
+                (replyTo, payload) -> reply(replyTo, RESPONSE, payload));
         CompanionSessionState.add(sessionListener);
         CompanionSessionState.refreshIdentity(this);
         endpoint = new Messenger(new Handler(Looper.getMainLooper()) {
@@ -116,6 +126,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().addWatchAccountsListener(this);
         BridgeIpcDispatcher.getInstance().addWatchAccountSyncListener(this);
         BridgeIpcDispatcher.getInstance().addAppleAccountVaultResetListener(this);
+        BridgeIpcDispatcher.getInstance().addWatchWalletListener(this);
+        BridgeIpcDispatcher.getInstance().addWatchReadinessListener(this);
     }
 
     @Override public IBinder onBind(Intent intent) { return endpoint.getBinder(); }
@@ -188,6 +200,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 if (transfer != null) { reply(message.replyTo, RESPONSE, transfer); return; }
                 if (watchAppsIpc.tryHandleDirectCommand(method, data, requestId, message.replyTo)) return;
                 if (appleAccountIpc.tryHandleDirectCommand(method, data, requestId, message.replyTo)) return;
+                if (watchWalletIpc.tryHandleDirectCommand(method, data, requestId, message.replyTo)) return;
                 if ("stopPhonePing".equals(method)) {
                     reply(message.replyTo, RESPONSE, response(requestId,
                             OperationalWatchService.stopPhonePing() ? "STOPPED" : "UNAVAILABLE"));
@@ -1095,6 +1108,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         UUID epoch = OperationalWatchService.readyEpoch();
         watchAppsIpc.appendWatchConnectivityState(state, dispatcher, connected, pair, epoch);
         appleAccountIpc.appendState(state, dispatcher, connected, pair, epoch);
+        watchWalletIpc.appendState(state, dispatcher, connected, pair, epoch);
         if (connected && pair != null && epoch != null) {
             state.putString("faceCollectionPair", pair);
             state.putString("faceCollectionEpoch", epoch.toString());
@@ -1422,6 +1436,11 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                         BridgeIpcDispatcher.getInstance().clearWatchAppInstall();
                         BridgeIpcDispatcher.getInstance().clearWatchProfiles();
                         BridgeIpcDispatcher.getInstance().clearWatchConnectivity();
+                        BridgeIpcDispatcher.getInstance().clearWatchWallet();
+                        BridgeIpcDispatcher.getInstance().clearWatchReadinessAll();
+                        if (walletTransfers != null) {
+                            walletTransfers.clearActiveUploads();
+                        }
                         java.io.File filesDir = getFilesDir();
                         if (filesDir != null) {
                             WatchAppCatalogStore.clearAll(filesDir.toPath());
@@ -1429,6 +1448,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             WatchAppPreferencesStore.clearAll(filesDir.toPath());
                             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
                             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
+                            WatchWalletPassTransferDispatcher.clearAll(filesDir.toPath());
                             WatchConnectivityAllowlistStore.clearAll(filesDir.toPath());
                         }
                         WatchConnectivityPluginService.disconnectAllForPair(data.getString("pairId"));
@@ -1486,7 +1506,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         return false;
     }
 
-    private static Bundle response(String id, String status) {
+    static Bundle response(String id, String status) {
         Bundle result = new Bundle();
         result.putInt("version", 1); result.putString("requestId", id); result.putString("status", status);
         return result;
@@ -1595,6 +1615,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     @Override public void onWatchConnectivityChanged() { publishState(); }
     @Override public void onWatchAccountsChanged() { publishState(); }
     @Override public void onWatchAccountSyncChanged() { publishState(); }
+    @Override public void onWatchWalletChanged() { publishState(); }
+    @Override public void onWatchReadinessChanged() { publishState(); }
     @Override public void onAppleAccountVaultReset() {
         if (appleAccountIpc != null) {
             appleAccountIpc.onPairingForgottenSync();
@@ -1620,9 +1642,16 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         if (appleAccountIpc != null) {
             appleAccountIpc.close();
         }
+        if (watchWalletIpc != null) {
+            watchWalletIpc.close();
+        }
+        if (walletTransfers != null) {
+            walletTransfers.close();
+        }
         java.io.File filesDir = getFilesDir();
         if (filesDir != null) {
             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
+            WatchWalletPassTransferDispatcher.clearAll(filesDir.toPath());
             WatchConnectivityAllowlistStore.clearStaging(filesDir.toPath());
         }
         CompanionSessionState.remove(sessionListener);
@@ -1645,6 +1674,8 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         BridgeIpcDispatcher.getInstance().removeWatchAccountsListener(this);
         BridgeIpcDispatcher.getInstance().removeWatchAccountSyncListener(this);
         BridgeIpcDispatcher.getInstance().removeAppleAccountVaultResetListener(this);
+        BridgeIpcDispatcher.getInstance().removeWatchWalletListener(this);
+        BridgeIpcDispatcher.getInstance().removeWatchReadinessListener(this);
         for (IBinder binder : new java.util.ArrayList<>(clients.keySet())) remove(binder);
         main.removeCallbacksAndMessages(null);
         super.onDestroy();

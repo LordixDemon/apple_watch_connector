@@ -144,6 +144,21 @@ void main() {
             l10n.appleAccountPromptBanner('iCloud'),
             contains('iCloud'),
           );
+          expect(l10n.walletAndApplePayTitle, isNotEmpty);
+          expect(l10n.walletReadinessCheckButton, isNotEmpty);
+          expect(
+            l10n.walletUploadingPass('boarding.pkpass', 50),
+            allOf(contains('boarding.pkpass'), contains('50')),
+          );
+          expect(
+            l10n.walletPassRemoveDialogMessage('Example Air'),
+            contains('Example Air'),
+          );
+          expect(
+            l10n.walletReadinessRelayActive(3),
+            contains('3'),
+          );
+          expect(l10n.appStoreReadinessSectionTitle, isNotEmpty);
         }
         final baseline = keySets['en']!;
         for (final code in locales.skip(1)) {
@@ -350,6 +365,7 @@ void main() {
                   'notificationRelay': true,
                   'telemetry': true,
                   'appleAccount': true,
+                  'watchWallet': true,
                 },
               },
             }),
@@ -412,6 +428,20 @@ void main() {
           );
           await tester.pump();
           expect(find.text('Apple Account'), findsOneWidget, reason: query);
+        }
+
+        // Wallet & Apple Pay search works across 4-locale keywords.
+        for (final query in ['wallet', 'кошелёк', '지갑', '钱包']) {
+          await tester.enterText(
+            find.byType(CupertinoSearchTextField).first,
+            query,
+          );
+          await tester.pump();
+          expect(
+            find.text('Wallet & Apple Pay'),
+            findsOneWidget,
+            reason: query,
+          );
         }
 
         await tester.enterText(find.byType(CupertinoSearchTextField).first, '');

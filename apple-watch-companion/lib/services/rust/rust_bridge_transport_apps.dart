@@ -59,6 +59,7 @@ final class _PreRefreshSession {
   final Object? watchAppPrefsEpoch;
   final Object? watchAppInstallEpoch;
   final Object? watchProfilesEpoch;
+  final Object? watchWalletEpoch;
 
   const _PreRefreshSession({
     required this.connected,
@@ -69,6 +70,7 @@ final class _PreRefreshSession {
     required this.watchAppPrefsEpoch,
     required this.watchAppInstallEpoch,
     required this.watchProfilesEpoch,
+    required this.watchWalletEpoch,
   });
 }
 

@@ -13,6 +13,7 @@ mod health;
 mod rtl8852ce;
 mod staging_fs;
 mod state;
+mod wallet_staging;
 mod watch_connectivity;
 mod watch_settings;
 #[cfg(all(test, not(target_os = "windows")))]

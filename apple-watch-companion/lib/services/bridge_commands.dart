@@ -15,6 +15,7 @@ import '../models/watch_app_preferences.dart';
 import '../models/watch_apple_account.dart';
 import '../models/watch_connectivity.dart';
 import '../models/watch_storage.dart';
+import '../models/watch_wallet.dart';
 import 'native_monogram_text_rules.dart';
 
 /// Commands return delivery receipts; only observations establish Watch state.
@@ -63,6 +64,8 @@ mixin BridgeCommands {
       const WatchConnectivityMetadata();
   WatchAppleAccountMetadata get watchAppleAccount =>
       const WatchAppleAccountMetadata();
+  WatchWalletMetadata get watchWallet => const WatchWalletMetadata();
+  WatchReadinessMetadata get watchReadiness => const WatchReadinessMetadata();
   String? nativeFaceRequestId;
 
   String? get sessionPairId =>
@@ -75,7 +78,9 @@ mixin BridgeCommands {
       watchProfiles.pair ??
       watchConnectivity.pair ??
       watchAppleAccount.watchAccountsPair ??
-      watchAppleAccount.watchAccountSyncPair;
+      watchAppleAccount.watchAccountSyncPair ??
+      watchWallet.pair ??
+      watchReadiness.pair;
   String? get sessionEpoch =>
       faceCollection.epoch ??
       softwareUpdate.epoch ??
@@ -86,7 +91,9 @@ mixin BridgeCommands {
       watchProfiles.epoch ??
       watchConnectivity.epoch ??
       watchAppleAccount.watchAccountsEpoch ??
-      watchAppleAccount.watchAccountSyncEpoch;
+      watchAppleAccount.watchAccountSyncEpoch ??
+      watchWallet.epoch ??
+      watchReadiness.epoch;
 
   bool _sameActiveDomainSession(
     ({String? pair, String? epoch}) Function() readDomainSession,
@@ -173,6 +180,29 @@ mixin BridgeCommands {
         watchAppleAccount.watchAccountsEpoch ??
         watchAppleAccount.watchAccountSyncEpoch,
   );
+  ({String? pair, String? epoch}) _watchWalletSession() =>
+      (pair: watchWallet.pair, epoch: watchWallet.epoch);
+
+  Future<WatchWalletCommandReceipt> _invokeWalletReceipt(
+    String method, [
+    Map<String, dynamic>? args,
+  ]) async {
+    try {
+      final receipt = await invokeBridgeMethod(method, args);
+      return WatchWalletCommandReceipt.fromBridge(receipt);
+    } on MissingPluginException {
+      return const WatchWalletCommandReceipt(
+        status: 'UNAVAILABLE',
+        accepted: false,
+      );
+    } on PlatformException catch (e) {
+      return WatchWalletCommandReceipt(
+        status: _statusFromPlatformException(e),
+        accepted: false,
+        errorCode: e.code,
+      );
+    }
+  }
 
   static Uint8List _encodeSecretUtf8(String value) =>
       Uint8List.fromList(utf8.encode(value));
@@ -1895,5 +1925,276 @@ mixin BridgeCommands {
       if (ep != null && ep.isNotEmpty) 'epoch': ep,
       'promptIdn': promptIdn,
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // Phase A5: Apple Wallet (.pkpass) Sync & Autonomous Apple Pay / App Store Readiness
+  // ---------------------------------------------------------------------------
+
+  /// Reads the latest live Watch Wallet pass sync snapshot.
+  Future<WatchWalletSnapshot?> getWatchWalletState({
+    String? pairId,
+    String? epoch,
+  }) async {
+    try {
+      final args = <String, dynamic>{
+        if (pairId != null && pairId.isNotEmpty) 'pairId': pairId,
+        if (epoch != null && epoch.isNotEmpty) 'epoch': epoch,
+      };
+      final response = await invokeBridgeMethod(
+        'getWatchWalletState',
+        args.isEmpty ? null : args,
+      );
+      return WatchWalletSnapshot.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Triggers Wallet baseline reconciliation / refresh with the connected Watch.
+  Future<WatchWalletCommandReceipt> refreshWatchWallet({
+    String? pairId,
+    String? epoch,
+  }) {
+    final current = _watchWalletSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    return _invokeWalletReceipt('refreshWatchWallet', {
+      if (pair != null && pair.isNotEmpty) 'pairId': pair,
+      if (ep != null && ep.isNotEmpty) 'epoch': ep,
+    });
+  }
+
+  /// Desktop fast-path: stages a local `.pkpass` (`<= 4 MiB`) by file path.
+  Future<WatchWalletCommandReceipt> stageWatchWalletPassFromPath({
+    required String pairId,
+    required String epoch,
+    required String filePath,
+    required String sha256,
+  }) {
+    if (!_uuidPattern.hasMatch(pairId) ||
+        !_uuidPattern.hasMatch(epoch) ||
+        filePath.isEmpty ||
+        filePath.length > 4096 ||
+        _controlCharsPattern.hasMatch(filePath) ||
+        !_sha256Pattern.hasMatch(sha256)) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_ARGUMENT',
+        ),
+      );
+    }
+    return _invokeWalletReceipt('stageWatchWalletPassFromPath', {
+      'pairId': pairId,
+      'epoch': epoch,
+      'filePath': filePath,
+      'sha256': sha256,
+    });
+  }
+
+  /// Begins a chunked `.pkpass` upload (`<= 8 MiB`).
+  Future<WatchWalletCommandReceipt> beginWatchWalletPassUpload({
+    required String pairId,
+    required String epoch,
+    required int totalBytes,
+    required String sha256,
+  }) {
+    if (!_uuidPattern.hasMatch(pairId) ||
+        !_uuidPattern.hasMatch(epoch) ||
+        !_sha256Pattern.hasMatch(sha256)) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_ARGUMENT',
+        ),
+      );
+    }
+    if (totalBytes <= 0) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'EMPTY_FILE',
+        ),
+      );
+    }
+    if (totalBytes > kWatchWalletMaxPassBytes) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'OVERSIZED',
+        ),
+      );
+    }
+    return _invokeWalletReceipt('beginWatchWalletPassUpload', {
+      'pairId': pairId,
+      'epoch': epoch,
+      'totalBytes': totalBytes,
+      'sha256': sha256,
+    });
+  }
+
+  /// Appends a single `<= 64 KiB` chunk to an active `.pkpass` upload.
+  /// Zeroes the temporary copy in `finally`.
+  Future<WatchWalletCommandReceipt> appendWatchWalletPassUpload({
+    required String pairId,
+    required String epoch,
+    required String uploadId,
+    required int byteOffset,
+    required Uint8List chunk,
+  }) async {
+    if (!_uuidPattern.hasMatch(pairId) ||
+        !_uuidPattern.hasMatch(epoch) ||
+        !_uuidPattern.hasMatch(uploadId) ||
+        byteOffset < 0 ||
+        chunk.isEmpty ||
+        chunk.length > kWatchWalletChunkBytes) {
+      return const WatchWalletCommandReceipt(
+        status: 'REJECTED',
+        accepted: false,
+        errorCode: 'INVALID_ARGUMENT',
+      );
+    }
+    final copy = Uint8List.fromList(chunk);
+    try {
+      return await _invokeWalletReceipt('appendWatchWalletPassUpload', {
+        'pairId': pairId,
+        'epoch': epoch,
+        'uploadId': uploadId,
+        'byteOffset': byteOffset,
+        'chunk': copy,
+      });
+    } finally {
+      copy.fillRange(0, copy.length, 0);
+    }
+  }
+
+  /// Verifies SHA-256 and queues `WATCH_WALLET_ADD` for the completed upload.
+  Future<WatchWalletCommandReceipt> finishWatchWalletPassUpload({
+    required String pairId,
+    required String epoch,
+    required String uploadId,
+    required String sha256,
+  }) {
+    if (!_uuidPattern.hasMatch(pairId) ||
+        !_uuidPattern.hasMatch(epoch) ||
+        !_uuidPattern.hasMatch(uploadId) ||
+        !_sha256Pattern.hasMatch(sha256)) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_ARGUMENT',
+        ),
+      );
+    }
+    return _invokeWalletReceipt('finishWatchWalletPassUpload', {
+      'pairId': pairId,
+      'epoch': epoch,
+      'uploadId': uploadId,
+      'sha256': sha256,
+    });
+  }
+
+  /// Cancels an active `.pkpass` upload and deletes its partial staging file.
+  Future<WatchWalletCommandReceipt> cancelWatchWalletPassUpload(
+    String uploadId, {
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!_uuidPattern.hasMatch(uploadId)) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_ARGUMENT',
+        ),
+      );
+    }
+    return _invokeWalletReceipt('cancelWatchWalletPassUpload', {
+      if (pairId != null && pairId.isNotEmpty) 'pairId': pairId,
+      if (epoch != null && epoch.isNotEmpty) 'epoch': epoch,
+      'uploadId': uploadId,
+    });
+  }
+
+  /// Removes a pass from the connected Apple Watch by canonical `uniqueId`.
+  Future<WatchWalletCommandReceipt> removeWatchWalletPass(
+    String uniqueId, {
+    String? pairId,
+    String? epoch,
+  }) {
+    if (!isValidCanonicalWalletUniqueId(uniqueId)) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'REJECTED',
+          accepted: false,
+          errorCode: 'INVALID_ARGUMENT',
+        ),
+      );
+    }
+    final current = _watchWalletSession();
+    final pair = pairId ?? current.pair ?? sessionPairId;
+    final ep = epoch ?? current.epoch ?? sessionEpoch;
+    if (pair == null || pair.isEmpty || ep == null || ep.isEmpty) {
+      return Future.value(
+        const WatchWalletCommandReceipt(
+          status: 'UNAVAILABLE',
+          accepted: false,
+          errorCode: 'WATCH_NOT_CONNECTED',
+        ),
+      );
+    }
+    return _invokeWalletReceipt('removeWatchWalletPass', {
+      'pairId': pair,
+      'epoch': ep,
+      'uniqueId': uniqueId,
+    });
+  }
+
+  /// Reads the merged Watch + offline host probe readiness snapshot (works offline & connected).
+  Future<WatchReadinessSnapshot?> getWatchReadinessState({
+    String? pairId,
+    String? epoch,
+  }) async {
+    try {
+      final args = <String, dynamic>{
+        if (pairId != null && pairId.isNotEmpty) 'pairId': pairId,
+        if (epoch != null && epoch.isNotEmpty) 'epoch': epoch,
+      };
+      final response = await invokeBridgeMethod(
+        'getWatchReadinessState',
+        args.isEmpty ? null : args,
+      );
+      return WatchReadinessSnapshot.fromBridgeResponse(response);
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  /// Triggers the 4-endpoint network probe (and Watch passcode/relay refresh when connected).
+  /// Works offline & connected; rate-limited to once per 5 s (`RATE_LIMITED`).
+  Future<WatchWalletCommandReceipt> refreshWatchReadiness({
+    String? pairId,
+    String? epoch,
+  }) {
+    final pair = pairId ?? watchReadiness.pair ?? sessionPairId;
+    final ep = epoch ?? watchReadiness.epoch ?? sessionEpoch;
+    final args = <String, dynamic>{
+      if (pair != null && pair.isNotEmpty) 'pairId': pair,
+      if (ep != null && ep.isNotEmpty) 'epoch': ep,
+    };
+    return _invokeWalletReceipt(
+      'refreshWatchReadiness',
+      args.isEmpty ? null : args,
+    );
   }
 }

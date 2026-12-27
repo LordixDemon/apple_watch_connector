@@ -29,6 +29,7 @@ final class WatchFeatures {
   bool get appInstaller => supports('appInstaller');
   bool get watchConnectivity => supports('watchConnectivity');
   bool get appleAccount => supports('appleAccount');
+  bool get watchWallet => supports('watchWallet');
   bool get phoneServices => supports('phoneServices');
 
   @override
@@ -125,6 +126,16 @@ final class WatchFeatures {
     'deleteWatchAppleAccount' ||
     'respondWatchAccountPrompt' ||
     'cancelWatchAccountPrompt' => 'appleAccount',
+    'getWatchWalletState' ||
+    'refreshWatchWallet' ||
+    'stageWatchWalletPassFromPath' ||
+    'beginWatchWalletPassUpload' ||
+    'appendWatchWalletPassUpload' ||
+    'finishWatchWalletPassUpload' ||
+    'cancelWatchWalletPassUpload' ||
+    'removeWatchWalletPass' ||
+    'getWatchReadinessState' ||
+    'refreshWatchReadiness' => 'watchWallet',
     'pingWatch' ||
     'rebootWatch' ||
     'listWatchSysdiagnose' ||

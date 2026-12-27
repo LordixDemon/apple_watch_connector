@@ -582,6 +582,24 @@ final class NormalLinkIdsSessionBridge
         return normalLink.proxyAnnouncementAcknowledged();
     }
 
+    WatchInternetRelaySession.TelemetrySnapshot internetRelayTelemetry() {
+        WatchInternetRelaySession.SocksProxyConfig socks =
+                WatchInternetRelaySession.SocksProxyConfig.fromSystemProperties();
+        boolean legacyS3 = normalLink.isLegacyS3();
+        if (poisoned || closed || internetRelay == null) {
+            return new WatchInternetRelaySession.TelemetrySnapshot(
+                    false,
+                    legacyS3,
+                    false,
+                    0,
+                    0L,
+                    0L,
+                    socks.isEnabled(),
+                    socks.hostRulesCount());
+        }
+        return internetRelay.telemetry(legacyS3, normalLink.proxyAnnouncementAcknowledged());
+    }
+
     void discoverNativeSnapshotService(NativeApplicationServiceDiscovery discovery,
             java.util.function.Consumer<String> log) {
         requireUsable();

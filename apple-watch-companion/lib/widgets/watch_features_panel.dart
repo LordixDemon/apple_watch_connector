@@ -33,6 +33,7 @@ class WatchFeaturesPanel extends StatelessWidget {
           s.watchAppInstallerFeature: features.appInstaller,
           s.watchConnectivityFeature: features.watchConnectivity,
           s.appleAccountTitle: features.appleAccount,
+          s.walletAndApplePayTitle: features.watchWallet,
           s.wiFi: state.wifiAvailable && features.known,
         }.entries)
           IosListTile(

@@ -670,7 +670,8 @@ final class HalCommandReader {
                     || WatchStorageCodec.isCommand(command)
                     || WatchAccountsInfoCodec.isCommand(command)
                     || WatchAppPreferencesCodec.isCommand(command)
-                    || WatchAppInstallCodec.isCommand(command);
+                    || WatchAppInstallCodec.isCommand(command)
+                    || WatchWalletSyncCodec.isCommand(command);
             if (!allowed && (command.startsWith(ClockFaceDeltaCommand.SELECT)
                     || command.startsWith(ClockFaceDeltaCommand.ADD))) {
                 ClockFaceDeltaCommand.parse(command);
@@ -691,7 +692,10 @@ final class HalCommandReader {
                     || WatchAppCatalogCodec.isCommand(command)
                     || WatchStorageCodec.isCommand(command)
                     || WatchAccountsInfoCodec.isCommand(command)
-                    || WatchAppInstallCodec.isProfileCommand(command))
+                    || WatchAppInstallCodec.isProfileCommand(command)
+                    || WatchWalletSyncCodec.COMMAND_SYNC.equals(command)
+                    || command.startsWith(WatchWalletSyncCodec.COMMAND_ADD_PREFIX)
+                    || command.startsWith(WatchWalletSyncCodec.COMMAND_REMOVE_PREFIX))
                     ? 60_000L
                     : 20_000L;
             queueStructuredRequest(new BridgeCommandCodec.Request(requestId, epoch,

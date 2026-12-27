@@ -36,6 +36,11 @@ internal object CompanionBridgeContract {
         "appleAccountCancelSignIn", "appleAccountSignOut",
         "syncWatchAppleAccount", "deleteWatchAppleAccount",
         "respondWatchAccountPrompt", "cancelWatchAccountPrompt",
+        "getWatchWalletState", "refreshWatchWallet",
+        "beginWatchWalletPassUpload", "appendWatchWalletPassUpload",
+        "finishWatchWalletPassUpload", "cancelWatchWalletPassUpload",
+        "removeWatchWalletPass",
+        "getWatchReadinessState", "refreshWatchReadiness",
         "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
@@ -47,7 +52,7 @@ internal object CompanionBridgeContract {
         "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
         "password", "security", "number", "timerId", "alarmId", "label", "bundleId", "payloadJson",
         "profileUuid", "androidPackage", "certSha256", "watchAppBundleId", "bindingId", "displayName",
-        "anisetteMode", "companionAnisetteUrl", "accountType", "promptIdn",
+        "anisetteMode", "companionAnisetteUrl", "accountType", "promptIdn", "uniqueId",
     )
 
     val booleanArgKeys: List<String> = listOf(

@@ -779,6 +779,100 @@ public final class LinuxProtocolOutputTest {
             assertTrue(stop.get(), "DesktopAppleAccountIpcCodec.SEND_PREFIX must stop output");
             assertNotContains(rejectSendOut.toString(StandardCharsets.UTF_8), "NEVER_ECHO_TLV",
                     "Desktop Apple account send TLV leaked to stdout");
+
+            // Verify Phase A5: BRIDGE_WATCH_WALLET_V1: -> DESKTOP_WATCH_WALLET_V1: and
+            // BRIDGE_WATCH_READINESS_V1: -> DESKTOP_WATCH_READINESS_V1: with UTF-8 preservation
+            // on non-UTF-8 PrintStream, PII/malformed rejection, and ZERO raw logging to protocol.log.
+            ByteArrayOutputStream a5Out = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(a5Out, true, nonUtf8));
+            stop.set(false);
+            WatchWalletSyncCodec.WalletSnapshot a5WalletSnap = new WatchWalletSyncCodec.WalletSnapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    2L,
+                    1_765_000_010_000L,
+                    WatchWalletSyncCodec.SyncPhase.SYNCED,
+                    true,
+                    1,
+                    1,
+                    null,
+                    null,
+                    0,
+                    java.util.List.of(new WatchWalletSyncCodec.PassItem(
+                            "AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                            "pass.com.example.boarding",
+                            "Аэрофлот 航空",
+                            "Boarding Pass",
+                            "AERO",
+                            "boardingPass",
+                            "2027-01-01T00:00:00Z",
+                            true,
+                            false,
+                            42_150L,
+                            WatchWalletSyncCodec.SOURCE_COMPANION)));
+            WatchWalletSyncCodec.ReadinessSnapshot a5ReadinessSnap = new WatchWalletSyncCodec.ReadinessSnapshot(
+                    1,
+                    facePair,
+                    faceEpoch,
+                    3L,
+                    1_765_000_011_000L,
+                    true,
+                    Boolean.TRUE,
+                    Boolean.FALSE,
+                    Boolean.FALSE,
+                    WatchWalletSyncCodec.PASSCODE_SOURCE_PASSBOOK_PROVISIONING,
+                    true,
+                    false,
+                    true,
+                    1,
+                    4L,
+                    0L,
+                    false,
+                    0,
+                    0L,
+                    null,
+                    null,
+                    null,
+                    null,
+                    false,
+                    null);
+            String a5WalletJson = WatchWalletSyncCodec.encodeWalletJson(a5WalletSnap);
+            String a5ReadinessJson = WatchWalletSyncCodec.encodeReadinessJson(a5ReadinessSnap);
+            try (var output = new LinuxProtocolOutput(root.resolve("a5-wallet.log"), secrets, bonds, records, stop)) {
+                System.out.println(WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX + a5WalletJson);
+                System.out.println(WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX
+                        + "{\"schemaVersion\":1,\"serialNumber\":\"WALLET_PII_LEAK\"}");
+                System.out.println(WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX + a5ReadinessJson);
+                System.out.println(WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX
+                        + "{\"schemaVersion\":1,\"pair\":null,\"epoch\":null,\"bad\":\"READINESS_BAD\"}");
+            }
+            String a5Visible = StandardCharsets.UTF_8.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(a5Out.toByteArray()))
+                    .toString();
+            String a5Journal = Files.readString(root.resolve("a5-wallet.log"), StandardCharsets.UTF_8);
+            assertTrue(a5Visible.contains(WatchWalletSyncCodec.DESKTOP_WALLET_PREFIX)
+                    && a5Visible.contains("Аэрофлот 航空")
+                    && a5Visible.contains("\"syncPhase\":\"SYNCED\"")
+                    && a5Visible.contains(WatchWalletSyncCodec.DESKTOP_READINESS_PREFIX)
+                    && a5Visible.contains("\"passcodeSource\":\"passbook_provisioning\""),
+                    "Missing projected DESKTOP_WATCH_WALLET_V1 or DESKTOP_WATCH_READINESS_V1: " + a5Visible);
+            assertNotContains(a5Visible, WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX, "Raw BRIDGE_WATCH_WALLET_V1 leaked");
+            assertNotContains(a5Visible, WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX, "Raw BRIDGE_WATCH_READINESS_V1 leaked");
+            assertNotContains(a5Visible, "WALLET_PII_LEAK", "Malformed Wallet JSON leaked");
+            assertNotContains(a5Visible, "READINESS_BAD", "Malformed Readiness JSON leaked");
+            for (String sensitive : new String[]{
+                    WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX,
+                    WatchWalletSyncCodec.DESKTOP_WALLET_PREFIX,
+                    WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX,
+                    WatchWalletSyncCodec.DESKTOP_READINESS_PREFIX,
+                    "Аэрофлот 航空",
+                    "WALLET_PII_LEAK",
+                    "READINESS_BAD"}) {
+                assertNotContains(a5Journal, sensitive, "Wallet/Readiness payload leaked to protocol.log: " + sensitive);
+            }
         } finally {
             System.setOut(console);
             deleteRecursively(root);

@@ -8824,6 +8824,384 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Apple Account service is unavailable.'**
   String get appleAccountCommandUnavailable;
+
+  /// No description provided for @walletAndApplePayTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet & Apple Pay'**
+  String get walletAndApplePayTitle;
+
+  /// No description provided for @walletPassesSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'WALLET PASSES (.PKPASS)'**
+  String get walletPassesSectionTitle;
+
+  /// No description provided for @walletPassesSectionFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh establishes the Watch Wallet sync baseline and shows passes synced in this session along with updates reported by your Apple Watch.'**
+  String get walletPassesSectionFooter;
+
+  /// No description provided for @walletImportPassButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Import .pkpass'**
+  String get walletImportPassButton;
+
+  /// No description provided for @walletRefreshButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh'**
+  String get walletRefreshButton;
+
+  /// No description provided for @walletConnectToSyncHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch to sync .pkpass passes.'**
+  String get walletConnectToSyncHint;
+
+  /// No description provided for @walletNoPassesSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'No passes synced in this session yet.'**
+  String get walletNoPassesSynced;
+
+  /// No description provided for @walletSyncPhaseIdle.
+  ///
+  /// In en, this message translates to:
+  /// **'Idle'**
+  String get walletSyncPhaseIdle;
+
+  /// No description provided for @walletSyncPhaseReconciling.
+  ///
+  /// In en, this message translates to:
+  /// **'Reconciling…'**
+  String get walletSyncPhaseReconciling;
+
+  /// No description provided for @walletSyncPhasePushing.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing pass…'**
+  String get walletSyncPhasePushing;
+
+  /// No description provided for @walletSyncPhaseRemoving.
+  ///
+  /// In en, this message translates to:
+  /// **'Removing pass…'**
+  String get walletSyncPhaseRemoving;
+
+  /// No description provided for @walletSyncPhaseSynced.
+  ///
+  /// In en, this message translates to:
+  /// **'Synced'**
+  String get walletSyncPhaseSynced;
+
+  /// No description provided for @walletSyncPhaseError.
+  ///
+  /// In en, this message translates to:
+  /// **'Sync error'**
+  String get walletSyncPhaseError;
+
+  /// No description provided for @walletBaselineReconciled.
+  ///
+  /// In en, this message translates to:
+  /// **'Baseline synced'**
+  String get walletBaselineReconciled;
+
+  /// No description provided for @walletBaselineNotReconciled.
+  ///
+  /// In en, this message translates to:
+  /// **'Baseline pending'**
+  String get walletBaselineNotReconciled;
+
+  /// No description provided for @walletUploadingPass.
+  ///
+  /// In en, this message translates to:
+  /// **'Uploading {fileName} ({percent}%)…'**
+  String walletUploadingPass(String fileName, int percent);
+
+  /// No description provided for @walletTransferProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Syncing to Apple Watch ({percent}%)…'**
+  String walletTransferProgress(int percent);
+
+  /// No description provided for @walletPassStyleBoardingPass.
+  ///
+  /// In en, this message translates to:
+  /// **'Boarding Pass'**
+  String get walletPassStyleBoardingPass;
+
+  /// No description provided for @walletPassStyleCoupon.
+  ///
+  /// In en, this message translates to:
+  /// **'Coupon'**
+  String get walletPassStyleCoupon;
+
+  /// No description provided for @walletPassStyleEventTicket.
+  ///
+  /// In en, this message translates to:
+  /// **'Event Ticket'**
+  String get walletPassStyleEventTicket;
+
+  /// No description provided for @walletPassStyleStoreCard.
+  ///
+  /// In en, this message translates to:
+  /// **'Store Card'**
+  String get walletPassStyleStoreCard;
+
+  /// No description provided for @walletPassStyleGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Pass'**
+  String get walletPassStyleGeneric;
+
+  /// No description provided for @walletBadgeNfc.
+  ///
+  /// In en, this message translates to:
+  /// **'NFC'**
+  String get walletBadgeNfc;
+
+  /// No description provided for @walletBadgeBarcode.
+  ///
+  /// In en, this message translates to:
+  /// **'Barcode'**
+  String get walletBadgeBarcode;
+
+  /// No description provided for @walletPassExpires.
+  ///
+  /// In en, this message translates to:
+  /// **'Expires {date}'**
+  String walletPassExpires(String date);
+
+  /// No description provided for @walletPassRemoveButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get walletPassRemoveButton;
+
+  /// No description provided for @walletPassRemoveDialogTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove Pass from Apple Watch?'**
+  String get walletPassRemoveDialogTitle;
+
+  /// No description provided for @walletPassRemoveDialogMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove \"{passName}\" from Apple Wallet on your Apple Watch?'**
+  String walletPassRemoveDialogMessage(String passName);
+
+  /// No description provided for @walletCommandQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet request sent.'**
+  String get walletCommandQueued;
+
+  /// No description provided for @walletCommandRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet request rejected ({code}).'**
+  String walletCommandRejected(String code);
+
+  /// No description provided for @walletCommandUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet service is unavailable.'**
+  String get walletCommandUnavailable;
+
+  /// No description provided for @walletRateLimitedBanner.
+  ///
+  /// In en, this message translates to:
+  /// **'Please wait a few seconds before checking readiness again.'**
+  String get walletRateLimitedBanner;
+
+  /// No description provided for @walletReadinessSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'AUTONOMOUS APPLE PAY READINESS'**
+  String get walletReadinessSectionTitle;
+
+  /// No description provided for @walletReadinessSectionFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Payment cards are stored inside your Apple Watch\'s hardware Secure Element and must be provisioned directly on the Watch.'**
+  String get walletReadinessSectionFooter;
+
+  /// No description provided for @walletReadinessAppleAccountRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Account & Wallet Auth'**
+  String get walletReadinessAppleAccountRow;
+
+  /// No description provided for @walletReadinessAppleAccountReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready (Wallet Auth)'**
+  String get walletReadinessAppleAccountReady;
+
+  /// No description provided for @walletReadinessAppleAccountSignedInNoAuth.
+  ///
+  /// In en, this message translates to:
+  /// **'Signed in · Missing Wallet token'**
+  String get walletReadinessAppleAccountSignedInNoAuth;
+
+  /// No description provided for @walletReadinessAppleAccountNotSignedIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Not signed in'**
+  String get walletReadinessAppleAccountNotSignedIn;
+
+  /// No description provided for @walletReadinessPasscodeRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Passcode'**
+  String get walletReadinessPasscodeRow;
+
+  /// No description provided for @walletReadinessPasscodeSetUnlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Set · Unlocked'**
+  String get walletReadinessPasscodeSetUnlocked;
+
+  /// No description provided for @walletReadinessPasscodeSetLocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Set · Locked'**
+  String get walletReadinessPasscodeSetLocked;
+
+  /// No description provided for @walletReadinessPasscodeNotSet.
+  ///
+  /// In en, this message translates to:
+  /// **'Not set (required)'**
+  String get walletReadinessPasscodeNotSet;
+
+  /// No description provided for @walletReadinessPasscodeUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect Watch to check'**
+  String get walletReadinessPasscodeUnknown;
+
+  /// No description provided for @walletReadinessRelayRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch Internet Relay'**
+  String get walletReadinessRelayRow;
+
+  /// No description provided for @walletReadinessRelayActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active ({flows} flows)'**
+  String walletReadinessRelayActive(int flows);
+
+  /// No description provided for @walletReadinessRelayLegacyS3.
+  ///
+  /// In en, this message translates to:
+  /// **'Legacy S3 link'**
+  String get walletReadinessRelayLegacyS3;
+
+  /// No description provided for @walletReadinessRelayStandby.
+  ///
+  /// In en, this message translates to:
+  /// **'Standby'**
+  String get walletReadinessRelayStandby;
+
+  /// No description provided for @walletReadinessRelayOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch offline'**
+  String get walletReadinessRelayOffline;
+
+  /// No description provided for @walletReadinessApplePayEndpointsRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Pay & APNs Endpoints'**
+  String get walletReadinessApplePayEndpointsRow;
+
+  /// No description provided for @walletReadinessAppStoreEndpointsRow.
+  ///
+  /// In en, this message translates to:
+  /// **'App Store Bag & CDN Endpoints'**
+  String get walletReadinessAppStoreEndpointsRow;
+
+  /// No description provided for @walletReadinessEndpointsReachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Reachable'**
+  String get walletReadinessEndpointsReachable;
+
+  /// No description provided for @walletReadinessEndpointsDegraded.
+  ///
+  /// In en, this message translates to:
+  /// **'Partially reachable'**
+  String get walletReadinessEndpointsDegraded;
+
+  /// No description provided for @walletReadinessEndpointsUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'Unreachable'**
+  String get walletReadinessEndpointsUnreachable;
+
+  /// No description provided for @walletReadinessEndpointsNotChecked.
+  ///
+  /// In en, this message translates to:
+  /// **'Not checked yet'**
+  String get walletReadinessEndpointsNotChecked;
+
+  /// No description provided for @walletReadinessCheckButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Check Readiness'**
+  String get walletReadinessCheckButton;
+
+  /// No description provided for @walletReadinessViaSocks.
+  ///
+  /// In en, this message translates to:
+  /// **'Via SOCKS5 proxy'**
+  String get walletReadinessViaSocks;
+
+  /// No description provided for @walletAddCardGuideTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'ADD A PAYMENT CARD ON APPLE WATCH'**
+  String get walletAddCardGuideTitle;
+
+  /// No description provided for @walletAddCardGuideSteps.
+  ///
+  /// In en, this message translates to:
+  /// **'1. Sign in to your Apple Account and sync iCloud to Apple Watch.\n2. Ensure a Watch passcode is set and the Watch is unlocked.\n3. Open Wallet on Apple Watch, tap Add Card (+), enter your card details, and complete bank verification directly on the Watch.\n\nCards are provisioned directly into the Watch\'s hardware Secure Element.'**
+  String get walletAddCardGuideSteps;
+
+  /// No description provided for @appStoreReadinessSectionTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'ON-WATCH APP STORE READINESS'**
+  String get appStoreReadinessSectionTitle;
+
+  /// No description provided for @appStoreReadinessSectionFooter.
+  ///
+  /// In en, this message translates to:
+  /// **'Checks Media & Purchases account status, Watch Internet Relay, and Apple App Store endpoints (bag.itunes.apple.com, is1-ssl.mzstatic.com).'**
+  String get appStoreReadinessSectionFooter;
+
+  /// No description provided for @appStoreReadinessAccountRow.
+  ///
+  /// In en, this message translates to:
+  /// **'Media & Purchases Account'**
+  String get appStoreReadinessAccountRow;
+
+  /// No description provided for @appStoreReadinessAccountReady.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready'**
+  String get appStoreReadinessAccountReady;
+
+  /// No description provided for @appStoreReadinessAccountMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in required'**
+  String get appStoreReadinessAccountMissing;
 }
 
 class _AppLocalizationsDelegate

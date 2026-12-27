@@ -3,7 +3,10 @@
 mod account;
 #[path = "state_apps.rs"]
 mod apps;
+#[path = "state_wallet.rs"]
+mod wallet;
 pub(crate) use apps::*;
+pub(crate) use wallet::*;
 
 use crate::watch_settings::{
     LEGACY_NOTIFICATION_SETTINGS, MAX_EPOCH_MS, StoredWatchSetting, WATCH_SETTINGS_JSON_MAX_BYTES,
@@ -177,6 +180,18 @@ pub(crate) struct State {
     pub(crate) watch_account_sync_observed_at: Option<i64>,
     pub(crate) watch_account_sync_state: Option<String>,
     pub(crate) watch_account_sync_has_pending_prompt: bool,
+    pub(crate) watch_wallet: Option<Value>,
+    pub(crate) watch_wallet_seq: u64,
+    pub(crate) watch_wallet_pair: Option<String>,
+    pub(crate) watch_wallet_epoch: Option<String>,
+    pub(crate) watch_wallet_revision: Option<i64>,
+    pub(crate) watch_wallet_observed_at: Option<i64>,
+    pub(crate) watch_wallet_sync_phase: Option<String>,
+    pub(crate) watch_wallet_reconciled: bool,
+    pub(crate) watch_wallet_pass_count: usize,
+    pub(crate) watch_readiness_live: Option<WatchReadinessLive>,
+    pub(crate) local_readiness_probe: Option<LocalReadinessProbe>,
+    pub(crate) watch_readiness_seq: u64,
     pub(crate) update: Option<watch_core::update::Observation>,
     pub(crate) about: Option<serde_json::Map<String, Value>>,
     pub(crate) serial_number: Option<String>,
@@ -291,6 +306,18 @@ impl Default for State {
             watch_account_sync_observed_at: None,
             watch_account_sync_state: None,
             watch_account_sync_has_pending_prompt: false,
+            watch_wallet: None,
+            watch_wallet_seq: 0,
+            watch_wallet_pair: None,
+            watch_wallet_epoch: None,
+            watch_wallet_revision: None,
+            watch_wallet_observed_at: None,
+            watch_wallet_sync_phase: None,
+            watch_wallet_reconciled: false,
+            watch_wallet_pass_count: 0,
+            watch_readiness_live: None,
+            local_readiness_probe: None,
+            watch_readiness_seq: 0,
             update: None,
             about: None,
             serial_number: None,
@@ -613,6 +640,8 @@ impl State {
         self.clear_watch_connectivity();
         self.clear_watch_accounts();
         self.clear_watch_account_sync();
+        self.clear_watch_wallet();
+        self.clear_watch_readiness_live();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -637,6 +666,8 @@ impl State {
         self.clear_watch_connectivity();
         self.clear_watch_accounts();
         self.clear_watch_account_sync();
+        self.clear_watch_wallet();
+        self.clear_watch_readiness_live();
         self.activation_challenge = None;
         self.pending_initial_about_epoch = None;
         self.pending_initial_apps_epoch = None;
@@ -681,6 +712,8 @@ impl State {
             self.clear_watch_connectivity();
             self.clear_watch_accounts();
             self.clear_watch_account_sync();
+            self.clear_watch_wallet();
+            self.clear_watch_readiness_live();
             self.pending_initial_apps_epoch = None;
             self.pending_initial_accounts_epoch = None;
             self.pending_initial_wc_allowlist_epoch = None;
@@ -737,6 +770,8 @@ impl State {
                 self.clear_watch_connectivity();
                 self.clear_watch_accounts();
                 self.clear_watch_account_sync();
+                self.clear_watch_wallet();
+                self.clear_watch_readiness_live();
                 self.pending_initial_apps_epoch = None;
                 self.pending_initial_accounts_epoch = None;
                 self.pending_initial_wc_allowlist_epoch = None;
@@ -1152,6 +1187,9 @@ impl State {
         if self.observe_account_line(line) {
             return;
         }
+        if self.observe_wallet_line(line) {
+            return;
+        }
         if self.observe_app_ecosystem_line(line, side_effects) {
             return;
         }
@@ -1244,6 +1282,8 @@ impl State {
                 self.clear_watch_connectivity();
                 self.clear_watch_accounts();
                 self.clear_watch_account_sync();
+                self.clear_watch_wallet();
+                self.clear_watch_readiness_live();
                 self.pending_initial_apps_epoch = None;
                 self.pending_initial_accounts_epoch = None;
                 self.pending_initial_wc_allowlist_epoch = None;
@@ -1312,6 +1352,8 @@ impl State {
             self.clear_watch_connectivity();
             self.clear_watch_accounts();
             self.clear_watch_account_sync();
+            self.clear_watch_wallet();
+            self.clear_watch_readiness_live();
             self.pending_initial_about_epoch = None;
             self.pending_initial_apps_epoch = None;
             self.pending_initial_accounts_epoch = None;
@@ -1338,6 +1380,8 @@ impl State {
             self.clear_watch_connectivity();
             self.clear_watch_accounts();
             self.clear_watch_account_sync();
+            self.clear_watch_wallet();
+            self.clear_watch_readiness_live();
             self.update = None;
             self.about = None;
             self.clear_device_properties();

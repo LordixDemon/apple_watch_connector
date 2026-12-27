@@ -3323,5 +3323,113 @@
       }
     }
   },
-  "appleAccountCommandUnavailable": "Apple Account service is unavailable."
+  "appleAccountCommandUnavailable": "Apple Account service is unavailable.",
+  "walletAndApplePayTitle": "Wallet & Apple Pay",
+  "walletPassesSectionTitle": "WALLET PASSES (.PKPASS)",
+  "walletPassesSectionFooter": "Refresh establishes the Watch Wallet sync baseline and shows passes synced in this session along with updates reported by your Apple Watch.",
+  "walletImportPassButton": "Import .pkpass",
+  "walletRefreshButton": "Refresh",
+  "walletConnectToSyncHint": "Connect your Apple Watch to sync .pkpass passes.",
+  "walletNoPassesSynced": "No passes synced in this session yet.",
+  "walletSyncPhaseIdle": "Idle",
+  "walletSyncPhaseReconciling": "Reconciling…",
+  "walletSyncPhasePushing": "Syncing pass…",
+  "walletSyncPhaseRemoving": "Removing pass…",
+  "walletSyncPhaseSynced": "Synced",
+  "walletSyncPhaseError": "Sync error",
+  "walletBaselineReconciled": "Baseline synced",
+  "walletBaselineNotReconciled": "Baseline pending",
+  "walletUploadingPass": "Uploading {fileName} ({percent}%)…",
+  "@walletUploadingPass": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletTransferProgress": "Syncing to Apple Watch ({percent}%)…",
+  "@walletTransferProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletPassStyleBoardingPass": "Boarding Pass",
+  "walletPassStyleCoupon": "Coupon",
+  "walletPassStyleEventTicket": "Event Ticket",
+  "walletPassStyleStoreCard": "Store Card",
+  "walletPassStyleGeneric": "Pass",
+  "walletBadgeNfc": "NFC",
+  "walletBadgeBarcode": "Barcode",
+  "walletPassExpires": "Expires {date}",
+  "@walletPassExpires": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "walletPassRemoveButton": "Remove",
+  "walletPassRemoveDialogTitle": "Remove Pass from Apple Watch?",
+  "walletPassRemoveDialogMessage": "Remove \"{passName}\" from Apple Wallet on your Apple Watch?",
+  "@walletPassRemoveDialogMessage": {
+    "placeholders": {
+      "passName": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandQueued": "Wallet request sent.",
+  "walletCommandRejected": "Wallet request rejected ({code}).",
+  "@walletCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandUnavailable": "Wallet service is unavailable.",
+  "walletRateLimitedBanner": "Please wait a few seconds before checking readiness again.",
+  "walletReadinessSectionTitle": "AUTONOMOUS APPLE PAY READINESS",
+  "walletReadinessSectionFooter": "Payment cards are stored inside your Apple Watch's hardware Secure Element and must be provisioned directly on the Watch.",
+  "walletReadinessAppleAccountRow": "Apple Account & Wallet Auth",
+  "walletReadinessAppleAccountReady": "Ready (Wallet Auth)",
+  "walletReadinessAppleAccountSignedInNoAuth": "Signed in · Missing Wallet token",
+  "walletReadinessAppleAccountNotSignedIn": "Not signed in",
+  "walletReadinessPasscodeRow": "Watch Passcode",
+  "walletReadinessPasscodeSetUnlocked": "Set · Unlocked",
+  "walletReadinessPasscodeSetLocked": "Set · Locked",
+  "walletReadinessPasscodeNotSet": "Not set (required)",
+  "walletReadinessPasscodeUnknown": "Connect Watch to check",
+  "walletReadinessRelayRow": "Watch Internet Relay",
+  "walletReadinessRelayActive": "Active ({flows} flows)",
+  "@walletReadinessRelayActive": {
+    "placeholders": {
+      "flows": {
+        "type": "int"
+      }
+    }
+  },
+  "walletReadinessRelayLegacyS3": "Legacy S3 link",
+  "walletReadinessRelayStandby": "Standby",
+  "walletReadinessRelayOffline": "Watch offline",
+  "walletReadinessApplePayEndpointsRow": "Apple Pay & APNs Endpoints",
+  "walletReadinessAppStoreEndpointsRow": "App Store Bag & CDN Endpoints",
+  "walletReadinessEndpointsReachable": "Reachable",
+  "walletReadinessEndpointsDegraded": "Partially reachable",
+  "walletReadinessEndpointsUnreachable": "Unreachable",
+  "walletReadinessEndpointsNotChecked": "Not checked yet",
+  "walletReadinessCheckButton": "Check Readiness",
+  "walletReadinessViaSocks": "Via SOCKS5 proxy",
+  "walletAddCardGuideTitle": "ADD A PAYMENT CARD ON APPLE WATCH",
+  "walletAddCardGuideSteps": "1. Sign in to your Apple Account and sync iCloud to Apple Watch.\n2. Ensure a Watch passcode is set and the Watch is unlocked.\n3. Open Wallet on Apple Watch, tap Add Card (+), enter your card details, and complete bank verification directly on the Watch.\n\nCards are provisioned directly into the Watch's hardware Secure Element.",
+  "appStoreReadinessSectionTitle": "ON-WATCH APP STORE READINESS",
+  "appStoreReadinessSectionFooter": "Checks Media & Purchases account status, Watch Internet Relay, and Apple App Store endpoints (bag.itunes.apple.com, is1-ssl.mzstatic.com).",
+  "appStoreReadinessAccountRow": "Media & Purchases Account",
+  "appStoreReadinessAccountReady": "Ready",
+  "appStoreReadinessAccountMissing": "Sign in required"
 }

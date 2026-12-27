@@ -1575,6 +1575,44 @@ public final class OperationalWatchService extends Service implements Operationa
             }
             return true;
         }
+        if (line.startsWith(WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX)) {
+            try {
+                WatchWalletSyncCodec.WalletSnapshot snapshot = decodeReadyWatchAppSuiteLine(
+                        line.substring(WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX.length()),
+                        ready, pairing, "Watch wallet",
+                        WatchWalletSyncCodec::decodeWalletJson,
+                        WatchWalletSyncCodec.WalletSnapshot::pair,
+                        WatchWalletSyncCodec.WalletSnapshot::epoch);
+                BridgeIpcDispatcher.getInstance().observeWatchWallet(snapshot);
+                log("OPERATIONAL Watch wallet: rev=" + snapshot.revision()
+                        + " phase=" + snapshot.syncPhase()
+                        + " reconciled=" + snapshot.reconciled()
+                        + " passes=" + snapshot.passCount()
+                        + "; pass contents logged=false.");
+            } catch (IllegalArgumentException invalid) {
+                log("OPERATIONAL Watch wallet IPC rejected; values logged=false.");
+            }
+            return true;
+        }
+        if (line.startsWith(WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX)) {
+            try {
+                WatchWalletSyncCodec.ReadinessSnapshot snapshot = decodeReadyWatchAppSuiteLine(
+                        line.substring(WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX.length()),
+                        ready, pairing, "Watch readiness",
+                        WatchWalletSyncCodec::decodeLiveReadinessJson,
+                        WatchWalletSyncCodec.ReadinessSnapshot::pair,
+                        WatchWalletSyncCodec.ReadinessSnapshot::epoch);
+                BridgeIpcDispatcher.getInstance().observeWatchReadinessLive(snapshot);
+                log("OPERATIONAL Watch readiness: rev=" + snapshot.revision()
+                        + " passcodeKnown=" + snapshot.passcodeKnown()
+                        + " proxyAck=" + snapshot.proxyAnnouncementAcknowledged()
+                        + " activeFlows=" + snapshot.activeRelayFlows()
+                        + "; values logged=false.");
+            } catch (IllegalArgumentException invalid) {
+                log("OPERATIONAL Watch readiness IPC rejected; values logged=false.");
+            }
+            return true;
+        }
         return false;
     }
 

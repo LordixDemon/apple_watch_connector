@@ -255,6 +255,18 @@ final class OperationalRequestTracker {
             emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
         }
     }
+    synchronized void completeWalletRequest(UUID requestId, UUID expectedEpoch, boolean success, long now) {
+        expire(now);
+        if (requestId == null || expectedEpoch == null || !expectedEpoch.equals(this.epoch)) {
+            return;
+        }
+        Entry entry = entries.get(requestId);
+        if (entry != null && entry.epoch.equals(this.epoch)
+                && IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE.equals(entry.topic)
+                && (entry.stage == IDS_QUEUED || entry.stage == APP_ACK_RECEIVED)) {
+            emit(entry, success ? APP_RESPONSE_RECEIVED : FAILED);
+        }
+    }
     synchronized boolean expectsResponse(String topic, String responseId, int responseType, long now) {
         expire(now);
         Entry entry = matching(topic, responseId);

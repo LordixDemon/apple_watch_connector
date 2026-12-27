@@ -6,6 +6,7 @@ import '../models/watch_app_preferences.dart';
 import '../models/watch_apple_account.dart';
 import '../models/watch_connectivity.dart';
 import '../models/watch_storage.dart';
+import '../models/watch_wallet.dart';
 import '../models/watch_device.dart';
 import '../models/watch_connection_state.dart';
 import 'bridge_transport.dart';
@@ -105,6 +106,10 @@ class WatchBridgeService with BridgeCommands {
   WatchAppleAccountMetadata get watchAppleAccount =>
       _connectionState.watchAppleAccount;
   @override
+  WatchWalletMetadata get watchWallet => _connectionState.watchWallet;
+  @override
+  WatchReadinessMetadata get watchReadiness => _connectionState.watchReadiness;
+  @override
   String? get sessionPairId => _connectionState.connected
       ? (watchApps.pair ??
             watchStorage.pair ??
@@ -114,6 +119,8 @@ class WatchBridgeService with BridgeCommands {
             watchConnectivity.pair ??
             watchAppleAccount.watchAccountsPair ??
             watchAppleAccount.watchAccountSyncPair ??
+            watchWallet.pair ??
+            watchReadiness.pair ??
             faceCollection.pair ??
             softwareUpdate.pair ??
             (_connectionState.pairId.isNotEmpty
@@ -130,6 +137,8 @@ class WatchBridgeService with BridgeCommands {
             watchConnectivity.epoch ??
             watchAppleAccount.watchAccountsEpoch ??
             watchAppleAccount.watchAccountSyncEpoch ??
+            watchWallet.epoch ??
+            watchReadiness.epoch ??
             faceCollection.epoch ??
             softwareUpdate.epoch)
       : null;

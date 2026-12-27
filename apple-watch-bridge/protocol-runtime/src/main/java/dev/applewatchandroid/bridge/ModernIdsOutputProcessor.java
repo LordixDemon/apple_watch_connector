@@ -151,6 +151,7 @@ final class ModernIdsOutputProcessor {
                     }
                 } else if (event.type == IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED
                         && !IdsApplicationRoute.FIND_MY_LOCAL_SERVICE.equals(event.topic)
+                        && !IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE.equals(event.topic)
                         && !(NanoSystemSettingsDiagnostics.TOPIC.equals(event.topic)
                                 && (event.protobufType == NanoSystemSettingsDiagnostics.USAGE_RESPONSE
                                         || event.protobufType == NanoSystemSettingsDiagnostics.PURGE_USAGE_RESPONSE
@@ -629,6 +630,13 @@ final class ModernIdsOutputProcessor {
                 if (event.type
                         == IdsModernSessionCoordinator.EventType
                         .PROTOBUF_RECEIVED) {
+                    if (IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE.equals(event.topic)) {
+                        runner.appServices.handlePassbookGeneralEvent(event, remoteCid);
+                    } else if (IdsApplicationRoute.PASSBOOK_PROVISIONING_SERVICE.equals(event.topic)) {
+                        runner.appServices.handlePassbookProvisioningEvent(event);
+                    } else if (NativePairedUnlockStatus.TOPIC.equals(event.topic)) {
+                        runner.appServices.observePairedUnlockStatusEvent(event);
+                    }
                     runner.appServices.handleIncomingProtobufEvent(event);
                 }
                 if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED

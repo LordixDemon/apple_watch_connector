@@ -4000,3 +4000,404 @@ fn unpair_and_stop_reap_account_child_and_wipe_sealed_vault_safely() {
     drop(backend);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn wallet_staging_upload_fast_path_remove_and_offline_readiness_probe() {
+    let dir = std::env::temp_dir().join(format!(
+        "watch-wallet-a5-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut backend = LinuxBackend::new_for_test(dir.clone(), None);
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let unique_id = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    // Feature watchWallet must reflect `available()` (false when helper/jar absent), NOT literal true!
+    let snap_unavailable = backend.command(json!({"method":"snapshot"}));
+    assert_eq!(snap_unavailable["capabilities"]["features"]["watchWallet"], false);
+
+    // Offline readiness works BEFORE Watch is connected or paired!
+    backend.readiness_probe_override = Some(Arc::new(|| crate::state::LocalReadinessProbe {
+        probe_revision: 0,
+        last_probe_at_ms: 1_766_900_000_000,
+        apple_pay_endpoint_reachable: Some(true),
+        apns_endpoint_reachable: Some(true),
+        app_store_bag_reachable: Some(true),
+        app_store_cdn_reachable: Some(true),
+        probe_via_socks_proxy: false,
+        last_probe_error_code: None,
+    }));
+
+    let offline_before = backend.command(json!({"method":"getWatchReadinessState"}));
+    assert_eq!(offline_before["status"], "OK");
+    assert_eq!(offline_before["accepted"], true);
+    assert_eq!(offline_before["watchReadinessLive"], false);
+    assert_eq!(offline_before["watchReadiness"]["lastProbeAtMs"], 0);
+    assert!(offline_before["watchReadiness"]["applePayEndpointReachable"].is_null());
+
+    // First offline refreshWatchReadiness queues probe; immediate second hits 5 s cooldown.
+    let refresh1 = backend.command(json!({"method":"refreshWatchReadiness"}));
+    assert_eq!(refresh1["status"], "QUEUED");
+    assert_eq!(refresh1["accepted"], true);
+    assert!(refresh1["requestId"].is_null());
+
+    let refresh_rl = backend.command(json!({"method":"refreshWatchReadiness"}));
+    assert_eq!(refresh_rl["status"], "REJECTED");
+    assert_eq!(refresh_rl["accepted"], false);
+    assert_eq!(refresh_rl["errorCode"], "RATE_LIMITED");
+
+    // Wait for background override probe thread to publish.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let st = backend.command(json!({"method":"getWatchReadinessState"}));
+        if st["watchReadiness"]["lastProbeAtMs"] == 1_766_900_000_000i64 {
+            assert_eq!(st["watchReadiness"]["applePayEndpointReachable"], true);
+            assert_eq!(st["watchReadiness"]["apnsEndpointReachable"], true);
+            assert_eq!(st["watchReadiness"]["appStoreBagReachable"], true);
+            assert_eq!(st["watchReadiness"]["appStoreCdnReachable"], true);
+            assert_eq!(st["watchReadiness"]["probeViaSocksProxy"], false);
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for probe result");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Offline flat camelCase metadata projected in snapshot().
+    let snap_offline = backend.command(json!({"method":"snapshot"}));
+    assert_eq!(snap_offline["watchReadinessLastProbeAt"], 1_766_900_000_000i64);
+    assert_eq!(snap_offline["watchReadinessPasscodeKnown"], false);
+    assert!(snap_offline.get("watchReadinessPair").is_none());
+
+    // Connected Wallet commands fail with UNAVAILABLE/WATCH_NOT_CONNECTED when disconnected.
+    let off_refresh = backend.command(json!({"method":"refreshWatchWallet"}));
+    assert_eq!(off_refresh["status"], "UNAVAILABLE");
+    assert_eq!(off_refresh["errorCode"], "WATCH_NOT_CONNECTED");
+
+    // Attach mock connected worker capturing stdin commands.
+    let cmd_log = dir.join("wallet-cmds.log");
+    let mut child = Command::new("/bin/sh")
+        .args(["-c", &format!("cat > \"{}\"", cmd_log.display())])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    backend.set_input(child.stdin.take());
+    backend.child = Some(child);
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.pair_id = Some(pair.into());
+        st.transport_epoch = Some(epoch.into());
+        st.ready = true;
+        st.verified = true;
+        st.phase = "OPERATIONAL".into();
+    }
+
+    // Session mismatch rejected.
+    let bad_session = backend.command(json!({
+        "method": "removeWatchWalletPass",
+        "pairId": pair,
+        "epoch": "99999999-9999-4999-8999-999999999999",
+        "uniqueId": unique_id
+    }));
+    assert_eq!(bad_session["status"], "REJECTED");
+    assert_eq!(bad_session["errorCode"], "SESSION_MISMATCH");
+
+    // Invalid uniqueId rejected.
+    let bad_uid = backend.command(json!({
+        "method": "removeWatchWalletPass",
+        "pairId": pair,
+        "epoch": epoch,
+        "uniqueId": "not-valid-unique-id"
+    }));
+    assert_eq!(bad_uid["status"], "REJECTED");
+    assert_eq!(bad_uid["errorCode"], "INVALID_ARGUMENT");
+
+    // Valid removeWatchWalletPass queues DESKTOP_COMMAND_V1:...:WATCH_WALLET_REMOVE:<uid>.
+    let rm_ok = backend.command(json!({
+        "method": "removeWatchWalletPass",
+        "pairId": pair,
+        "epoch": epoch,
+        "uniqueId": unique_id
+    }));
+    assert_eq!(rm_ok["status"], "QUEUED");
+    assert_eq!(rm_ok["accepted"], true);
+    assert!(rm_ok["requestId"].as_str().is_some());
+
+    // Chunked base64 upload: begin -> append -> finish.
+    let pass_bytes = b"PK\x03\x04demo-wallet-pass-payload-0123456789";
+    let pass_sha = crate::staging_fs::sha256_hex(pass_bytes);
+    let begin = backend.command(json!({
+        "method": "beginWatchWalletPassUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "totalBytes": pass_bytes.len(),
+        "sha256": pass_sha
+    }));
+    assert_eq!(begin["status"], "UPLOADING");
+    assert_eq!(begin["byteOffset"], 0);
+    let upload_id = begin["uploadId"].as_str().unwrap().to_owned();
+
+    let append1 = backend.command(json!({
+        "method": "appendWatchWalletPassUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "uploadId": upload_id,
+        "byteOffset": 0,
+        "chunk": crate::b64::encode(&pass_bytes[..12])
+    }));
+    assert_eq!(append1["status"], "UPLOADING");
+    assert_eq!(append1["byteOffset"], 12);
+
+    // Offset mismatch rejected.
+    let bad_off = backend.command(json!({
+        "method": "appendWatchWalletPassUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "uploadId": upload_id,
+        "byteOffset": 0,
+        "chunk": crate::b64::encode(&pass_bytes[12..])
+    }));
+    assert_eq!(bad_off["status"], "REJECTED");
+    assert_eq!(bad_off["errorCode"], "OFFSET_MISMATCH");
+
+    let append2 = backend.command(json!({
+        "method": "appendWatchWalletPassUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "uploadId": upload_id,
+        "byteOffset": 12,
+        "chunk": crate::b64::encode(&pass_bytes[12..])
+    }));
+    assert_eq!(append2["status"], "UPLOADING");
+    assert_eq!(append2["byteOffset"], pass_bytes.len());
+
+    let finish = backend.command(json!({
+        "method": "finishWatchWalletPassUpload",
+        "pairId": pair,
+        "epoch": epoch,
+        "uploadId": upload_id,
+        "sha256": pass_sha
+    }));
+    assert_eq!(finish["status"], "QUEUED");
+    assert_eq!(finish["accepted"], true);
+    assert_eq!(finish["uploadId"], upload_id);
+    assert!(
+        dir.join("wallet-pass-staging")
+            .join(format!("{upload_id}.pkpass"))
+            .is_file()
+    );
+
+    // Desktop fast-path rejects symlinks, accepts regular <= 4 MiB file matching sha256.
+    let src_file = dir.join("sample.pkpass");
+    std::fs::write(&src_file, pass_bytes).unwrap();
+    let symlink_src = dir.join("link.pkpass");
+    std::os::unix::fs::symlink(&src_file, &symlink_src).unwrap();
+    let sym_res = backend.command(json!({
+        "method": "stageWatchWalletPassFromPath",
+        "pairId": pair,
+        "epoch": epoch,
+        "filePath": symlink_src.to_string_lossy(),
+        "sha256": pass_sha
+    }));
+    assert_eq!(sym_res["status"], "REJECTED");
+    assert_eq!(sym_res["errorCode"], "SYMLINK_REJECTED");
+
+    let fast_ok = backend.command(json!({
+        "method": "stageWatchWalletPassFromPath",
+        "pairId": pair,
+        "epoch": epoch,
+        "filePath": src_file.to_string_lossy(),
+        "sha256": pass_sha
+    }));
+    assert_eq!(fast_ok["status"], "QUEUED");
+    assert_eq!(fast_ok["accepted"], true);
+    assert_eq!(fast_ok["totalBytes"], pass_bytes.len());
+
+    // Connected refreshWatchReadiness (after clearing cooldown) emits WATCH_READINESS_REFRESH
+    // and includes watchReadinessLive/Seq/Revision/ObservedAt on BOTH QUEUED and RATE_LIMITED!
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.set_watch_readiness_live(crate::state::WatchReadinessLive {
+            pair: pair.into(),
+            epoch: epoch.into(),
+            revision: 2,
+            updated_at_ms: 1_766_900_000_001,
+            passcode_known: true,
+            has_passcode_set: Some(true),
+            is_passcode_locked: Some(false),
+            unlock_with_phone_enabled: Some(false),
+            passcode_source: "passbook_provisioning".into(),
+            internet_relay_enabled: true,
+            internet_relay_legacy_s3: false,
+            proxy_announcement_acknowledged: true,
+            active_relay_flows: 0,
+            total_relay_flows_connected: 1,
+            total_relay_flows_failed: 0,
+            socks_proxy_configured: false,
+            socks_proxy_host_rules_count: 0,
+        });
+    }
+    backend.last_readiness_probe_started = None;
+    let refresh_online = backend.command(json!({"method":"refreshWatchReadiness"}));
+    assert_eq!(refresh_online["status"], "QUEUED");
+    assert_eq!(refresh_online["watchReadinessLive"], true);
+    assert!(refresh_online["watchReadinessSeq"].as_u64().is_some());
+    assert!(refresh_online["watchReadinessRevision"].as_i64().unwrap() >= 2);
+    assert_eq!(refresh_online["watchReadinessObservedAt"], 1_766_900_000_001i64);
+    assert!(refresh_online["requestId"].as_str().is_some());
+
+    let refresh_online_rl = backend.command(json!({"method":"refreshWatchReadiness"}));
+    assert_eq!(refresh_online_rl["status"], "REJECTED");
+    assert_eq!(refresh_online_rl["errorCode"], "RATE_LIMITED");
+    assert_eq!(refresh_online_rl["watchReadinessLive"], true);
+    assert!(refresh_online_rl["watchReadinessSeq"].as_u64().is_some());
+    assert!(refresh_online_rl["watchReadinessRevision"].as_i64().unwrap() >= 2);
+    assert_eq!(refresh_online_rl["watchReadinessObservedAt"], 1_766_900_000_001i64);
+
+    // LOW-1: getWatchReadinessState validates optional pairId/epoch when connected.
+    let get_readiness_ok = backend.command(json!({
+        "method": "getWatchReadinessState",
+        "pairId": pair,
+        "epoch": epoch
+    }));
+    assert_eq!(get_readiness_ok["status"], "OK");
+    assert_eq!(get_readiness_ok["watchReadinessLive"], true);
+
+    let get_readiness_bad_pair = backend.command(json!({
+        "method": "getWatchReadinessState",
+        "pairId": "99999999-9999-4999-8999-999999999999"
+    }));
+    assert_eq!(get_readiness_bad_pair["status"], "REJECTED");
+    assert_eq!(get_readiness_bad_pair["errorCode"], "SESSION_MISMATCH");
+
+    let get_readiness_bad_epoch = backend.command(json!({
+        "method": "getWatchReadinessState",
+        "epoch": "99999999-9999-4999-8999-999999999999"
+    }));
+    assert_eq!(get_readiness_bad_epoch["status"], "REJECTED");
+    assert_eq!(get_readiness_bad_epoch["errorCode"], "SESSION_MISMATCH");
+
+    let get_readiness_invalid_online = backend.command(json!({
+        "method": "getWatchReadinessState",
+        "pairId": "not-a-uuid"
+    }));
+    assert_eq!(get_readiness_invalid_online["status"], "REJECTED");
+    assert_eq!(get_readiness_invalid_online["errorCode"], "SESSION_MISMATCH");
+
+    // reset_state_for_start preserves local_readiness_probe while bumping seqs & clearing live wallet!
+    {
+        let mut st = backend.state.lock().unwrap();
+        st.watch_wallet = Some(json!({"pair":pair,"epoch":epoch}));
+    }
+    let _ = backend.reset_state_for_start(true);
+    {
+        let st = backend.state.lock().unwrap();
+        assert!(st.watch_wallet.is_none());
+        assert!(st.watch_readiness_live.is_none());
+        assert!(st.local_readiness_probe.is_some());
+    }
+
+    // Offline invalid pairId on getWatchReadinessState returns INVALID_ARGUMENT,
+    // while valid UUID offline is accepted.
+    backend.child = None;
+    let get_readiness_invalid_offline = backend.command(json!({
+        "method": "getWatchReadinessState",
+        "pairId": "not-a-uuid"
+    }));
+    assert_eq!(get_readiness_invalid_offline["status"], "REJECTED");
+    assert_eq!(get_readiness_invalid_offline["errorCode"], "INVALID_ARGUMENT");
+    let get_readiness_valid_offline = backend.command(json!({
+        "method": "getWatchReadinessState",
+        "pairId": "99999999-9999-4999-8999-999999999999"
+    }));
+    assert_eq!(get_readiness_valid_offline["status"], "OK");
+    assert_eq!(get_readiness_valid_offline["watchReadinessLive"], false);
+
+    // Drop cleans up wallet-pass-staging files and finishes mock child.
+    drop(backend);
+    let logged = std::fs::read_to_string(&cmd_log).unwrap();
+    assert!(logged.contains(&format!("WATCH_WALLET_REMOVE:{unique_id}")));
+    assert!(logged.contains(&format!("WATCH_WALLET_ADD:{upload_id}:{pass_sha}")));
+    assert!(logged.contains("WATCH_READINESS_REFRESH"));
+    assert!(
+        !dir.join("wallet-pass-staging")
+            .join(format!("{upload_id}.pkpass"))
+            .exists(),
+        "Drop must clean wallet-pass-staging"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn wallet_readiness_probe_interleaves_ipv4_ipv6_and_splits_port_budgets() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    // 4 AAAA records preceding 2 A records -> alternates v4/v6 and caps at 4 addresses.
+    let v6_1 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2620, 0x149, 0, 0, 0, 0, 0, 1)), 5223);
+    let v6_2 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2620, 0x149, 0, 0, 0, 0, 0, 2)), 5223);
+    let v6_3 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2620, 0x149, 0, 0, 0, 0, 0, 3)), 5223);
+    let v6_4 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2620, 0x149, 0, 0, 0, 0, 0, 4)), 5223);
+    let v4_1 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(17, 57, 144, 1)), 5223);
+    let v4_2 = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(17, 57, 144, 2)), 5223);
+
+    let interleaved = super::wallet::interleave_probe_addrs([
+        v6_1, v6_2, v6_3, v6_4, v4_1, v4_1, v4_2,
+    ]);
+    assert_eq!(interleaved, vec![v4_1, v6_1, v4_2, v6_2]);
+
+    // Single-family list still caps at 4 addresses.
+    let v6_5 = SocketAddr::new(IpAddr::V6(Ipv6Addr::new(0x2620, 0x149, 0, 0, 0, 0, 0, 5)), 443);
+    let v6_only = super::wallet::interleave_probe_addrs([v6_1, v6_2, v6_3, v6_4, v6_5]);
+    assert_eq!(v6_only, vec![v6_1, v6_2, v6_3, v6_4]);
+
+    // Per-port budget: 2 s for multi-port (APNs :5223 -> :443), 4 s for single-port,
+    // always capped by remaining wall deadline.
+    assert_eq!(
+        super::wallet::port_probe_budget(2, Duration::from_secs(5)),
+        Duration::from_secs(2)
+    );
+    assert_eq!(
+        super::wallet::port_probe_budget(1, Duration::from_secs(5)),
+        Duration::from_secs(4)
+    );
+    assert_eq!(
+        super::wallet::port_probe_budget(2, Duration::from_millis(1200)),
+        Duration::from_millis(1200)
+    );
+
+    // Fair per-address budget splitting with 500 ms floor (capped by remaining port/wall deadline).
+    assert_eq!(
+        super::wallet::addr_probe_timeout(Duration::from_secs(2), Duration::from_secs(5), 4),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(
+        super::wallet::addr_probe_timeout(Duration::from_secs(4), Duration::from_secs(5), 4),
+        Some(Duration::from_secs(1))
+    );
+    assert_eq!(
+        super::wallet::addr_probe_timeout(Duration::from_millis(750), Duration::from_secs(5), 3),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(
+        super::wallet::addr_probe_timeout(
+            Duration::from_secs(2),
+            Duration::from_millis(300),
+            4
+        ),
+        Some(Duration::from_millis(300))
+    );
+    assert_eq!(
+        super::wallet::addr_probe_timeout(Duration::ZERO, Duration::from_secs(5), 2),
+        None
+    );
+    assert_eq!(
+        super::wallet::addr_probe_timeout(Duration::from_secs(2), Duration::ZERO, 2),
+        None
+    );
+}

@@ -15,6 +15,7 @@ import '../models/watch_device.dart';
 import '../models/watch_face.dart';
 import '../models/watch_features.dart';
 import '../models/watch_storage.dart';
+import '../models/watch_wallet.dart';
 import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
@@ -42,6 +43,7 @@ part 'watch_provider_account.dart';
 part 'watch_provider_apps.dart';
 part 'watch_provider_install.dart';
 part 'watch_provider_connectivity.dart';
+part 'watch_provider_wallet.dart';
 
 final class _WatchDomainCache<T> {
   T? snapshot;
@@ -130,6 +132,17 @@ abstract class _WatchProviderBase extends ChangeNotifier {
       _WatchDomainCache<WatchAccountsInfoSnapshot>();
   final _WatchDomainCache<WatchAccountSyncState> _watchAccountSyncCache =
       _WatchDomainCache<WatchAccountSyncState>();
+  final _WatchDomainCache<WatchWalletSnapshot> _watchWalletCache =
+      _WatchDomainCache<WatchWalletSnapshot>();
+  final _WatchReadinessCache _watchReadinessCache = _WatchReadinessCache();
+
+  WatchWalletLocalUploadState _watchWalletLocalUpload =
+      const WatchWalletLocalUploadState();
+  int _walletUploadGeneration = 0;
+  bool _walletUploadCancelled = false;
+  String? _activeWalletUploadId;
+  String? _walletUploadPair;
+  String? _walletUploadEpoch;
 
   WatchAppLocalUploadState _watchAppLocalUpload =
       const WatchAppLocalUploadState();
@@ -389,7 +402,8 @@ class WatchProvider extends _WatchProviderBase
         _WatchProviderAccountMixin,
         _WatchProviderAppsMixin,
         _WatchProviderInstallMixin,
-        _WatchProviderConnectivityMixin {
+        _WatchProviderConnectivityMixin,
+        _WatchProviderWalletMixin {
   final SettingsStorage _storage;
   @override
   final WatchBridgeService _bridge;
@@ -497,6 +511,7 @@ class WatchProvider extends _WatchProviderBase
     _syncWatchProfilesState();
     _syncWatchConnectivityState();
     _syncAppleAccountState();
+    _syncWatchWalletState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -645,6 +660,7 @@ class WatchProvider extends _WatchProviderBase
     _syncWatchProfilesState();
     _syncWatchConnectivityState();
     _syncAppleAccountState();
+    _syncWatchWalletState();
     if (!_faceProfilesRequested &&
         (nativeFaces.collection.faces.isNotEmpty ||
             (_cachedFaceCollection?.faces.isNotEmpty ?? false))) {
@@ -1062,6 +1078,8 @@ class WatchProvider extends _WatchProviderBase
     _clearWatchProfilesCache();
     _clearWatchConnectivityCache();
     _clearAppleAccountWatchCaches();
+    _clearWatchWalletCache();
+    _watchReadinessCache.downgradeToOffline();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
     _observations.disconnectLocally();
@@ -1090,6 +1108,8 @@ class WatchProvider extends _WatchProviderBase
         _clearWatchProfilesCache();
         _clearWatchConnectivityCache();
         _clearAllAppleAccountCaches();
+        _clearWatchWalletCache();
+        _watchReadinessCache.downgradeToOffline();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
         _observations.disconnectLocally();

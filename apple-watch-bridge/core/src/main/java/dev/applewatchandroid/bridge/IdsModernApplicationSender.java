@@ -407,8 +407,14 @@ final class IdsModernApplicationSender {
                 && protobufType == NanoRegistryClassDCodec.TYPE_PING);
         boolean clockIntent = NativeTimerIntentCodec.TOPIC.equals(topic)
                 && protobufType == NativeTimerIntentCodec.REQUEST_TYPE;
+        boolean walletPasscodeStateRequest = IdsApplicationRoute.PASSBOOK_PROVISIONING_SERVICE.equals(topic)
+                && protobufType == WatchWalletSyncCodec.TYPE_REMOTE_PASSCODE_STATE;
+        if (walletPasscodeStateRequest && payload.length != 0) {
+            throw new IllegalArgumentException("Remote passcode state request must have empty payload");
+        }
         IdsModernSessionCoordinator.MessageMetadata metadata =
-                nanoRegistryRequest || nssRequest || findMyRequest || clockIntent ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
+                nanoRegistryRequest || nssRequest || findMyRequest || clockIntent || walletPasscodeStateRequest
+                        ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
                         : coord.applicationMessages.nextOneWayRequestingAppAck();
         return sendApplicationProtobuf(
                 topic,

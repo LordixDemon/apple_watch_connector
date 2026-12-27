@@ -4846,4 +4846,214 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get appleAccountCommandUnavailable =>
       'Apple Account service is unavailable.';
+
+  @override
+  String get walletAndApplePayTitle => 'Wallet & Apple Pay';
+
+  @override
+  String get walletPassesSectionTitle => 'WALLET PASSES (.PKPASS)';
+
+  @override
+  String get walletPassesSectionFooter =>
+      'Refresh establishes the Watch Wallet sync baseline and shows passes synced in this session along with updates reported by your Apple Watch.';
+
+  @override
+  String get walletImportPassButton => 'Import .pkpass';
+
+  @override
+  String get walletRefreshButton => 'Refresh';
+
+  @override
+  String get walletConnectToSyncHint =>
+      'Connect your Apple Watch to sync .pkpass passes.';
+
+  @override
+  String get walletNoPassesSynced => 'No passes synced in this session yet.';
+
+  @override
+  String get walletSyncPhaseIdle => 'Idle';
+
+  @override
+  String get walletSyncPhaseReconciling => 'Reconciling…';
+
+  @override
+  String get walletSyncPhasePushing => 'Syncing pass…';
+
+  @override
+  String get walletSyncPhaseRemoving => 'Removing pass…';
+
+  @override
+  String get walletSyncPhaseSynced => 'Synced';
+
+  @override
+  String get walletSyncPhaseError => 'Sync error';
+
+  @override
+  String get walletBaselineReconciled => 'Baseline synced';
+
+  @override
+  String get walletBaselineNotReconciled => 'Baseline pending';
+
+  @override
+  String walletUploadingPass(String fileName, int percent) {
+    return 'Uploading $fileName ($percent%)…';
+  }
+
+  @override
+  String walletTransferProgress(int percent) {
+    return 'Syncing to Apple Watch ($percent%)…';
+  }
+
+  @override
+  String get walletPassStyleBoardingPass => 'Boarding Pass';
+
+  @override
+  String get walletPassStyleCoupon => 'Coupon';
+
+  @override
+  String get walletPassStyleEventTicket => 'Event Ticket';
+
+  @override
+  String get walletPassStyleStoreCard => 'Store Card';
+
+  @override
+  String get walletPassStyleGeneric => 'Pass';
+
+  @override
+  String get walletBadgeNfc => 'NFC';
+
+  @override
+  String get walletBadgeBarcode => 'Barcode';
+
+  @override
+  String walletPassExpires(String date) {
+    return 'Expires $date';
+  }
+
+  @override
+  String get walletPassRemoveButton => 'Remove';
+
+  @override
+  String get walletPassRemoveDialogTitle => 'Remove Pass from Apple Watch?';
+
+  @override
+  String walletPassRemoveDialogMessage(String passName) {
+    return 'Remove \"$passName\" from Apple Wallet on your Apple Watch?';
+  }
+
+  @override
+  String get walletCommandQueued => 'Wallet request sent.';
+
+  @override
+  String walletCommandRejected(String code) {
+    return 'Wallet request rejected ($code).';
+  }
+
+  @override
+  String get walletCommandUnavailable => 'Wallet service is unavailable.';
+
+  @override
+  String get walletRateLimitedBanner =>
+      'Please wait a few seconds before checking readiness again.';
+
+  @override
+  String get walletReadinessSectionTitle => 'AUTONOMOUS APPLE PAY READINESS';
+
+  @override
+  String get walletReadinessSectionFooter =>
+      'Payment cards are stored inside your Apple Watch\'s hardware Secure Element and must be provisioned directly on the Watch.';
+
+  @override
+  String get walletReadinessAppleAccountRow => 'Apple Account & Wallet Auth';
+
+  @override
+  String get walletReadinessAppleAccountReady => 'Ready (Wallet Auth)';
+
+  @override
+  String get walletReadinessAppleAccountSignedInNoAuth =>
+      'Signed in · Missing Wallet token';
+
+  @override
+  String get walletReadinessAppleAccountNotSignedIn => 'Not signed in';
+
+  @override
+  String get walletReadinessPasscodeRow => 'Watch Passcode';
+
+  @override
+  String get walletReadinessPasscodeSetUnlocked => 'Set · Unlocked';
+
+  @override
+  String get walletReadinessPasscodeSetLocked => 'Set · Locked';
+
+  @override
+  String get walletReadinessPasscodeNotSet => 'Not set (required)';
+
+  @override
+  String get walletReadinessPasscodeUnknown => 'Connect Watch to check';
+
+  @override
+  String get walletReadinessRelayRow => 'Watch Internet Relay';
+
+  @override
+  String walletReadinessRelayActive(int flows) {
+    return 'Active ($flows flows)';
+  }
+
+  @override
+  String get walletReadinessRelayLegacyS3 => 'Legacy S3 link';
+
+  @override
+  String get walletReadinessRelayStandby => 'Standby';
+
+  @override
+  String get walletReadinessRelayOffline => 'Watch offline';
+
+  @override
+  String get walletReadinessApplePayEndpointsRow =>
+      'Apple Pay & APNs Endpoints';
+
+  @override
+  String get walletReadinessAppStoreEndpointsRow =>
+      'App Store Bag & CDN Endpoints';
+
+  @override
+  String get walletReadinessEndpointsReachable => 'Reachable';
+
+  @override
+  String get walletReadinessEndpointsDegraded => 'Partially reachable';
+
+  @override
+  String get walletReadinessEndpointsUnreachable => 'Unreachable';
+
+  @override
+  String get walletReadinessEndpointsNotChecked => 'Not checked yet';
+
+  @override
+  String get walletReadinessCheckButton => 'Check Readiness';
+
+  @override
+  String get walletReadinessViaSocks => 'Via SOCKS5 proxy';
+
+  @override
+  String get walletAddCardGuideTitle => 'ADD A PAYMENT CARD ON APPLE WATCH';
+
+  @override
+  String get walletAddCardGuideSteps =>
+      '1. Sign in to your Apple Account and sync iCloud to Apple Watch.\n2. Ensure a Watch passcode is set and the Watch is unlocked.\n3. Open Wallet on Apple Watch, tap Add Card (+), enter your card details, and complete bank verification directly on the Watch.\n\nCards are provisioned directly into the Watch\'s hardware Secure Element.';
+
+  @override
+  String get appStoreReadinessSectionTitle => 'ON-WATCH APP STORE READINESS';
+
+  @override
+  String get appStoreReadinessSectionFooter =>
+      'Checks Media & Purchases account status, Watch Internet Relay, and Apple App Store endpoints (bag.itunes.apple.com, is1-ssl.mzstatic.com).';
+
+  @override
+  String get appStoreReadinessAccountRow => 'Media & Purchases Account';
+
+  @override
+  String get appStoreReadinessAccountReady => 'Ready';
+
+  @override
+  String get appStoreReadinessAccountMissing => 'Sign in required';
 }

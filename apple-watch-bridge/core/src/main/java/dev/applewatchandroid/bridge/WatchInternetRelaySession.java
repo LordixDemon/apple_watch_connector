@@ -24,6 +24,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /**
@@ -258,6 +259,10 @@ final class WatchInternetRelaySession implements AutoCloseable {
             return proxyPort;
         }
 
+        int hostRulesCount() {
+            return exactOrSuffixHosts.size() + subdomainOnlyHosts.size() + (matchAll ? 1 : 0);
+        }
+
         boolean matchesHost(String host) {
             if (!isEnabled() || host == null || host.isEmpty()) {
                 return false;
@@ -369,7 +374,20 @@ final class WatchInternetRelaySession implements AutoCloseable {
     private final Consumer<String> log;
     private final ExecutorService workers;
     private final Map<FlowKey, RelayFlow> flows = new LinkedHashMap<>();
+    private final AtomicLong totalFlowsConnected = new AtomicLong();
+    private final AtomicLong totalFlowsFailed = new AtomicLong();
     private boolean closed;
+
+    record TelemetrySnapshot(
+            boolean enabled,
+            boolean legacyS3,
+            boolean proxyAnnouncementAcknowledged,
+            int activeFlows,
+            long totalFlowsConnected,
+            long totalFlowsFailed,
+            boolean socksProxyConfigured,
+            int socksProxyHostRulesCount) {
+    }
 
     static WatchInternetRelaySession create(NormalLinkPipeSession link, Consumer<String> log) {
         if (link == null || log == null) {
@@ -421,6 +439,27 @@ final class WatchInternetRelaySession implements AutoCloseable {
 
     synchronized int activeFlowCount() {
         return closed ? 0 : flows.size();
+    }
+
+    long totalFlowsConnected() {
+        return totalFlowsConnected.get();
+    }
+
+    long totalFlowsFailed() {
+        return totalFlowsFailed.get();
+    }
+
+    synchronized TelemetrySnapshot telemetry(boolean legacyS3, boolean proxyAnnouncementAcknowledged) {
+        SocksProxyConfig socks = SocksProxyConfig.fromSystemProperties();
+        return new TelemetrySnapshot(
+                !closed,
+                legacyS3,
+                !closed && proxyAnnouncementAcknowledged,
+                closed ? 0 : flows.size(),
+                totalFlowsConnected.get(),
+                totalFlowsFailed.get(),
+                socks.isEnabled(),
+                socks.hostRulesCount());
     }
 
     synchronized boolean accept(NormalLinkPipeSession.DeliveredIp delivered) {
@@ -481,7 +520,7 @@ final class WatchInternetRelaySession implements AutoCloseable {
                         delivered.packet, expectedLocal, expectedRemote, isn)) {
                     RelayFlow flow = new RelayFlow(
                             delivered.dataClass, expectedLocal, expectedRemote,
-                            proxyPort, packet.sourcePort, open.takeStream(), nowMs);
+                            proxyPort, packet.sourcePort, open.takeStream(), nowMs, totalFlowsFailed);
                     flow.outboundIpv6.addLast(open.synAcknowledgement());
                     flows.put(key, flow);
                 } catch (IllegalArgumentException invalidSyn) {
@@ -618,6 +657,7 @@ final class WatchInternetRelaySession implements AutoCloseable {
                     flow.upstreamSocket = socket;
                     flow.phase = FlowPhase.RELAYING;
                     flow.flowOpenPending = true;
+                    totalFlowsConnected.incrementAndGet();
                     initialData = flow.pendingBeforeConnect.toByteArray();
                     flow.pendingBeforeConnect.reset();
                     eofAlready = flow.watchEofObserved;
@@ -981,6 +1021,7 @@ final class WatchInternetRelaySession implements AutoCloseable {
         final LinkedBlockingQueue<byte[]> toUpstream = new LinkedBlockingQueue<>(MAX_TO_UPSTREAM_CHUNKS);
         final ConcurrentLinkedDeque<byte[]> fromUpstream = new ConcurrentLinkedDeque<>();
         final AtomicInteger fromUpstreamBytes = new AtomicInteger();
+        final AtomicLong totalFlowsFailed;
 
         FlowPhase phase = FlowPhase.HEADER;
         String host;
@@ -1009,7 +1050,8 @@ final class WatchInternetRelaySession implements AutoCloseable {
                 int localPort,
                 int remotePort,
                 Ipv6TcpStream stream,
-                long nowMs) {
+                long nowMs,
+                AtomicLong totalFlowsFailed) {
             this.dataClass = dataClass;
             this.localAddress = localAddress.clone();
             this.remoteAddress = remoteAddress.clone();
@@ -1018,6 +1060,7 @@ final class WatchInternetRelaySession implements AutoCloseable {
             this.stream = stream;
             this.lastActivityMs = nowMs;
             this.lastRetransmitMs = nowMs;
+            this.totalFlowsFailed = totalFlowsFailed;
         }
 
         boolean enqueueToUpstream(byte[] chunk) {
@@ -1041,6 +1084,7 @@ final class WatchInternetRelaySession implements AutoCloseable {
                 return;
             }
             failed = true;
+            totalFlowsFailed.incrementAndGet();
             failPhase = phaseName;
             failError = detail;
             closeUpstreamQuietly();

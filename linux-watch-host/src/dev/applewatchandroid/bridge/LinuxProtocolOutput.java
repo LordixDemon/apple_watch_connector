@@ -82,7 +82,17 @@ final class LinuxProtocolOutput implements AutoCloseable {
                     WatchConnectivityCodec.BRIDGE_EVENT_PREFIX,
                     WatchConnectivityCodec.DESKTOP_EVENT_PREFIX.getBytes(StandardCharsets.US_ASCII),
                     WatchConnectivityCodec.MAX_EVENT_JSON_BYTES,
-                    raw -> WatchConnectivityCodec.encodeEventUtf8(WatchConnectivityCodec.decodeEventJson(raw))));
+                    raw -> WatchConnectivityCodec.encodeEventUtf8(WatchConnectivityCodec.decodeEventJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchWalletSyncCodec.BRIDGE_WALLET_PREFIX,
+                    WatchWalletSyncCodec.DESKTOP_WALLET_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchWalletSyncCodec.MAX_WALLET_JSON_BYTES,
+                    raw -> WatchWalletSyncCodec.encodeWalletUtf8(WatchWalletSyncCodec.decodeWalletJson(raw))),
+            new BridgeJsonForwardRule(
+                    WatchWalletSyncCodec.BRIDGE_READINESS_PREFIX,
+                    WatchWalletSyncCodec.DESKTOP_READINESS_PREFIX.getBytes(StandardCharsets.US_ASCII),
+                    WatchWalletSyncCodec.MAX_READINESS_JSON_BYTES,
+                    raw -> WatchWalletSyncCodec.encodeReadinessUtf8(WatchWalletSyncCodec.decodeLiveReadinessJson(raw))));
     private static final int MAX_FACE_WIRE_LINE =
             4 * ((ClockFaceObservationCodec.MAX_FRAME + 2) / 3) + 32;
     private static final int MAX_FACE_PROJECTION_BYTES = 2 * 1024 * 1024 - 1;

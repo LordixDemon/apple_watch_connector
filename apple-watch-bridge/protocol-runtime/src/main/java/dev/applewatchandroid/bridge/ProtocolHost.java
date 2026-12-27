@@ -344,6 +344,14 @@ class ProtocolHost {
                 topic = AppSyncConduitCodec.TOPIC;
                 type = 0;
                 payload = new byte[0];
+            } else if (WatchWalletSyncCodec.COMMAND_READINESS_REFRESH.equals(command)) {
+                topic = IdsApplicationRoute.PASSBOOK_PROVISIONING_SERVICE;
+                type = WatchWalletSyncCodec.TYPE_REMOTE_PASSCODE_STATE;
+                payload = new byte[0];
+            } else if (WatchWalletSyncCodec.isCommand(command)) {
+                topic = IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE;
+                type = WatchWalletSyncCodec.TYPE_PASS_SYNC_STATE_CHANGE;
+                payload = new byte[0];
             } else if (command.startsWith(NativeAddressBookSyncCodec.COMMAND)) {
                 topic = NativeAddressBookSyncCodec.TOPIC;
                 type = 0;

@@ -2974,3 +2974,264 @@ fn desktop_watch_accounts_and_sync_parsing_monotonicity_and_pending_initial_epoc
     assert!(s.apple_account.is_some());
     assert!(s.apple_account_signed_in);
 }
+
+
+#[test]
+fn wallet_and_readiness_state_parsers_split_live_and_offline_probe() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let unique_id = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    assert!(is_valid_canonical_wallet_unique_id(unique_id));
+    assert!(is_valid_canonical_wallet_unique_id("abCD0123456789+-EFGHijklMNO="));
+    assert!(!is_valid_canonical_wallet_unique_id("abCD0123456789/+-EFGHijklMN="));
+    assert!(!is_valid_canonical_wallet_unique_id("short="));
+
+    let mut s = State::default();
+    s.pair_id = Some(pair.into());
+    s.transport_epoch = Some(epoch.into());
+    s.ready = true;
+    s.verified = true;
+
+    // Seed offline-persistent local probe BEFORE any live Watch readiness arrives.
+    s.set_local_readiness_probe(LocalReadinessProbe {
+        probe_revision: 0,
+        last_probe_at_ms: 1_766_800_000_500,
+        apple_pay_endpoint_reachable: Some(true),
+        apns_endpoint_reachable: Some(true),
+        app_store_bag_reachable: Some(true),
+        app_store_cdn_reachable: Some(false),
+        probe_via_socks_proxy: false,
+        last_probe_error_code: Some("PROBE_FAILED".into()),
+    });
+    assert_eq!(s.watch_readiness_seq, 1);
+
+    // Valid DESKTOP_WATCH_WALLET_V1 accepted; journal stays clean.
+    let wallet_json = json!({
+        "schemaVersion": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 3,
+        "updatedAtMs": 1_766_800_001_000i64,
+        "syncPhase": "SYNCED",
+        "reconciled": true,
+        "syncStateVersion": 1,
+        "passCount": 1,
+        "lastErrorCode": null,
+        "activeTransferUniqueId": null,
+        "activeTransferProgressPct": 0,
+        "passes": [{
+            "uniqueId": unique_id,
+            "passTypeIdentifier": "pass.com.example.boarding",
+            "organizationName": "Example Air",
+            "description": "Boarding Pass",
+            "logoText": "Example Air",
+            "passStyle": "boardingPass",
+            "expirationDate": "2027-01-01T00:00:00Z",
+            "hasBarcode": true,
+            "hasNfc": false,
+            "fileSizeBytes": 42_150,
+            "source": "companion"
+        }]
+    });
+    let journal_before = s.journal.len();
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{wallet_json}"));
+    assert_eq!(s.watch_wallet_revision, Some(3));
+    assert_eq!(s.watch_wallet_sync_phase.as_deref(), Some("SYNCED"));
+    assert!(s.watch_wallet_reconciled);
+    assert_eq!(s.watch_wallet_pass_count, 1);
+    assert_eq!(s.journal.len(), journal_before);
+
+    // PII field in pass item must be rejected fail-closed.
+    let mut pii_wallet = wallet_json.clone();
+    pii_wallet["revision"] = json!(4);
+    pii_wallet["passes"][0]["serialNumber"] = json!("SECRET-123");
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{pii_wallet}"));
+    assert_eq!(s.watch_wallet_revision, Some(3));
+
+    // Stale epoch rejected.
+    let mut stale_wallet = wallet_json.clone();
+    stale_wallet["revision"] = json!(5);
+    stale_wallet["epoch"] = json!("33333333-3333-4333-8333-333333333333");
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{stale_wallet}"));
+    assert_eq!(s.watch_wallet_revision, Some(3));
+
+    // Raw BRIDGE_WATCH_WALLET_V1 / BRIDGE_WATCH_READINESS_V1 fenced from journal.
+    s.observe("BRIDGE_WATCH_WALLET_V1:{\"secret\":true}");
+    s.observe("BRIDGE_WATCH_READINESS_V1:{\"secret\":true}");
+    assert_eq!(s.journal.len(), journal_before);
+
+    // Live DESKTOP_WATCH_READINESS_V1 merges with local probe WITHOUT clobbering probe fields!
+    let readiness_json = json!({
+        "schemaVersion": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 2,
+        "updatedAtMs": 1_766_800_002_000i64,
+        "passcodeKnown": true,
+        "hasPasscodeSet": true,
+        "isPasscodeLocked": false,
+        "unlockWithPhoneEnabled": false,
+        "passcodeSource": "passbook_provisioning",
+        "internetRelayEnabled": true,
+        "internetRelayLegacyS3": false,
+        "proxyAnnouncementAcknowledged": true,
+        "activeRelayFlows": 1,
+        "totalRelayFlowsConnected": 4,
+        "totalRelayFlowsFailed": 0,
+        "socksProxyConfigured": false,
+        "socksProxyHostRulesCount": 0,
+        "lastProbeAtMs": 0,
+        "applePayEndpointReachable": null,
+        "apnsEndpointReachable": null,
+        "appStoreBagReachable": null,
+        "appStoreCdnReachable": null,
+        "probeViaSocksProxy": false,
+        "lastProbeErrorCode": null
+    });
+    s.observe(&format!("DESKTOP_WATCH_READINESS_V1:{readiness_json}"));
+    let (merged_online, summary_online) = s.merged_readiness_value(true);
+    assert!(summary_online.live);
+    assert_eq!(merged_online["pair"], pair);
+    assert_eq!(merged_online["passcodeKnown"], true);
+    assert_eq!(merged_online["hasPasscodeSet"], true);
+    assert_eq!(merged_online["proxyAnnouncementAcknowledged"], true);
+    assert_eq!(merged_online["lastProbeAtMs"], 1_766_800_000_500i64);
+    assert_eq!(merged_online["applePayEndpointReachable"], true);
+    assert_eq!(merged_online["appStoreCdnReachable"], false);
+    assert_eq!(merged_online["lastProbeErrorCode"], "PROBE_FAILED");
+    assert_eq!(merged_online["revision"], 3); // live(2) + probe(1)
+
+    // BRIDGE_TRANSPORT_V1:DOWN clears watch_wallet & watch_readiness_live, preserving local_readiness_probe!
+    let seq_before_down = s.watch_readiness_seq;
+    s.observe("BRIDGE_TRANSPORT_V1:DOWN");
+    assert!(s.watch_wallet.is_none());
+    assert!(s.watch_readiness_live.is_none());
+    assert!(s.local_readiness_probe.is_some());
+    assert!(s.watch_readiness_seq > seq_before_down);
+    let (merged_offline, summary_offline) = s.merged_readiness_value(false);
+    assert!(!summary_offline.live);
+    assert!(merged_offline["pair"].is_null());
+    assert!(merged_offline["epoch"].is_null());
+    assert_eq!(merged_offline["passcodeKnown"], false);
+    assert!(merged_offline["hasPasscodeSet"].is_null());
+    assert_eq!(merged_offline["lastProbeAtMs"], 1_766_800_000_500i64);
+    assert_eq!(merged_offline["applePayEndpointReachable"], true);
+
+    // LE ACL CONNECTED: and LINUX_PAIR_ID_V1: pair change also clear live state while preserving probe!
+    s.ready = true;
+    s.verified = true;
+    s.transport_epoch = Some(epoch.into());
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{wallet_json}"));
+    s.observe(&format!("DESKTOP_WATCH_READINESS_V1:{readiness_json}"));
+    assert!(s.watch_wallet.is_some());
+    assert!(s.watch_readiness_live.is_some());
+    s.observe("LE ACL CONNECTED: handle=0x0001");
+    assert!(s.watch_wallet.is_none());
+    assert!(s.watch_readiness_live.is_none());
+    assert!(s.local_readiness_probe.is_some());
+
+    s.ready = true;
+    s.verified = true;
+    s.transport_epoch = Some(epoch.into());
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{wallet_json}"));
+    s.observe(&format!("DESKTOP_WATCH_READINESS_V1:{readiness_json}"));
+    s.observe("LINUX_PAIR_ID_V1:99999999-9999-4999-8999-999999999999");
+    assert!(s.watch_wallet.is_none());
+    assert!(s.watch_readiness_live.is_none());
+    assert!(s.local_readiness_probe.is_some());
+}
+
+#[test]
+fn wallet_parser_matches_track_a_bounds_and_pass_count_invariant() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let unique_id = "AAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    let pass_type_180 = format!("pass.com.example:boarding/{}", "a".repeat(180 - 26));
+    assert_eq!(pass_type_180.chars().count(), 180);
+    let org_160 = "O".repeat(160);
+    let logo_160 = "L".repeat(160);
+
+    let mut valid = json!({
+        "schemaVersion": 1,
+        "pair": pair,
+        "epoch": epoch,
+        "revision": 10,
+        "updatedAtMs": 1_766_800_001_000i64,
+        "syncPhase": "SYNCED",
+        "reconciled": true,
+        "syncStateVersion": 1,
+        "passCount": 1,
+        "lastErrorCode": null,
+        "activeTransferUniqueId": null,
+        "activeTransferProgressPct": 0,
+        "passes": [{
+            "uniqueId": unique_id,
+            "passTypeIdentifier": pass_type_180,
+            "organizationName": org_160,
+            "description": "Boarding Pass",
+            "logoText": logo_160,
+            "passStyle": "boardingPass",
+            "expirationDate": "2027-01-01T00:00:00Z",
+            "hasBarcode": true,
+            "hasNfc": false,
+            "fileSizeBytes": 42_150,
+            "source": "companion"
+        }]
+    });
+
+    let mut s = State {
+        pair_id: Some(pair.into()),
+        transport_epoch: Some(epoch.into()),
+        ready: true,
+        verified: true,
+        ..State::default()
+    };
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
+    assert_eq!(s.watch_wallet_revision, Some(10));
+    assert_eq!(
+        s.watch_wallet.as_ref().unwrap()["passes"][0]["passTypeIdentifier"],
+        pass_type_180
+    );
+    assert_eq!(
+        s.watch_wallet.as_ref().unwrap()["passes"][0]["organizationName"],
+        org_160
+    );
+    assert_eq!(
+        s.watch_wallet.as_ref().unwrap()["passes"][0]["logoText"],
+        logo_160
+    );
+
+    // passTypeIdentifier > 180 chars rejected.
+    valid["revision"] = json!(11);
+    valid["passes"][0]["passTypeIdentifier"] = json!("a".repeat(181));
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
+    assert_eq!(s.watch_wallet_revision, Some(10));
+
+    // Control char in passTypeIdentifier rejected.
+    valid["revision"] = json!(12);
+    valid["passes"][0]["passTypeIdentifier"] = json!("pass.com.\x7fbad");
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
+    assert_eq!(s.watch_wallet_revision, Some(10));
+
+    // organizationName > 160 chars rejected.
+    valid["revision"] = json!(13);
+    valid["passes"][0]["passTypeIdentifier"] = json!(pass_type_180);
+    valid["passes"][0]["organizationName"] = json!("O".repeat(161));
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
+    assert_eq!(s.watch_wallet_revision, Some(10));
+
+    // logoText > 160 chars rejected.
+    valid["revision"] = json!(14);
+    valid["passes"][0]["organizationName"] = json!(org_160);
+    valid["passes"][0]["logoText"] = json!("L".repeat(161));
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
+    assert_eq!(s.watch_wallet_revision, Some(10));
+
+    // passCount != passes.len() rejected.
+    valid["revision"] = json!(15);
+    valid["passes"][0]["logoText"] = json!(logo_160);
+    valid["passCount"] = json!(2);
+    s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
+    assert_eq!(s.watch_wallet_revision, Some(10));
+}

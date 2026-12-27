@@ -82,13 +82,27 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
                         errorMessage = "Could not open the Watch app package picker",
                     )
                 }
+                "pickWalletPass" -> {
+                    launchDocumentPicker(
+                        requestCode = REQUEST_PICK_WALLET_PASS,
+                        intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*"),
+                        result = result,
+                        errorMessage = "Could not open the Wallet pass picker",
+                    )
+                }
                 else -> result.notImplemented()
             }
         }
     }
 
     fun activityResult(request: Int, status: Int, data: Intent?): Boolean {
-        if (request != REQUEST_SAVE && request != REQUEST_PICK_VIDEO && request != REQUEST_PICK_WATCH_APP) return false
+        if (request != REQUEST_SAVE
+            && request != REQUEST_PICK_VIDEO
+            && request != REQUEST_PICK_WATCH_APP
+            && request != REQUEST_PICK_WALLET_PASS
+        ) return false
         val result = pending ?: return true
         val expected = pendingRequest
         val payload = bytes
@@ -128,6 +142,24 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
             } catch (_: Exception) {
                 completeActiveWrite(write) {
                     result.error("READ_FAILED", "Could not read the Watch app package", null)
+                }
+            }
+            return true
+        }
+        if (request == REQUEST_PICK_WALLET_PASS) {
+            if (status != Activity.RESULT_OK || uri == null) {
+                result.success(null)
+                return true
+            }
+            val write = ActiveWrite(result)
+            activeWrite = write
+            try {
+                io.execute {
+                    streamPickedWalletPass(uri, write)
+                }
+            } catch (_: Exception) {
+                completeActiveWrite(write) {
+                    result.error("READ_FAILED", "Could not read the Wallet pass", null)
                 }
             }
             return true
@@ -244,6 +276,83 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         }
     }
 
+    private fun streamPickedWalletPass(uri: Uri, write: ActiveWrite) {
+        var tempFile: File? = null
+        var delivered = false
+        val buffer = ByteArray(STREAM_COPY_CHUNK_BYTES)
+        try {
+            if (closed || write.completed.get() || Thread.currentThread().isInterrupted) {
+                error("File dialog closed")
+            }
+            val reportedSize = queryDocumentSize(uri)
+            if (reportedSize != null && reportedSize > MAX_WALLET_PASS_INPUT_BYTES) {
+                postWatchAppError(write, null, "OVERSIZED", "Wallet pass exceeds 8 MiB.")
+                return
+            }
+            val pickerDir = File(activity.cacheDir, WALLET_PASS_PICKER_DIR)
+            if (!pickerDir.exists() && !pickerDir.mkdirs() && !pickerDir.isDirectory) {
+                error("Cannot create Wallet pass cache directory")
+            }
+            sweepExpiredPickerFiles(pickerDir, ".pkpass.tmp")
+            val displayName = sanitizeDisplayName(queryDocumentDisplayName(uri), "pass.pkpass")
+            val outFile = File(pickerDir, "wallet-pass-${UUID.randomUUID()}.pkpass.tmp")
+            tempFile = outFile
+            write.tempFile = outFile
+            val digest = MessageDigest.getInstance("SHA-256")
+            var totalBytes = 0L
+            activity.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    while (true) {
+                        if (closed || write.completed.get() || Thread.currentThread().isInterrupted) {
+                            error("File dialog closed")
+                        }
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        if (read == 0) continue
+                        totalBytes += read.toLong()
+                        if (totalBytes > MAX_WALLET_PASS_INPUT_BYTES) {
+                            postWatchAppError(write, outFile, "OVERSIZED", "Wallet pass exceeds 8 MiB.")
+                            return
+                        }
+                        output.write(buffer, 0, read)
+                        digest.update(buffer, 0, read)
+                    }
+                    output.fd.sync()
+                }
+            } ?: error("Cannot read selected Wallet pass")
+            if (totalBytes == 0L) {
+                postWatchAppError(write, outFile, "EMPTY", "Selected Wallet pass is empty.")
+                return
+            }
+            val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+            val payload = mapOf(
+                "path" to outFile.absolutePath,
+                "name" to displayName,
+                "totalBytes" to totalBytes,
+                "sha256" to sha256,
+            )
+            delivered = true
+            main.post {
+                completeActiveWrite(
+                    write,
+                    onComplete = {
+                        write.tempFile = null
+                        write.result.success(payload)
+                    },
+                    onAlreadyCompleted = { outFile.delete() },
+                )
+            }
+        } catch (_: Exception) {
+            postWatchAppError(write, tempFile, "READ_FAILED", "Could not read the Wallet pass")
+        } finally {
+            buffer.fill(0)
+            if (!delivered) {
+                tempFile?.delete()
+                write.tempFile = null
+            }
+        }
+    }
+
     private fun launchDocumentPicker(
         requestCode: Int,
         intent: Intent,
@@ -289,11 +398,11 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         }
     }
 
-    private fun sweepExpiredPickerFiles(pickerDir: File) {
+    private fun sweepExpiredPickerFiles(pickerDir: File, suffix: String = ".ipa.tmp") {
         val cutoff = System.currentTimeMillis() - WATCH_APP_PICKER_TTL_MS
         val children = pickerDir.listFiles() ?: return
         for (child in children) {
-            if (child.isFile && child.name.endsWith(".ipa.tmp") && child.lastModified() < cutoff) {
+            if (child.isFile && child.name.endsWith(suffix) && child.lastModified() < cutoff) {
                 child.delete()
             }
         }
@@ -320,13 +429,13 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         }
     }
 
-    private fun sanitizeDisplayName(raw: String?): String {
-        if (raw.isNullOrBlank()) return "watch-app.ipa"
+    private fun sanitizeDisplayName(raw: String?, fallback: String = "watch-app.ipa"): String {
+        if (raw.isNullOrBlank()) return fallback
         val cleaned = raw.trim()
             .replace('/', '_')
             .replace('\\', '_')
             .filter { it >= ' ' && it != '\u007F' }
-        return if (cleaned.isEmpty()) "watch-app.ipa" else cleaned.take(200)
+        return if (cleaned.isEmpty()) fallback else cleaned.take(200)
     }
 
     private fun queryDocumentSize(uri: Uri): Long? {
@@ -381,10 +490,13 @@ internal class WatchFaceFilesAdapter(private val activity: Activity, engine: Flu
         private const val REQUEST_SAVE = 4817
         private const val REQUEST_PICK_VIDEO = 4818
         private const val REQUEST_PICK_WATCH_APP = 4819
+        private const val REQUEST_PICK_WALLET_PASS = 4820
         private const val MAX_VIDEO_INPUT_BYTES = 80L * 1024L * 1024L
         private const val MAX_WATCH_APP_INPUT_BYTES = 128L * 1024L * 1024L
+        private const val MAX_WALLET_PASS_INPUT_BYTES = 8L * 1024L * 1024L
         private const val STREAM_COPY_CHUNK_BYTES = 64 * 1024
         private const val WATCH_APP_PICKER_DIR = "watch-app-picker"
+        private const val WALLET_PASS_PICKER_DIR = "wallet-pass-picks"
         private const val WATCH_APP_PICKER_TTL_MS = 30L * 60L * 1000L
         private val ALLOWED_MIME_TYPES = setOf(
             "application/octet-stream",

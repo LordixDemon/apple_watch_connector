@@ -11,10 +11,12 @@ import '../../models/watch_app_preferences.dart';
 import '../../models/watch_apple_account.dart';
 import '../../models/watch_connectivity.dart';
 import '../../models/watch_storage.dart';
+import '../../models/watch_wallet.dart';
 import 'rust_core_api.dart';
 
 part 'rust_bridge_transport_account.dart';
 part 'rust_bridge_transport_apps.dart';
+part 'rust_bridge_transport_wallet.dart';
 
 /// Projects observed Rust facts into the same contract used by Android Binder.
 /// No native device UUID is a persisted pairing, and no BLE callback is IDS.
@@ -76,6 +78,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
   final _SeqCachedDomain _appleAccountDomain = _SeqCachedDomain();
   final _SeqCachedDomain _watchAccountsDomain = _SeqCachedDomain();
   final _SeqCachedDomain _watchAccountSyncDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchWalletDomain = _SeqCachedDomain();
+  final _SeqCachedDomain _watchReadinessDomain = _SeqCachedDomain();
   Map<String, dynamic> _connection = const {};
   final Duration? pollInterval;
 
@@ -96,6 +100,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _watchConnectivityDomain.clearCache();
     _watchAccountsDomain.clearCache();
     _watchAccountSyncDomain.clearCache();
+    _watchWalletDomain.clearCache();
+    _watchReadinessDomain.clearCache();
   }
 
   void _resetAllCachesAndSeqs() {
@@ -109,6 +115,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     _appleAccountDomain.reset();
     _watchAccountsDomain.reset();
     _watchAccountSyncDomain.reset();
+    _watchWalletDomain.reset();
+    _watchReadinessDomain.reset();
   }
 
   Map<String, dynamic> _handleCoreCommandFailure(Object error) {
@@ -376,6 +384,29 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
         validFaceEpoch: validFaceEpoch,
         uuidPattern: _uuidPattern,
       );
+      final watchWalletMeta = _watchWalletDomain.syncFromSnapshot(
+        snapshot,
+        prefix: 'watchWallet',
+        ready: ready,
+        normalizedPair: normalizedPair,
+        validFaceEpoch: validFaceEpoch,
+        uuidPattern: _uuidPattern,
+      );
+      final watchReadinessSeq = _syncWatchReadinessSeqFromSnapshot(snapshot);
+      final rawReadinessPair = snapshot['watchReadinessPair'];
+      final watchReadinessPair =
+          ready &&
+              rawReadinessPair is String &&
+              _uuidPattern.hasMatch(rawReadinessPair)
+          ? rawReadinessPair
+          : null;
+      final rawReadinessEpoch = snapshot['watchReadinessEpoch'];
+      final watchReadinessEpoch =
+          ready &&
+              rawReadinessEpoch is String &&
+              _uuidPattern.hasMatch(rawReadinessEpoch)
+          ? rawReadinessEpoch
+          : null;
       final softwareUpdateMap = snapshot['softwareUpdate'] is Map
           ? snapshot['softwareUpdate'] as Map
           : null;
@@ -702,6 +733,40 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
           'watchAccountSyncPair': ?watchAccountSyncMeta.pair,
           'watchAccountSyncEpoch': ?watchAccountSyncMeta.epoch,
         },
+        if (ready && watchWalletMeta.seq != null)
+          'watchWalletSeq': watchWalletMeta.seq,
+        if (ready &&
+            snapshot['watchWalletObservedAt'] is int &&
+            snapshot['watchWalletRevision'] is int) ...{
+          'watchWalletObservedAt': snapshot['watchWalletObservedAt'],
+          'watchWalletRevision': snapshot['watchWalletRevision'],
+          if (snapshot['watchWalletSyncPhase'] is String)
+            'watchWalletSyncPhase': snapshot['watchWalletSyncPhase'],
+          'watchWalletReconciled': snapshot['watchWalletReconciled'] == true,
+          if (snapshot['watchWalletPassCount'] is int)
+            'watchWalletPassCount': snapshot['watchWalletPassCount'],
+          'watchWalletPair': ?watchWalletMeta.pair,
+          'watchWalletEpoch': ?watchWalletMeta.epoch,
+        },
+        // Unconditional Watch Readiness metadata (offline probe + live Watch state).
+        'watchReadinessSeq': ?watchReadinessSeq,
+        'watchReadinessPair': ?watchReadinessPair,
+        'watchReadinessEpoch': ?watchReadinessEpoch,
+        if (snapshot['watchReadinessRevision'] is int)
+          'watchReadinessRevision': snapshot['watchReadinessRevision'],
+        if (snapshot['watchReadinessObservedAt'] is int)
+          'watchReadinessObservedAt': snapshot['watchReadinessObservedAt'],
+        'watchReadinessPasscodeKnown':
+            ready && snapshot['watchReadinessPasscodeKnown'] == true,
+        if (ready &&
+            snapshot['watchReadinessPasscodeKnown'] == true &&
+            snapshot['watchReadinessHasPasscodeSet'] is bool)
+          'watchReadinessHasPasscodeSet':
+              snapshot['watchReadinessHasPasscodeSet'],
+        'watchReadinessProxyAck':
+            ready && snapshot['watchReadinessProxyAck'] == true,
+        if (snapshot['watchReadinessLastProbeAt'] is int)
+          'watchReadinessLastProbeAt': snapshot['watchReadinessLastProbeAt'],
         if (facesMatch) ...{
           'faceCollectionKnown': true,
           'faceCollectionObservedAt': faces['time'],
@@ -1040,6 +1105,8 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
       watchProfilesEpoch:
           _connection['watchProfilesEpoch'] ??
           _connection['faceCollectionEpoch'],
+      watchWalletEpoch:
+          _connection['watchWalletEpoch'] ?? _connection['faceCollectionEpoch'],
     );
     refresh();
     if (_connection['bridgeAvailable'] != true && method != 'disconnectWatch') {
@@ -1047,6 +1114,7 @@ final class RustBridgeTransport implements OwnedBridgeTransport {
     }
     final appCommand =
         _handleAppleAccountCommand(method, arguments) ??
+        _handleWalletCommand(method, arguments, preRefresh) ??
         _handleAppEcosystemCommand(method, arguments, preRefresh);
     Map<String, dynamic> request;
     if (appCommand != null) {

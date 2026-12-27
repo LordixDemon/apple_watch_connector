@@ -3,6 +3,7 @@ import 'package:crypto/crypto.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
 import '../models/watch_app_install.dart';
+import '../models/watch_wallet.dart';
 import 'native_watch_face_archive.dart';
 import 'native_face_photos.dart';
 
@@ -10,6 +11,7 @@ import 'native_face_photos.dart';
 class WatchFaceFiles {
   static const int maxWatchAppBytes = 128 * 1024 * 1024;
   static const int maxWatchProfileBytes = 128 * 1024;
+  static const int maxWatchWalletPassBytes = kWatchWalletMaxPassBytes;
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
   Future<Uint8List?> openPhoto() async {
     final file = await openFile(
@@ -244,4 +246,108 @@ class WatchFaceFiles {
       sha256: digest,
     );
   }
+
+  /// Picks an Apple Wallet `.pkpass` archive (`<= 8 MiB`) with incremental SHA-256.
+  /// - Android streams into private `cacheDir/wallet-pass-picks/*.tmp` via
+  ///   `WatchFaceFilesAdapter.pickWalletPass`.
+  /// - Desktop uses path-based `file_selector` and computes incremental SHA-256
+  ///   without buffering the archive in memory.
+  Future<PickedWalletPassFile?> pickWalletPassFile() async {
+    if (Platform.isAndroid) {
+      try {
+        final raw = await _android.invokeMethod<Map<Object?, Object?>>(
+          'pickWalletPass',
+        );
+        if (raw == null) return null;
+        final path = raw['path'];
+        final name = raw['name'];
+        final totalBytes = raw['totalBytes'];
+        final digest = raw['sha256'];
+        if (path is! String ||
+            path.isEmpty ||
+            name is! String ||
+            name.isEmpty ||
+            totalBytes is! int ||
+            totalBytes < 1 ||
+            totalBytes > maxWatchWalletPassBytes ||
+            digest is! String ||
+            !_sha256Pattern.hasMatch(digest)) {
+          throw const FormatException('Invalid Wallet pass metadata.');
+        }
+        return PickedWalletPassFile(
+          path: path,
+          name: name,
+          totalBytes: totalBytes,
+          sha256: digest,
+          isTemporaryFile: true,
+        );
+      } on PlatformException catch (e) {
+        if (e.code == 'OVERSIZED') {
+          throw const FormatException('Wallet pass exceeds 8 MiB.');
+        }
+        if (e.code == 'EMPTY') {
+          throw const FormatException('Selected Wallet pass is empty.');
+        }
+        rethrow;
+      }
+    }
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: 'Apple Wallet Pass',
+          extensions: ['pkpass'],
+          mimeTypes: [
+            'application/vnd.apple.pkpass',
+            'application/octet-stream',
+          ],
+          uniformTypeIdentifiers: ['com.apple.pkpass', 'public.data'],
+        ),
+      ],
+    );
+    if (file == null) return null;
+    if (file.path.isEmpty) {
+      throw const FormatException('Selected Wallet pass path is unavailable.');
+    }
+    final length = await file.length();
+    if (length < 1) {
+      throw const FormatException('Selected Wallet pass is empty.');
+    }
+    if (length > maxWatchWalletPassBytes) {
+      throw const FormatException('Wallet pass exceeds 8 MiB.');
+    }
+    final sink = _FileSha256Sink();
+    final conv = sha256.startChunkedConversion(sink);
+    var hashedBytes = 0;
+    await for (final chunk in File(file.path).openRead()) {
+      hashedBytes += chunk.length;
+      if (hashedBytes > maxWatchWalletPassBytes) {
+        conv.close();
+        throw const FormatException('Wallet pass exceeds 8 MiB.');
+      }
+      conv.add(chunk);
+    }
+    conv.close();
+    if (hashedBytes != length || sink.digest == null) {
+      throw const FormatException('Could not hash selected Wallet pass.');
+    }
+    return PickedWalletPassFile(
+      path: file.path,
+      name: file.name.isNotEmpty ? file.name : 'pass.pkpass',
+      totalBytes: length,
+      sha256: sink.digest.toString(),
+      isTemporaryFile: false,
+    );
+  }
+}
+
+final class _FileSha256Sink implements Sink<Digest> {
+  Digest? digest;
+
+  @override
+  void add(Digest data) {
+    digest = data;
+  }
+
+  @override
+  void close() {}
 }

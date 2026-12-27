@@ -45,6 +45,10 @@ final class IdsApplicationRoute {
             "com.apple.private.alloy.anisette";
     static final String ACCOUNTS_SYNC_SERVICE =
             "com.apple.private.alloy.accountssync";
+    static final String PASSBOOK_GENERAL_SERVICE =
+            "com.apple.private.alloy.passbook.general";
+    static final String PASSBOOK_PROVISIONING_SERVICE =
+            "com.apple.private.alloy.passbook.provisioning";
     static final int MAX_WATCH_CONNECTIVITY_SUBSERVICE_LENGTH = 180;
     private static final java.util.regex.Pattern WATCH_CONNECTIVITY_SUBSERVICE_PATTERN =
             java.util.regex.Pattern.compile("^[A-Za-z0-9-]+(\\.[A-Za-z0-9-]+)+$");
@@ -154,7 +158,8 @@ final class IdsApplicationRoute {
     static IdsApplicationRoute forTopic(
             String topic) {
         if (NativeMapsCompanionCodec.TOPIC.equals(topic)
-                || ACCOUNTS_SYNC_SERVICE.equals(topic)) {
+                || ACCOUNTS_SYNC_SERVICE.equals(topic)
+                || PASSBOOK_GENERAL_SERVICE.equals(topic)) {
             return new IdsApplicationRoute(topic, IdsUtunConnectionName.PROTECTION_CLASS_C, IdsUtunConnectionName.PRIORITY_DEFAULT);
         }
         if (NanoRegistryPropertyCodec
@@ -207,6 +212,7 @@ final class IdsApplicationRoute {
                 || APP_SYNC_CONDUIT_SERVICE.equals(topic)
                 || WATCH_CONNECTIVITY_SERVICE.equals(topic)
                 || ANISETTE_SERVICE.equals(topic)
+                || PASSBOOK_PROVISIONING_SERVICE.equals(topic)
                 || TELEPHONY_SERVICE.equals(
                         topic)) {
             return new IdsApplicationRoute(

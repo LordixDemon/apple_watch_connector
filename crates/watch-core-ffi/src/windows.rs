@@ -75,6 +75,11 @@ mod tests {
                 "appendWatchAppUpload",
                 MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,
             ),
+            json_with_exact_len(
+                "appendWatchWalletPassUpload",
+                MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,
+            ),
+            json_with_exact_len("removeWatchWalletPass", MAX_STANDARD_REQUEST_BYTES + 1),
             json_with_exact_len("addNativeFace", MAX_ADD_FACE_REQUEST_BYTES + 1),
             json_with_exact_len("installWatchProfile", MAX_INSTALL_PROFILE_REQUEST_BYTES + 1),
         ];

@@ -4858,4 +4858,214 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get appleAccountCommandUnavailable =>
       'Служба аккаунта Apple недоступна.';
+
+  @override
+  String get walletAndApplePayTitle => 'Wallet и Apple Pay';
+
+  @override
+  String get walletPassesSectionTitle => 'КАРТЫ И БИЛЕТЫ WALLET (.PKPASS)';
+
+  @override
+  String get walletPassesSectionFooter =>
+      'Обновление устанавливает базовое состояние синхронизации Wallet и отображает карты, отправленные в текущей сессии, а также обновления с Apple Watch.';
+
+  @override
+  String get walletImportPassButton => 'Импортировать .pkpass';
+
+  @override
+  String get walletRefreshButton => 'Обновить';
+
+  @override
+  String get walletConnectToSyncHint =>
+      'Подключите Apple Watch для синхронизации файлов .pkpass.';
+
+  @override
+  String get walletNoPassesSynced =>
+      'В этой сессии карты ещё не синхронизировались.';
+
+  @override
+  String get walletSyncPhaseIdle => 'Ожидание';
+
+  @override
+  String get walletSyncPhaseReconciling => 'Сверка состояния…';
+
+  @override
+  String get walletSyncPhasePushing => 'Отправка карты…';
+
+  @override
+  String get walletSyncPhaseRemoving => 'Удаление карты…';
+
+  @override
+  String get walletSyncPhaseSynced => 'Синхронизировано';
+
+  @override
+  String get walletSyncPhaseError => 'Ошибка синхронизации';
+
+  @override
+  String get walletBaselineReconciled => 'База сверена';
+
+  @override
+  String get walletBaselineNotReconciled => 'Ожидается сверка';
+
+  @override
+  String walletUploadingPass(String fileName, int percent) {
+    return 'Загрузка $fileName ($percent%)…';
+  }
+
+  @override
+  String walletTransferProgress(int percent) {
+    return 'Передача на Apple Watch ($percent%)…';
+  }
+
+  @override
+  String get walletPassStyleBoardingPass => 'Посадочный талон';
+
+  @override
+  String get walletPassStyleCoupon => 'Купон';
+
+  @override
+  String get walletPassStyleEventTicket => 'Билет';
+
+  @override
+  String get walletPassStyleStoreCard => 'Карта магазина';
+
+  @override
+  String get walletPassStyleGeneric => 'Карта';
+
+  @override
+  String get walletBadgeNfc => 'NFC';
+
+  @override
+  String get walletBadgeBarcode => 'Штрихкод';
+
+  @override
+  String walletPassExpires(String date) {
+    return 'Действует до $date';
+  }
+
+  @override
+  String get walletPassRemoveButton => 'Удалить';
+
+  @override
+  String get walletPassRemoveDialogTitle => 'Удалить карту с Apple Watch?';
+
+  @override
+  String walletPassRemoveDialogMessage(String passName) {
+    return 'Удалить «$passName» из Apple Wallet на ваших Apple Watch?';
+  }
+
+  @override
+  String get walletCommandQueued => 'Запрос Wallet отправлен.';
+
+  @override
+  String walletCommandRejected(String code) {
+    return 'Запрос Wallet отклонён ($code).';
+  }
+
+  @override
+  String get walletCommandUnavailable => 'Служба Wallet недоступна.';
+
+  @override
+  String get walletRateLimitedBanner =>
+      'Подождите несколько секунд перед повторной проверкой готовности.';
+
+  @override
+  String get walletReadinessSectionTitle => 'ГОТОВНОСТЬ АВТОНОМНОГО APPLE PAY';
+
+  @override
+  String get walletReadinessSectionFooter =>
+      'Платёжные карты хранятся в аппаратном модуле Secure Element часов Apple Watch и добавляются непосредственно на часах.';
+
+  @override
+  String get walletReadinessAppleAccountRow => 'Аккаунт Apple и токен Wallet';
+
+  @override
+  String get walletReadinessAppleAccountReady => 'Готово (токен Wallet)';
+
+  @override
+  String get walletReadinessAppleAccountSignedInNoAuth =>
+      'Вход выполнен · Нет токена Wallet';
+
+  @override
+  String get walletReadinessAppleAccountNotSignedIn => 'Вход не выполнен';
+
+  @override
+  String get walletReadinessPasscodeRow => 'Код-пароль часов';
+
+  @override
+  String get walletReadinessPasscodeSetUnlocked => 'Задан · Разблокированы';
+
+  @override
+  String get walletReadinessPasscodeSetLocked => 'Задан · Заблокированы';
+
+  @override
+  String get walletReadinessPasscodeNotSet => 'Не задан (обязателен)';
+
+  @override
+  String get walletReadinessPasscodeUnknown => 'Подключите часы для проверки';
+
+  @override
+  String get walletReadinessRelayRow => 'Интернет-ретранслятор часов';
+
+  @override
+  String walletReadinessRelayActive(int flows) {
+    return 'Активен ($flows потоков)';
+  }
+
+  @override
+  String get walletReadinessRelayLegacyS3 => 'Устаревшее соединение S3';
+
+  @override
+  String get walletReadinessRelayStandby => 'Ожидание';
+
+  @override
+  String get walletReadinessRelayOffline => 'Часы не подключены';
+
+  @override
+  String get walletReadinessApplePayEndpointsRow => 'Серверы Apple Pay и APNs';
+
+  @override
+  String get walletReadinessAppStoreEndpointsRow =>
+      'Серверы App Store (Bag и CDN)';
+
+  @override
+  String get walletReadinessEndpointsReachable => 'Доступны';
+
+  @override
+  String get walletReadinessEndpointsDegraded => 'Частично доступны';
+
+  @override
+  String get walletReadinessEndpointsUnreachable => 'Недоступны';
+
+  @override
+  String get walletReadinessEndpointsNotChecked => 'Ещё не проверялось';
+
+  @override
+  String get walletReadinessCheckButton => 'Проверить готовность';
+
+  @override
+  String get walletReadinessViaSocks => 'Через SOCKS5-прокси';
+
+  @override
+  String get walletAddCardGuideTitle => 'КАК ДОБАВИТЬ КАРТУ НА APPLE WATCH';
+
+  @override
+  String get walletAddCardGuideSteps =>
+      '1. Войдите в аккаунт Apple и синхронизируйте iCloud с Apple Watch.\n2. Убедитесь, что на часах задан код-пароль и они разблокированы.\n3. Откройте Wallet на Apple Watch, нажмите «Добавить карту» (+), введите реквизиты карты и подтвердите её в банке прямо на часах.\n\nКарты записываются напрямую в аппаратный Secure Element часов.';
+
+  @override
+  String get appStoreReadinessSectionTitle => 'ГОТОВНОСТЬ APP STORE НА ЧАСАХ';
+
+  @override
+  String get appStoreReadinessSectionFooter =>
+      'Проверяет статус аккаунта «Медиа и покупки», интернет-ретранслятор часов и серверы App Store (bag.itunes.apple.com, is1-ssl.mzstatic.com).';
+
+  @override
+  String get appStoreReadinessAccountRow => 'Аккаунт «Медиа и покупки»';
+
+  @override
+  String get appStoreReadinessAccountReady => 'Готово';
+
+  @override
+  String get appStoreReadinessAccountMissing => 'Требуется вход';
 }

@@ -196,6 +196,16 @@ mod tests {
             "{\"method\":\"deleteWatchAppleAccount\"}",
             "{\"method\":\"respondWatchAccountPrompt\"}",
             "{\"method\":\"cancelWatchAccountPrompt\"}",
+            "{\"method\":\"getWatchWalletState\"}",
+            "{\"method\":\"refreshWatchWallet\"}",
+            "{\"method\":\"stageWatchWalletPassFromPath\"}",
+            "{\"method\":\"beginWatchWalletPassUpload\"}",
+            "{\"method\":\"appendWatchWalletPassUpload\"}",
+            "{\"method\":\"finishWatchWalletPassUpload\"}",
+            "{\"method\":\"cancelWatchWalletPassUpload\"}",
+            "{\"method\":\"removeWatchWalletPass\"}",
+            "{\"method\":\"getWatchReadinessState\"}",
+            "{\"method\":\"refreshWatchReadiness\"}",
         ] {
             assert_eq!(control::dispatch(line)["status"], "UNSUPPORTED_OPERATION");
         }
@@ -244,6 +254,11 @@ mod tests {
                 "appendWatchAppUpload",
                 MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,
             ),
+            json_with_exact_len(
+                "appendWatchWalletPassUpload",
+                MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,
+            ),
+            json_with_exact_len("removeWatchWalletPass", MAX_STANDARD_REQUEST_BYTES + 1),
             json_with_exact_len("addNativeFace", MAX_ADD_FACE_REQUEST_BYTES + 1),
             json_with_exact_len("installWatchProfile", MAX_INSTALL_PROFILE_REQUEST_BYTES + 1),
         ];

@@ -1493,5 +1493,113 @@
       }
     }
   },
-  "appleAccountCommandUnavailable": "Apple 계정 서비스를 사용할 수 없습니다."
+  "appleAccountCommandUnavailable": "Apple 계정 서비스를 사용할 수 없습니다.",
+  "walletAndApplePayTitle": "지갑 및 Apple Pay",
+  "walletPassesSectionTitle": "지갑 패스 (.PKPASS)",
+  "walletPassesSectionFooter": "새로 고침은 워치 지갑 동기화 기준선을 설정하며, 현재 세션에서 동기화된 패스와 Apple Watch에서 보고한 업데이트를 표시합니다.",
+  "walletImportPassButton": ".pkpass 가져오기",
+  "walletRefreshButton": "새로 고침",
+  "walletConnectToSyncHint": ".pkpass 패스를 동기화하려면 Apple Watch를 연결하세요.",
+  "walletNoPassesSynced": "이 세션에서 아직 동기화된 패스가 없습니다.",
+  "walletSyncPhaseIdle": "대기 중",
+  "walletSyncPhaseReconciling": "기준선 조정 중…",
+  "walletSyncPhasePushing": "패스 동기화 중…",
+  "walletSyncPhaseRemoving": "패스 제거 중…",
+  "walletSyncPhaseSynced": "동기화됨",
+  "walletSyncPhaseError": "동기화 오류",
+  "walletBaselineReconciled": "기준선 동기화됨",
+  "walletBaselineNotReconciled": "기준선 대기 중",
+  "walletUploadingPass": "{fileName} 업로드 중 ({percent}%)…",
+  "@walletUploadingPass": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletTransferProgress": "Apple Watch로 동기화 중 ({percent}%)…",
+  "@walletTransferProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletPassStyleBoardingPass": "탑승권",
+  "walletPassStyleCoupon": "쿠폰",
+  "walletPassStyleEventTicket": "이벤트 티켓",
+  "walletPassStyleStoreCard": "매장 카드",
+  "walletPassStyleGeneric": "패스",
+  "walletBadgeNfc": "NFC",
+  "walletBadgeBarcode": "바코드",
+  "walletPassExpires": "만료: {date}",
+  "@walletPassExpires": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "walletPassRemoveButton": "제거",
+  "walletPassRemoveDialogTitle": "Apple Watch에서 패스를 제거할까요?",
+  "walletPassRemoveDialogMessage": "Apple Watch의 Apple 지갑에서 \"{passName}\"을(를) 제거할까요?",
+  "@walletPassRemoveDialogMessage": {
+    "placeholders": {
+      "passName": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandQueued": "지갑 요청을 보냈습니다.",
+  "walletCommandRejected": "지갑 요청이 거부되었습니다({code}).",
+  "@walletCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandUnavailable": "지갑 서비스를 사용할 수 없습니다.",
+  "walletRateLimitedBanner": "준비 상태를 다시 확인하기 전에 몇 초 기다려 주세요.",
+  "walletReadinessSectionTitle": "독립 실행형 APPLE PAY 준비 상태",
+  "walletReadinessSectionFooter": "결제 카드는 Apple Watch의 하드웨어 Secure Element에 저장되며 워치에서 직접 등록해야 합니다.",
+  "walletReadinessAppleAccountRow": "Apple 계정 및 지갑 인증",
+  "walletReadinessAppleAccountReady": "준비됨 (지갑 인증)",
+  "walletReadinessAppleAccountSignedInNoAuth": "로그인됨 · 지갑 토큰 없음",
+  "walletReadinessAppleAccountNotSignedIn": "로그인되지 않음",
+  "walletReadinessPasscodeRow": "워치 암호",
+  "walletReadinessPasscodeSetUnlocked": "설정됨 · 잠금 해제됨",
+  "walletReadinessPasscodeSetLocked": "설정됨 · 잠김",
+  "walletReadinessPasscodeNotSet": "설정되지 않음 (필수)",
+  "walletReadinessPasscodeUnknown": "확인하려면 워치 연결",
+  "walletReadinessRelayRow": "워치 인터넷 릴레이",
+  "walletReadinessRelayActive": "활성 ({flows}개 흐름)",
+  "@walletReadinessRelayActive": {
+    "placeholders": {
+      "flows": {
+        "type": "int"
+      }
+    }
+  },
+  "walletReadinessRelayLegacyS3": "레거시 S3 연결",
+  "walletReadinessRelayStandby": "대기",
+  "walletReadinessRelayOffline": "워치 오프라인",
+  "walletReadinessApplePayEndpointsRow": "Apple Pay 및 APNs 서버",
+  "walletReadinessAppStoreEndpointsRow": "App Store Bag 및 CDN 서버",
+  "walletReadinessEndpointsReachable": "연결 가능",
+  "walletReadinessEndpointsDegraded": "일부 연결 가능",
+  "walletReadinessEndpointsUnreachable": "연결 불가",
+  "walletReadinessEndpointsNotChecked": "아직 확인되지 않음",
+  "walletReadinessCheckButton": "준비 상태 확인",
+  "walletReadinessViaSocks": "SOCKS5 프록시 경유",
+  "walletAddCardGuideTitle": "APPLE WATCH에서 카드 추가 방법",
+  "walletAddCardGuideSteps": "1. Apple 계정에 로그인하고 iCloud를 Apple Watch에 동기화하세요.\n2. 워치 암호가 설정되어 있고 잠금이 해제되어 있는지 확인하세요.\n3. Apple Watch에서 지갑 앱을 열고 카드 추가(+)를 탭한 뒤 카드 정보를 입력하고 워치에서 직접 은행 인증을 완료하세요.\n\n결제 카드는 워치의 하드웨어 Secure Element에 직접 등록됩니다.",
+  "appStoreReadinessSectionTitle": "워치 APP STORE 준비 상태",
+  "appStoreReadinessSectionFooter": "미디어 및 구입 항목 계정 상태, 워치 인터넷 릴레이 및 Apple App Store 서버(bag.itunes.apple.com, is1-ssl.mzstatic.com)를 확인합니다.",
+  "appStoreReadinessAccountRow": "미디어 및 구입 항목 계정",
+  "appStoreReadinessAccountReady": "준비됨",
+  "appStoreReadinessAccountMissing": "로그인 필요"
 }

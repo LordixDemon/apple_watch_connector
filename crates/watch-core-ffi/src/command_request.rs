@@ -15,7 +15,9 @@ pub(crate) fn parse_command_request(bytes: &[u8]) -> Option<serde_json::Value> {
     let limit = match request["method"].as_str() {
         Some("installWatchProfile") => MAX_INSTALL_PROFILE_REQUEST_BYTES,
         Some("addNativeFace") => MAX_ADD_FACE_REQUEST_BYTES,
-        Some("appendWatchAppUpload") => MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES,
+        Some("appendWatchAppUpload" | "appendWatchWalletPassUpload") => {
+            MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES
+        }
         Some("updateWatchAppPreferences") => MAX_APP_PREFS_REQUEST_BYTES,
         _ => MAX_STANDARD_REQUEST_BYTES,
     };
@@ -84,12 +86,35 @@ mod tests {
             "approveWatchConnectivityPlugin",
             "revokeWatchConnectivityPlugin",
             "rotateWatchConnectivityToken",
+            "getWatchWalletState",
+            "refreshWatchWallet",
+            "stageWatchWalletPassFromPath",
+            "beginWatchWalletPassUpload",
+            "finishWatchWalletPassUpload",
+            "cancelWatchWalletPassUpload",
+            "removeWatchWalletPass",
+            "getWatchReadinessState",
+            "refreshWatchReadiness",
         ] {
             let wc_max = json_with_exact_len(wc_method, MAX_STANDARD_REQUEST_BYTES);
             let wc_over = json_with_exact_len(wc_method, MAX_STANDARD_REQUEST_BYTES + 1);
             assert!(parse_command_request(&wc_max).is_some());
             assert!(parse_command_request(&wc_over).is_none());
         }
+
+        let wallet_chunk_mid =
+            json_with_exact_len("appendWatchWalletPassUpload", MAX_APP_PREFS_REQUEST_BYTES + 1);
+        let wallet_chunk_max = json_with_exact_len(
+            "appendWatchWalletPassUpload",
+            MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES,
+        );
+        let wallet_chunk_over = json_with_exact_len(
+            "appendWatchWalletPassUpload",
+            MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,
+        );
+        assert!(parse_command_request(&wallet_chunk_mid).is_some());
+        assert!(parse_command_request(&wallet_chunk_max).is_some());
+        assert!(parse_command_request(&wallet_chunk_over).is_none());
 
         assert!(parse_command_request(&std_max).is_some());
         assert!(parse_command_request(&std_over).is_none());

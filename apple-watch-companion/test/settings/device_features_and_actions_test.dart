@@ -359,9 +359,37 @@ void main() {
           ),
         );
         expect(find.text('Available Features'), findsOneWidget);
-        expect(find.text('Not supported yet'), findsNWidgets(14));
+        expect(find.text('Not supported yet'), findsNWidgets(15));
         expect(find.text('Available'), findsNothing);
+        expect(find.text('Wallet & Apple Pay'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    test(
+      'WatchFeatures gates all 10 Wallet and Readiness methods under watchWallet',
+      tags: ['unit'],
+      () {
+        final disabled = WatchFeatures.fromMap({'watchWallet': false});
+        final enabled = WatchFeatures.fromMap({'watchWallet': true});
+        expect(disabled.watchWallet, isFalse);
+        expect(enabled.watchWallet, isTrue);
+        for (final method in const [
+          'getWatchWalletState',
+          'refreshWatchWallet',
+          'stageWatchWalletPassFromPath',
+          'beginWatchWalletPassUpload',
+          'appendWatchWalletPassUpload',
+          'finishWatchWalletPassUpload',
+          'cancelWatchWalletPassUpload',
+          'removeWatchWalletPass',
+          'getWatchReadinessState',
+          'refreshWatchReadiness',
+        ]) {
+          expect(WatchFeatures.featureForCommand(method), 'watchWallet');
+          expect(disabled.supportsCommand(method), isFalse, reason: method);
+          expect(enabled.supportsCommand(method), isTrue, reason: method);
+        }
       },
     );
 

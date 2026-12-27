@@ -1493,5 +1493,113 @@
       }
     }
   },
-  "appleAccountCommandUnavailable": "Apple 账户服务不可用。"
+  "appleAccountCommandUnavailable": "Apple 账户服务不可用。",
+  "walletAndApplePayTitle": "钱包与 Apple Pay",
+  "walletPassesSectionTitle": "钱包凭证 (.PKPASS)",
+  "walletPassesSectionFooter": "刷新将建立手表钱包同步基线，并显示本次会话同步的凭证以及 Apple Watch 上报的更新。",
+  "walletImportPassButton": "导入 .pkpass",
+  "walletRefreshButton": "刷新",
+  "walletConnectToSyncHint": "连接 Apple Watch 以同步 .pkpass 凭证。",
+  "walletNoPassesSynced": "本次会话尚未同步任何凭证。",
+  "walletSyncPhaseIdle": "空闲",
+  "walletSyncPhaseReconciling": "正在核对基线…",
+  "walletSyncPhasePushing": "正在同步凭证…",
+  "walletSyncPhaseRemoving": "正在移除凭证…",
+  "walletSyncPhaseSynced": "已同步",
+  "walletSyncPhaseError": "同步错误",
+  "walletBaselineReconciled": "基线已同步",
+  "walletBaselineNotReconciled": "待核对基线",
+  "walletUploadingPass": "正在上传 {fileName}（{percent}%）…",
+  "@walletUploadingPass": {
+    "placeholders": {
+      "fileName": {
+        "type": "String"
+      },
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletTransferProgress": "正在同步至 Apple Watch（{percent}%）…",
+  "@walletTransferProgress": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "walletPassStyleBoardingPass": "登机牌",
+  "walletPassStyleCoupon": "优惠券",
+  "walletPassStyleEventTicket": "活动门票",
+  "walletPassStyleStoreCard": "商店卡",
+  "walletPassStyleGeneric": "凭证",
+  "walletBadgeNfc": "NFC",
+  "walletBadgeBarcode": "条码",
+  "walletPassExpires": "有效期至 {date}",
+  "@walletPassExpires": {
+    "placeholders": {
+      "date": {
+        "type": "String"
+      }
+    }
+  },
+  "walletPassRemoveButton": "移除",
+  "walletPassRemoveDialogTitle": "从 Apple Watch 移除凭证？",
+  "walletPassRemoveDialogMessage": "确定要从 Apple Watch 的 Apple 钱包中移除“{passName}”吗？",
+  "@walletPassRemoveDialogMessage": {
+    "placeholders": {
+      "passName": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandQueued": "钱包请求已发送。",
+  "walletCommandRejected": "钱包请求被拒绝（{code}）。",
+  "@walletCommandRejected": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "walletCommandUnavailable": "钱包服务不可用。",
+  "walletRateLimitedBanner": "请稍候几秒后再重新检查就绪状态。",
+  "walletReadinessSectionTitle": "手表独立 APPLE PAY 就绪状态",
+  "walletReadinessSectionFooter": "支付卡片存储在 Apple Watch 的硬件安全隔区（Secure Element）中，必须在手表上直接添加。",
+  "walletReadinessAppleAccountRow": "Apple 账户与钱包授权",
+  "walletReadinessAppleAccountReady": "就绪（钱包授权）",
+  "walletReadinessAppleAccountSignedInNoAuth": "已登录 · 缺少钱包令牌",
+  "walletReadinessAppleAccountNotSignedIn": "未登录",
+  "walletReadinessPasscodeRow": "手表密码",
+  "walletReadinessPasscodeSetUnlocked": "已设置 · 已解锁",
+  "walletReadinessPasscodeSetLocked": "已设置 · 已锁定",
+  "walletReadinessPasscodeNotSet": "未设置（必需）",
+  "walletReadinessPasscodeUnknown": "连接手表以检查",
+  "walletReadinessRelayRow": "手表网络中继",
+  "walletReadinessRelayActive": "活跃（{flows} 条连接）",
+  "@walletReadinessRelayActive": {
+    "placeholders": {
+      "flows": {
+        "type": "int"
+      }
+    }
+  },
+  "walletReadinessRelayLegacyS3": "旧版 S3 链路",
+  "walletReadinessRelayStandby": "待命",
+  "walletReadinessRelayOffline": "手表离线",
+  "walletReadinessApplePayEndpointsRow": "Apple Pay 与 APNs 端点",
+  "walletReadinessAppStoreEndpointsRow": "App Store Bag 与 CDN 端点",
+  "walletReadinessEndpointsReachable": "可访问",
+  "walletReadinessEndpointsDegraded": "部分可访问",
+  "walletReadinessEndpointsUnreachable": "不可访问",
+  "walletReadinessEndpointsNotChecked": "尚未检查",
+  "walletReadinessCheckButton": "检查就绪状态",
+  "walletReadinessViaSocks": "经由 SOCKS5 代理",
+  "walletAddCardGuideTitle": "如何在 APPLE WATCH 上添加支付卡",
+  "walletAddCardGuideSteps": "1. 登录 Apple 账户并将 iCloud 同步至 Apple Watch。\n2. 确认手表已设置密码并处于解锁状态。\n3. 在 Apple Watch 上打开“钱包”，轻点“添加卡片”(+)，输入卡号并直接在手表上完成银行验证。\n\n支付卡将直接写入手表的硬件安全隔区（Secure Element）。",
+  "appStoreReadinessSectionTitle": "手表 APP STORE 就绪状态",
+  "appStoreReadinessSectionFooter": "检查媒体与购买项目账户状态、手表网络中继以及 Apple App Store 端点（bag.itunes.apple.com、is1-ssl.mzstatic.com）。",
+  "appStoreReadinessAccountRow": "媒体与购买项目账户",
+  "appStoreReadinessAccountReady": "就绪",
+  "appStoreReadinessAccountMissing": "需要登录"
 }

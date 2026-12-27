@@ -9,6 +9,7 @@ import 'watch_connectivity.dart';
 import 'watch_features.dart';
 import 'watch_model_catalog.dart';
 import 'watch_storage.dart';
+import 'watch_wallet.dart';
 
 final class DiscoveredWatch {
   final String token, productType, watchOs;
@@ -131,6 +132,8 @@ final class WatchConnectionState {
   final WatchProfilesMetadata watchProfiles;
   final WatchConnectivityMetadata watchConnectivity;
   final WatchAppleAccountMetadata watchAppleAccount;
+  final WatchWalletMetadata watchWallet;
+  final WatchReadinessMetadata watchReadiness;
   final bool bridgeAvailable,
       identityKnown,
       hasPair,
@@ -177,6 +180,8 @@ final class WatchConnectionState {
     this.watchProfiles = const WatchProfilesMetadata(),
     this.watchConnectivity = const WatchConnectivityMetadata(),
     this.watchAppleAccount = const WatchAppleAccountMetadata(),
+    this.watchWallet = const WatchWalletMetadata(),
+    this.watchReadiness = const WatchReadinessMetadata(),
     this.bridgeAvailable = false,
     this.identityKnown = false,
     this.hasPair = false,
@@ -256,6 +261,8 @@ final class WatchConnectionState {
     watchProfiles: WatchProfilesMetadata.fromBridge(data),
     watchConnectivity: WatchConnectivityMetadata.fromBridge(data),
     watchAppleAccount: WatchAppleAccountMetadata.fromBridge(data),
+    watchWallet: WatchWalletMetadata.fromBridge(data),
+    watchReadiness: WatchReadinessMetadata.fromBridge(data),
     bridgeAvailable: data['bridgeAvailable'] == true,
     identityKnown: data['identityKnown'] == true,
     hasPair: data['hasPair'] == true,
@@ -420,6 +427,8 @@ final class WatchConnectionState {
           watchProfiles == other.watchProfiles &&
           watchConnectivity == other.watchConnectivity &&
           watchAppleAccount == other.watchAppleAccount &&
+          watchWallet == other.watchWallet &&
+          watchReadiness == other.watchReadiness &&
           bridgeAvailable == other.bridgeAvailable &&
           identityKnown == other.identityKnown &&
           hasPair == other.hasPair &&

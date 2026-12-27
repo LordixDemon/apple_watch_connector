@@ -159,6 +159,7 @@ final class ModernIdsSessionRunner {
         observedWatchUdid = null;
         watchStorageSession = null;
         appServices.onWatchAccountSessionReset("SESSION_RESET");
+        appServices.resetWatchWallet();
         if (watchAccountSession != null) {
             watchAccountSession.destroy();
             watchAccountSession = null;
@@ -298,6 +299,7 @@ final class ModernIdsSessionRunner {
         observedWatchUdid = null;
         watchStorageSession = null;
         appServices.onWatchAccountSessionReset("SESSION_RESET");
+        appServices.resetWatchWallet();
         if (watchAccountSession != null) {
             watchAccountSession.destroy();
             watchAccountSession = null;
@@ -1010,7 +1012,8 @@ final class ModernIdsSessionRunner {
             maybeUpdateLeLinkParameters();
             long sliceMs =
                     ((appConduitInstall != null && appConduitInstall.isActivelyStreaming())
-                            || (watchConnectivity != null && watchConnectivity.hasActiveFileStreaming())) ? 15L
+                            || (watchConnectivity != null && watchConnectivity.hasActiveFileStreaming())
+                            || appServices.watchWalletTransferActive()) ? 15L
                             : callRelay.audioPending() ? 20L : pendingNanoSetup
                             ? 80L
                             : (activeIdsBridge != null && activeIdsBridge.hasActiveInternetRelayFlows()
@@ -1201,6 +1204,7 @@ final class ModernIdsSessionRunner {
                     appServices.drainWatchConnectivityCommands(remoteCid);
                     appServices.pollWatchConnectivity(remoteCid);
                     appServices.pollWatchAccount(remoteCid);
+                    appServices.pollWatchWallet(remoteCid);
                     drainStaleFlowSeeds(remoteCid);
                     continue;
                 }
@@ -1276,6 +1280,7 @@ final class ModernIdsSessionRunner {
         appServices.pollAppConduitInstall(remoteCid);
         appServices.pollWatchConnectivity(remoteCid);
         appServices.pollWatchAccount(remoteCid);
+        appServices.pollWatchWallet(remoteCid);
     }
 
     /**
@@ -1480,7 +1485,8 @@ final class ModernIdsSessionRunner {
                 || activeIdsBridge.hasPendingApplicationFrames()
                 || activeIdsBridge.hasActiveInternetRelayFlows()
                 || (appConduitInstall != null && appConduitInstall.isActive())
-                || (watchConnectivity != null && watchConnectivity.hasActiveFileStreaming());
+                || (watchConnectivity != null && watchConnectivity.hasActiveFileStreaming())
+                || appServices.watchWalletTransferActive();
         byte[] update = scheduler.poll(BridgeClock.elapsedRealtime(), session.connectionHandle, forceActive);
         if (update == null) return;
         try {

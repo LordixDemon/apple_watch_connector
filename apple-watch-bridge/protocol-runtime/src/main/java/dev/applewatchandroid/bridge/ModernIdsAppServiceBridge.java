@@ -16,6 +16,7 @@ final class ModernIdsAppServiceBridge {
     private final ModernIdsWatchStorageAndPrefsBridge storageAndPrefs;
     private final ModernIdsWatchConnectivityBridge watchConnectivity;
     private final ModernIdsWatchAccountBridge watchAccount;
+    private final ModernIdsWalletBridge wallet;
 
     /** WatchOS 10 peers (max <= 21) use resumable image transfers and may alias session replies. */
     boolean usesCompatibility21Bulletins() {
@@ -38,6 +39,7 @@ final class ModernIdsAppServiceBridge {
         this.storageAndPrefs = new ModernIdsWatchStorageAndPrefsBridge(session, runner);
         this.watchConnectivity = new ModernIdsWatchConnectivityBridge(session, runner);
         this.watchAccount = new ModernIdsWatchAccountBridge(session, runner);
+        this.wallet = new ModernIdsWalletBridge(session, runner);
     }
 
     void processNowPlaying(NowPlayingSession.Output output, int remoteCid) throws Exception {
@@ -223,6 +225,13 @@ final class ModernIdsAppServiceBridge {
                 if (msg.accountSync != null
                         && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(msg.topic)) {
                     watchAccount.handleAccountsSyncCommand(msg, remoteCid);
+                    continue;
+                }
+                if (msg.request != null
+                        && (IdsApplicationRoute.PASSBOOK_GENERAL_SERVICE.equals(msg.topic)
+                                || IdsApplicationRoute.PASSBOOK_PROVISIONING_SERVICE.equals(msg.topic))
+                        && WatchWalletSyncCodec.isCommand(msg.request.command())) {
+                    wallet.handleWalletCommand(msg, remoteCid);
                     continue;
                 }
                 if (msg.request != null
@@ -1349,5 +1358,33 @@ final class ModernIdsAppServiceBridge {
 
     void pollWatchAccount(long nowElapsed, long nowWall, int remoteCid) {
         watchAccount.pollWatchAccount(nowElapsed, nowWall, remoteCid);
+    }
+
+    void handlePassbookGeneralEvent(IdsModernSessionCoordinator.SessionEvent event, int remoteCid) {
+        wallet.handlePassbookGeneralEvent(event, remoteCid);
+    }
+
+    void handlePassbookProvisioningEvent(IdsModernSessionCoordinator.SessionEvent event) {
+        wallet.handlePassbookProvisioningEvent(event);
+    }
+
+    void observePairedUnlockStatusEvent(IdsModernSessionCoordinator.SessionEvent event) {
+        wallet.observePairedUnlockStatusEvent(event);
+    }
+
+    void onOperationalReadyForWallet(int remoteCid) {
+        wallet.onOperationalReady(remoteCid);
+    }
+
+    void pollWatchWallet(int remoteCid) {
+        wallet.tick(remoteCid);
+    }
+
+    boolean watchWalletTransferActive() {
+        return wallet.hasActiveTransfer();
+    }
+
+    void resetWatchWallet() {
+        wallet.reset();
     }
 }

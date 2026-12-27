@@ -30,6 +30,7 @@ import 'sounds_haptics_screen.dart';
 import 'storage_screen.dart';
 import 'watch_app_installer_screen.dart';
 import 'watch_connectivity_screen.dart';
+import 'wallet_and_apple_pay_screen.dart';
 import 'watch_unlock_screen.dart';
 
 class MyWatchSettingsGroups extends StatelessWidget {
@@ -138,6 +139,7 @@ class MyWatchSettingsGroups extends StatelessWidget {
         // Brightness, Sounds & Haptics, Gestures, Accessibility, Privacy &
         // Sensors, Orientation, Updates, Storage)
         if (connection.features.appleAccount ||
+            connection.features.watchWallet ||
             connection.features.watchSettings ||
             connection.features.telemetry ||
             connection.features.appStorage ||
@@ -168,6 +170,17 @@ class MyWatchSettingsGroups extends StatelessWidget {
                       ? const MyWatchUpdateCountBadge()
                       : null,
                   onTap: () => onPushScreen(const AppleAccountScreen()),
+                ),
+              if (connection.features.watchWallet)
+                IosListTile(
+                  key: const ValueKey('my_watch_wallet_row'),
+                  icon: CupertinoIcons.creditcard_fill,
+                  iconBackgroundColor: const Color(0xFF3A3A3C),
+                  title: s.walletAndApplePayTitle,
+                  trailingText: connection.watchWallet.passCount > 0
+                      ? '${connection.watchWallet.passCount}'
+                      : null,
+                  onTap: () => onPushScreen(const WalletAndApplePayScreen()),
                 ),
               if (connection.features.watchSettings ||
                   connection.features.telemetry ||
@@ -431,6 +444,18 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           icon: CupertinoIcons.person_crop_circle_fill,
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const AppleAccountScreen()),
+        ),
+      if (connection.features.watchWallet)
+        (
+          title: s.walletAndApplePayTitle,
+          keywords:
+              'wallet apple pay pkpass pass boarding pass ticket card contactless nfc readiness '
+              'кошелек кошелёк карты оплата пропуск посадочный билет apple pay готовность '
+              '지갑 애플 페이 패스 카드 탑승권 티켓 결제 준비 '
+              '钱包 苹果支付 卡包 凭证 登机牌 门票 卡片 支付 就绪',
+          icon: CupertinoIcons.creditcard_fill,
+          color: const Color(0xFF3A3A3C),
+          onTap: () => onPushScreen(const WalletAndApplePayScreen()),
         ),
       if (connection.features.watchSettings ||
           connection.features.telemetry ||

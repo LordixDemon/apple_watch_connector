@@ -3,6 +3,7 @@ mod account;
 mod apps;
 mod connectivity;
 mod install;
+mod wallet;
 
 #[cfg(all(test, unix))]
 use apps::validate_watch_app_pref_delta;
@@ -12,6 +13,7 @@ use crate::{
     app_install_staging::AppInstallStaging,
     staging_fs::unix_now_ms,
     state::{State, token},
+    wallet_staging::WalletPassStaging,
     watch_connectivity::WatchConnectivityService,
     watch_settings::find_spec,
 };
@@ -66,6 +68,11 @@ pub struct LinuxBackend {
     adapters: crate::adapters::AdapterRegistry,
     health: crate::health::HealthSnapshotCache,
     app_install_staging: AppInstallStaging,
+    wallet_staging: WalletPassStaging,
+    last_readiness_probe_started: Option<Instant>,
+    #[cfg(test)]
+    readiness_probe_override:
+        Option<Arc<dyn Fn() -> crate::state::LocalReadinessProbe + Send + Sync>>,
     active_strategies: Vec<u8>,
 }
 impl Default for LinuxBackend {
@@ -129,6 +136,10 @@ impl LinuxBackend {
             adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
             health: crate::health::HealthSnapshotCache::default(),
             app_install_staging: AppInstallStaging::default(),
+            wallet_staging: WalletPassStaging::default(),
+            last_readiness_probe_started: None,
+            #[cfg(test)]
+            readiness_probe_override: None,
             state_dir,
             resume_after_stop: false,
             stop_deadline: None,
@@ -180,6 +191,10 @@ impl LinuxBackend {
             adapters: crate::adapters::AdapterRegistry::new(state_dir.clone()),
             health: crate::health::HealthSnapshotCache::default(),
             app_install_staging: AppInstallStaging::default(),
+            wallet_staging: WalletPassStaging::default(),
+            last_readiness_probe_started: None,
+            #[cfg(test)]
+            readiness_probe_override: None,
             state_dir,
             resume_after_stop: false,
             stop_deadline: None,
@@ -325,6 +340,8 @@ impl LinuxBackend {
             state.clear_watch_connectivity();
             state.clear_watch_accounts();
             state.clear_watch_account_sync();
+            state.clear_watch_wallet();
+            state.clear_watch_readiness_live();
             state.activation_challenge = None;
             state.pending_initial_about_epoch = None;
             state.pending_initial_apps_epoch = None;
@@ -345,6 +362,7 @@ impl LinuxBackend {
             }
             drop(state);
             self.app_install_staging.clear_all(&self.state_dir);
+            self.wallet_staging.clear_all(&self.state_dir);
             // Preserve persisted wc/bindings.json across reconnects; only clear ephemeral staging and notify live IPC clients.
             self.wc.on_watch_disconnected();
         }
@@ -420,6 +438,9 @@ impl LinuxBackend {
             let next_watch_connectivity_seq = state.watch_connectivity_seq.wrapping_add(1);
             let next_watch_accounts_seq = state.watch_accounts_seq.wrapping_add(1);
             let next_watch_account_sync_seq = state.watch_account_sync_seq.wrapping_add(1);
+            let next_watch_wallet_seq = state.watch_wallet_seq.wrapping_add(1);
+            let next_watch_readiness_seq = state.watch_readiness_seq.wrapping_add(1);
+            let preserved_local_readiness_probe = state.local_readiness_probe.clone();
             let preserved_apple_account = state.apple_account.clone();
             let preserved_apple_account_seq = state.apple_account_seq;
             let preserved_apple_account_revision = state.apple_account_revision;
@@ -454,6 +475,9 @@ impl LinuxBackend {
                 apple_account_source_revision: preserved_apple_account_source_revision,
                 watch_accounts_seq: next_watch_accounts_seq,
                 watch_account_sync_seq: next_watch_account_sync_seq,
+                watch_wallet_seq: next_watch_wallet_seq,
+                watch_readiness_seq: next_watch_readiness_seq,
+                local_readiness_probe: preserved_local_readiness_probe,
                 watch_settings: preserved_settings,
                 ..State::default()
             };
@@ -619,6 +643,7 @@ impl LinuxBackend {
             "appInstaller": available,
             "watchConnectivity": available,
             "appleAccount": account_available,
+            "watchWallet": available,
         });
         let capabilities = json!({
             "platform": if cfg!(target_os="windows") {"windows"} else {"linux"},
@@ -671,6 +696,7 @@ impl LinuxBackend {
             "appleAccountHasPendingPrompt": state.ready && state.verified && state.watch_account_sync_has_pending_prompt,
             "watchAccountsSeq": state.watch_accounts_seq,
             "watchAccountSyncSeq": state.watch_account_sync_seq,
+            "watchWalletSeq": state.watch_wallet_seq,
             "operationStatuses": state.operation_statuses.iter().cloned().collect::<Vec<_>>(),
             "capabilities": capabilities,
         });
@@ -686,6 +712,7 @@ impl LinuxBackend {
             if let Some(phase) = state.apple_account_phase.as_deref() {
                 obj.insert("appleAccountPhase".into(), json!(phase));
             }
+            Self::append_readiness_snapshot(&state, self.child.is_some(), obj);
             if let Some(ch) = &state.activation_challenge {
                 obj.insert("activationChallengeId".into(), json!(ch.id));
                 obj.insert("activationTitle".into(), json!(ch.title));
@@ -750,6 +777,7 @@ impl LinuxBackend {
                     }
                     Self::append_app_ecosystem_snapshot(&state, obj);
                     Self::append_account_watch_snapshot(&state, obj);
+                    Self::append_wallet_watch_snapshot(&state, obj);
                 }
                 state.append_watch_settings_to_snapshot(obj);
             } else {
@@ -1228,6 +1256,26 @@ impl LinuxBackend {
                 self.cmd_respond_watch_account_prompt(&mut request)
             }
             Some("cancelWatchAccountPrompt") => self.cmd_cancel_watch_account_prompt(&request),
+            Some("getWatchWalletState") => self.cmd_get_watch_wallet_state(&request),
+            Some("refreshWatchWallet") => self.cmd_refresh_watch_wallet(&request),
+            Some("stageWatchWalletPassFromPath") => {
+                self.cmd_stage_watch_wallet_pass_from_path(&request)
+            }
+            Some("beginWatchWalletPassUpload") => {
+                self.cmd_begin_watch_wallet_pass_upload(&request)
+            }
+            Some("appendWatchWalletPassUpload") => {
+                self.cmd_append_watch_wallet_pass_upload(&request)
+            }
+            Some("finishWatchWalletPassUpload") => {
+                self.cmd_finish_watch_wallet_pass_upload(&request)
+            }
+            Some("cancelWatchWalletPassUpload") => {
+                self.cmd_cancel_watch_wallet_pass_upload(&request)
+            }
+            Some("removeWatchWalletPass") => self.cmd_remove_watch_wallet_pass(&request),
+            Some("getWatchReadinessState") => self.cmd_get_watch_readiness_state(&request),
+            Some("refreshWatchReadiness") => self.cmd_refresh_watch_readiness(&request),
             Some("refreshFaceCollection" | "setActiveFace" | "addNativeFace") => {
                 let request_id = generate_uuid_v4();
                 let adding = request["method"] == "addNativeFace";
@@ -1461,6 +1509,7 @@ impl LinuxBackend {
                 }
                 apps::secure_remove_app_prefs_mirror(&self.state_dir.join("app-prefs-mirror"));
                 self.app_install_staging.clear_all(&self.state_dir);
+                self.wallet_staging.clear_all(&self.state_dir);
                 let storage_path = self.state_dir.join("storage/usage.json");
                 if let Ok(meta) = std::fs::symlink_metadata(&storage_path)
                     && meta.is_file()
@@ -1491,6 +1540,8 @@ impl LinuxBackend {
                     state.clear_watch_connectivity();
                     state.clear_watch_accounts();
                     state.clear_watch_account_sync();
+                    state.clear_watch_wallet();
+                    state.clear_watch_readiness_live();
                     state.clear_apple_account();
                     state.activation_challenge = None;
                     state.transport_epoch = None;
@@ -1796,6 +1847,7 @@ impl Drop for LinuxBackend {
             let _ = crate::worker::finish_child(&mut child, Duration::from_secs(2));
         }
         self.app_install_staging.clear_all(&self.state_dir);
+        self.wallet_staging.clear_all(&self.state_dir);
         // Stop WC IPC server cleanly and remove ephemeral staging while PRESERVING wc/bindings.json.
         self.wc.shutdown();
     }

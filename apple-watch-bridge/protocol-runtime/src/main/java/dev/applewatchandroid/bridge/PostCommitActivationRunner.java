@@ -144,6 +144,7 @@ final class PostCommitActivationRunner {
                 if (ModernIdsSessionRunner.isInternetRelayEnabled()) {
                     session.idsSession.activeIdsBridge.enableInternetRelay(ProtocolHost::log);
                 }
+                session.idsSession.appServices.onOperationalReadyForWallet(remoteCid);
                 try {
                     session.idsSession.softwareUpdate = new SoftwareUpdateSession(UUID.fromString(session.operationalPairingId), epoch,
                             session.idsSession.activeIdsBridge.observedPeerProductVersion(), session.idsSession.activeIdsBridge.observedPeerBuildVersion(), BridgePaths.files());
