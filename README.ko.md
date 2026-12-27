@@ -27,15 +27,16 @@
 </p>
 
 > [!IMPORTANT]
-> ### 대규모 업데이트 — 바로 사용할 수 있는 Apple Watch Companion 앱이 `main`에 합류했습니다!
+> ### `main` 대규모 업데이트 — Apple 계정, Wallet `.pkpass`, 전체 워치 앱 스택 및 iOS 26 Companion!
 >
 > **Apple Watch Companion**은 이제 단순한 프로토콜 실험 도구가 아닌 **Android · Linux · Windows용 완성형 일상 Companion 앱**(macOS BLE 검색 빌드 포함)을 제공합니다:
 >
-> - **iOS 26 Liquid Glass UI 전면 개편:** *나의 시계*, *페이스 갤러리*, *건강*, *둘러보기* 전반에 정품 Apple Watch 케이스 프레임, 라이트/다크 테마, 4개 언어(`en`, `ru`, `zh`, `ko`) 지원.
-> - **Watch Face Studio 및 즉시 로딩 페이스 갤러리:** 최신 **watchOS 26.2** 네이티브 페이스 카탈로그, 컴플리케이션 아트워크, 멀티 아이솔레이트 프리뷰 디코딩, **나의 페이스 로컬 캐싱**, 사진/동영상 커스텀 페이스를 제작해 워치로 바로 전송하는 **Watch Face Studio**.
-> - **건강 Bento 대시보드 및 실시간 심박수:** 심박수·활동·수면·활력 징후·심전도(ECG) 오프라인 캐시 대시보드, 실시간 BPM 상세 화면, 워치 심박 센서 기상(`Message ID 8` `workoutPlanData`).
-> - **검증된 연결 스택:** 카메라/PIN 페어링, 활성화, 암호화 재연결(**watchOS 27.0–27.2** 포함), 알림, Wi-Fi, 기기 찾기, Shoes 인터넷 릴레이, 무루트 USB-OTG, Pixel 무루트 내장 BT([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)), watchOS 5.3(`Watch3,4`) `ActivationSucceeded` 및 PairedSync Class-D 수정.
-> - **최신 APK / Magisk ZIP 다운로드 ([v1.0.88-bridge-0.2.431](https://github.com/LordixDemon/apple_watch_connector/releases/tag/v1.0.88-bridge-0.2.431)):** [Companion 1.0.88 APK](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-companion-1.0.88.apk) · [Bridge 0.2.431 Magisk ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-magisk-0.2.431.zip) · [Bridge 0.2.431 APK (무루트 / Pixel)](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-0.2.431.apk) · **562/562** Flutter 테스트 및 전체 Gradle 빌드 통과.
+> - **`main` 신규 — Apple 계정, Apple Wallet `.pkpass` 및 독립형 Apple Pay / App Store 준비 진단 (Phases A1–A5):** 워치 자체 Apple Silicon 하드웨어 Anisette(`com.apple.private.alloy.anisette`, 선택적 Companion Anisette URL 지원)를 사용해 Android·데스크톱에서 직접 Apple 계정 로그인(`GSA SRP-6a + HSA2 2FA`, Keystore/데스크톱 암호화 금고), `com.apple.private.alloy.accountssync`로 `iTunesStore`/`AppleAccount` 전달, `.pkpass` 패스 워치 Wallet 동기화(`NPKPassSyncService`, 최대 8 MiB 분할 전송), 워치 Passcode·인터넷 릴레이·Apple 엔드포인트 도달성 체크리스트 제공.
+> - **`main` 신규 — 전체 워치 앱 인프라 (Phases M1–M6):** 설치된 앱 목록(`AppSyncConduit` V1/V2), 사용자 앱 삭제 및 Apple 기본 앱 재설치, 앱별 저장 공간 분석 및 안전 캐시 정리, App Store 설정, 앱별 환경설정 및 홈 화면 레이아웃(격자/목록), 서명된 WatchKit `.ipa` 설치 및 `.mobileprovision` 프로필 관리, `WatchConnectivity`(`wcd`) 브리지.
+> - **iOS 26 Liquid Glass UI & Watch Face Studio:** 4개 언어(`en`, `ru`, `zh`, `ko`), **watchOS 26.2** 네이티브 페이스 카탈로그, **나의 페이스 로컬 캐싱**, 사진/동영상 **Watch Face Studio**, **Windows 데스크톱 워치 페이스 관리**.
+> - **건강 Bento 대시보드 & 실시간 심박수:** 심박수(워치 PPG 센서 기상)·활동·수면·활력 징후·심전도(ECG), 래핑된 Keystore 데이터 키, Android Health Connect 내보내기 및 **Legacy Strategy 3 (`watchOS 6–11`) 건강 동기화** 지원(Series 6 / watchOS 11 검증).
+> - **검증된 연결 스택:** 카메라/PIN 페어링, 활성화, 암호화 재연결(watchOS 6–11 S3 및 watchOS 9–27 S4), 알림, Wi-Fi(WPA3/숨김 네트워크 포함), 기기 찾기, 재부팅/sysdiagnose, 무루트 알람, Shoes 인터넷 릴레이(호스트별 SOCKS5 업스트림 지원), 무루트 USB-OTG, Pixel 무루트 내장 BT([pixel-carplay-watch-bt](https://github.com/LordixDemon/pixel-carplay-watch-bt)), Windows WinUSB(**RTL8821C**, **RTL8852B**, **RTL8852CE**).
+> - **`main` 자동화 테스트 3,479개 통과** (`2,470` Java Bridge · `30` Android Kotlin · `186` Desktop Rust · `784` Flutter · `9` Linux Desktop Protocol) · **최신 프리빌드 릴리스 ([v1.0.88-bridge-0.2.431](https://github.com/LordixDemon/apple_watch_connector/releases/tag/v1.0.88-bridge-0.2.431)):** [Companion 1.0.88 APK](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-companion-1.0.88.apk) · [Bridge 0.2.431 Magisk ZIP](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-magisk-0.2.431.zip) · [Bridge 0.2.431 APK (무루트 / Pixel)](https://github.com/LordixDemon/apple_watch_connector/releases/download/v1.0.88-bridge-0.2.431/apple-watch-bridge-0.2.431.apk) *(워치 앱 M1–M6, Apple 계정/Wallet A1–A5 및 watchOS 6–11 S3 수정은 `main`에서 빌드하세요)*.
 
 > **안내:** 최신 진행 현황 체크리스트, watchOS 27 지원 및 모듈화된 전체 기술 문서는 [English README](README.md), [Русский README](README.ru.md) 및 [docs/README.md](docs/README.md)에서 확인할 수 있습니다.
 

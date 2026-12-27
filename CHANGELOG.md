@@ -1,10 +1,31 @@
 # Changelog
 
-## Unreleased — experimental release candidate
+## Unreleased — experimental release candidate (`main`)
 
 Source versions: Companion **1.0.88+89**, Android Bridge **0.2.431 / 631**,
-shared Rust crates **0.1.1**. No public stable release is declared.
+shared Rust crates **0.1.1**. Automated verification across 6 toolchains:
+**3,479 tests passing** (`2,470` Java Bridge, `30` Android Kotlin, `186` Desktop Rust,
+`784` Flutter, `9` Linux Desktop Protocol). Licensed under **PolyForm Noncommercial License 1.0.0**.
 
+- **Apple Account, Wallet `.pkpass` & Autonomous Apple Pay / App Store Readiness (Phases A1–A5 + full refactor):**
+  - Read Watch `AKDevice` + active accounts via `NSSAccountsInfo` (`com.apple.private.alloy.systemsettings` types 9/10) and fetch fresh Apple Silicon hardware `AKAnisetteData` directly from the Watch over `com.apple.private.alloy.anisette` (with optional Companion Anisette server URL fallback).
+  - Implement RFC 5054 2048-bit GSA SRP-6a + HSA2 2FA (Trusted Device & SMS) sign-in with Android Keystore AES-GCM and private Desktop vaults, strict zero-secret/zero-PII hygiene, and unconditional buffer wiping.
+  - Deliver `iTunesStore` (Media & Purchases) and `AppleAccount` (iCloud) accounts to the Watch over `com.apple.private.alloy.accountssync`, with collision checking, Watch prompt handling, and sign-out removal.
+  - Sync `.pkpass` passes directly into Watch Wallet over `com.apple.private.alloy.passbook.general` (`NPKPassSyncService` types 40–44, 1 MiB full-metadata segmentation up to 8 MiB, strict zip-slip/symlink/manifest SHA-1 validation, `v1 -> v0` reconciliation recovery).
+  - Add autonomous on-Watch Apple Pay & App Store readiness diagnostics (Watch Passcode via `com.apple.private.alloy.passbook.provisioning` type 109 + passive `continuity.auth` observation, Shoes Internet Relay telemetry, and non-intrusive 4-endpoint reachability probes for `smp-device.apple.com`, `courier.push.apple.com`, `bag.itunes.apple.com`, and `is1-ssl.mzstatic.com`).
+- **Full Watch Apps Infrastructure (Phases M1–M6 + full refactor):**
+  - Installed Watch apps catalog (`AppSyncConduit` V1 & V2), user app uninstall, and Apple system app reinstall.
+  - Per-app Watch Storage breakdown & safe cache purge (`NSSUsage`).
+  - App Store settings, per-app preferences, and Home Screen app layout (Grid / List).
+  - Signed WatchKit `.ipa` installer (64 KiB streaming / Desktop fast-path) and `.mobileprovision` profile management.
+  - `WatchConnectivity` (`wcd`) bridge for companion ↔ Watch app messaging, application context, userInfo, and file transfers.
+- **Legacy Strategy 3 (`watchOS 6–11`) & Health Sync Hardening:**
+  - Support `watchOS 7.6.2` (Terminus v13) through `watchOS 11`, including `ChaCha20-Poly1305-IIV`, 73-byte Ed25519 AUTH, IKE AEAD/Class-A/LinkDirector/DELETE/IPv6 hardening, and S4→S3 discovery hijack prevention.
+  - Fix Health Sync & Measure Heart Rate on Legacy S3 (verified on Series 6 / watchOS 11) by learning and persisting the Watch's authenticated command-12 peer IDS UUID.
+- **Windows Desktop Watch Faces, RTL8852CE & Cross-Platform Hardening:**
+  - Expose native Watch Face management and complications in the Windows desktop companion (`PR #52` + hardening) and add WinUSB support for **Realtek RTL8852CE (`0bda:5852`)** (`PR #51`).
+  - Add bounded `IdsDeviceInfoExchange` retries, HCI disconnect reason logging, and automatic 1M PHY / 27B DLE fallback & retry on `LE PHY UPDATE COMPLETE status=0x3E` (Intel AX210 + Ultra 1).
+  - Add wrapped Keystore data keys for Health storage (`PR #46`), skip redundant Health row re-decryption on reconnect, add Class-D AirTraffic account-handoff + per-host Shoes relay SOCKS5 upstream (`PR #44`), and ship cross-platform OTA terms, Ping Watch, Watch reboot/sysdiagnose, rootless alarms CRUD, and Wi-Fi WPA3/hidden UI.
 - Add source-verified iOS 27.0.1 / 24A446 companion profile (pairing 26–27,
   IDS control 5, service minimum 40), selected from Watch protocol evidence.
   Preserve the iOS 26.6 / 23G71 profile for pairing version 25. Persist current
