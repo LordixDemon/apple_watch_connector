@@ -1458,4 +1458,6 @@ Get-Content "$env:LOCALAPPDATA\watch-companion\protocol.log" -Tail 100
 | Pair / epoch / revision | 페어링 식별 정보 / 현재 세션 / 관측 기준 버전 |
 | Receipt | 특정 계층에서의 수락·전달 확인 |
 
+이 프로젝트는 **PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`)** 라이선스로 배포됩니다 — [LICENSE](LICENSE)를 참고하세요. 개인적·교육적·연구적·비상업적 사용 및 수정·배포는 허용되며, **저장소 소유자의 별도 서면 상업적 라이선스 계약 없이는 어떠한 상업적 사용도 금지**됩니다. (`Required Notice: Copyright (c) 2025-2026 LordixDemon (https://github.com/LordixDemon/apple_watch_connector)`). 이 저장소에 Pull Request 또는 패치를 제출하면 저장소 소유자가 프로젝트의 일부로 해당 기여를 사용·수정·배포 및 상업적 조건을 포함해 재라이선스할 수 있는 영구적·취소 불가능한 무상 권한을 부여하게 됩니다.
+
 서드파티 소스 트리·바이너리의 라이선스와 출처는 각각의 `LICENSE`/`NOTICE` 파일 및 보고서에 있습니다. [Bridge NOTICE](apple-watch-bridge/NOTICE)는 관련 컴포넌트를 다룹니다. 이 README가 해당 자료에 새로운 일괄 라이선스를 부여하는 것은 아닙니다.

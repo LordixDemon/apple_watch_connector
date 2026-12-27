@@ -173,6 +173,11 @@ All technical specifications, protocol diagrams, IPC registries, build guides, a
 
 ## License & Provenance
 
+- **License:** This project is licensed under the **PolyForm Noncommercial License 1.0.0 (`PolyForm-Noncommercial-1.0.0`)** — see [LICENSE](LICENSE).
+  - Personal, educational, research, and hobby non-commercial use, modification, and redistribution are permitted under the license terms.
+  - **Commercial use is strictly prohibited** without a separate written commercial license or revenue-sharing agreement from the repository owner.
+  - `Required Notice: Copyright (c) 2025-2026 LordixDemon (https://github.com/LordixDemon/apple_watch_connector)`
+- **Contributions:** By submitting a pull request or patch to this repository, you grant the repository owner a perpetual, worldwide, irrevocable, royalty-free license to use, modify, redistribute, and relicense (including under commercial terms) your contribution as part of this project.
 - Check individual module manifests and third-party notices for dependency licenses.
 - Public examples, evidence reports, and test fixtures anonymize device and pairing identifiers; runtime identity is always established dynamically from authenticated pairing records.
 - Apple, Apple Watch, watchOS, and iPhone are trademarks of Apple Inc. This is an independent interoperability and research project and is not affiliated with or endorsed by Apple Inc.
