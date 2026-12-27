@@ -17,10 +17,15 @@ final class AndroidAlarmCodec {
         DELETE
     }
 
-    record Alarm(long id, AlarmValue value, String revision, boolean firing) {
+    record Alarm(long id, AlarmValue value, String revision, boolean firing, boolean ringing) {
         Alarm {
-            if (id < 0 || value == null || revision == null || !revision.matches("[0-9a-f]{64}"))
+            if (id < 0 || value == null || revision == null || !revision.matches("[0-9a-f]{64}")
+                    || (ringing && !firing))
                 throw invalid();
+        }
+
+        Alarm(long id, AlarmValue value, String revision, boolean firing) {
+            this(id, value, revision, firing, firing);
         }
 
         @Override
@@ -93,6 +98,10 @@ final class AndroidAlarmCodec {
         }
     }
 
+    private static final Set<String> ALARM_KEYS_V1 = Set.of("id", "value", "revision", "firing");
+    private static final Set<String> ALARM_KEYS_V2 =
+            Set.of("id", "value", "revision", "firing", "ringing");
+
     static byte[] result(Reply r) {
         if (r.alarms.size() > 100) throw invalid();
         var rows = new ArrayList<Object>();
@@ -106,7 +115,9 @@ final class AndroidAlarmCodec {
                             "revision",
                             a.revision,
                             "firing",
-                            a.firing));
+                            a.firing,
+                            "ringing",
+                            a.ringing));
         return AppleBinaryPropertyList.encode(Map.of("success", r.success, "alarms", rows));
     }
 
@@ -123,12 +134,14 @@ final class AndroidAlarmCodec {
             var ids = new HashSet<Long>();
             for (Object row : rows) {
                 if (!(row instanceof Map<?, ?> a)
-                        || !a.keySet().equals(Set.of("id", "value", "revision", "firing"))
+                        || !(a.keySet().equals(ALARM_KEYS_V1) || a.keySet().equals(ALARM_KEYS_V2))
                         || !(a.get("id") instanceof Long id)
                         || !(a.get("revision") instanceof String rev)
                         || !(a.get("firing") instanceof Boolean firing)
+                        || (a.containsKey("ringing") && !(a.get("ringing") instanceof Boolean))
                         || !ids.add(id)) throw invalid();
-                alarms.add(new Alarm(id, AlarmValue.read(a.get("value")), rev, firing));
+                boolean ringing = a.containsKey("ringing") ? (Boolean) a.get("ringing") : firing;
+                alarms.add(new Alarm(id, AlarmValue.read(a.get("value")), rev, firing, ringing));
             }
             return new Reply(ok, List.copyOf(alarms));
         } finally {

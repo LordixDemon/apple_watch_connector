@@ -31,6 +31,7 @@ final class WatchFeatures {
   bool get appleAccount => supports('appleAccount');
   bool get watchWallet => supports('watchWallet');
   bool get phoneServices => supports('phoneServices');
+  bool get watchUnlock => supports('watchUnlock');
 
   @override
   bool operator ==(Object other) =>
@@ -44,7 +45,9 @@ final class WatchFeatures {
 
   bool supportsCommand(String method, [Map<String, dynamic>? arguments]) {
     if (!known) return true;
-    if ((method == 'refreshFaceCollection' || method == 'setActiveFace' || method == 'addNativeFace') &&
+    if ((method == 'refreshFaceCollection' ||
+            method == 'setActiveFace' ||
+            method == 'addNativeFace') &&
         supports('faceSelection')) {
       return true;
     }
@@ -168,6 +171,12 @@ final class WatchFeatures {
     'requestSmsPermission' ||
     'requestSmsSendPermission' ||
     'requestCallPhonePermission' => 'phoneServices',
+    'openWatchUnlockSettings' ||
+    'getWatchUnlockStatus' ||
+    'disableWatchUnlock' ||
+    'startUnlockWatchWithPhone' ||
+    'stopUnlockWatchWithPhone' ||
+    'setUnlockWatchWhenWorn' => 'watchUnlock',
     _ => null,
   };
 }

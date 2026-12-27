@@ -93,7 +93,9 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   title: s.phoneServices,
                   onTap: () => onPushScreen(const PhoneServicesScreen()),
                 ),
-              if (defaultTargetPlatform == TargetPlatform.android)
+              if (defaultTargetPlatform == TargetPlatform.android &&
+                  (!connection.features.known ||
+                      connection.features.watchUnlock))
                 IosListTile(
                   icon: CupertinoIcons.lock_fill,
                   iconBackgroundColor: IosColors.systemIndigo,
@@ -331,7 +333,8 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           color: IosColors.systemOrange,
           onTap: () => onPushScreen(const DesktopFacesScreen()),
         ),
-      if (defaultTargetPlatform == TargetPlatform.android)
+      if (defaultTargetPlatform == TargetPlatform.android &&
+          (!connection.features.known || connection.features.watchUnlock))
         (
           title: s.androidWatchUnlock,
           keywords: 'unlock passcode fingerprint разблокировка 解锁 잠금',

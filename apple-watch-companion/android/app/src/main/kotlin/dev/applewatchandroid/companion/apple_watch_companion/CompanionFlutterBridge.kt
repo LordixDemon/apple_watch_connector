@@ -42,6 +42,8 @@ internal object CompanionBridgeContract {
         "removeWatchWalletPass",
         "getWatchReadinessState", "refreshWatchReadiness",
         "rebootWatch", "listWatchSysdiagnose", "collectWatchSysdiagnose",
+        "getWatchUnlockStatus", "disableWatchUnlock",
+        "startUnlockWatchWithPhone", "stopUnlockWatchWithPhone", "setUnlockWatchWhenWorn",
         "connectWatch", "disconnectWatch", "unpairWatch", "beginPairing", "beginOpticalPairing", "replacePairOptically", "resumeSetup", "submitPin", "selectDiscoveredWatch", "activationResponse",
         "confirmSetup", "auditStockBond", "importStockBond", "alignStockIdentity", "probeStockReconnect",
     )
@@ -159,6 +161,38 @@ internal object CompanionBridgeContract {
         }
     }
 
+    val validWatchUnlockActions: Set<String> = setOf("enable", "reset")
+
+    internal data class WatchUnlockActivityLaunchSpec(
+        val packageName: String,
+        val className: String,
+        val action: String,
+    )
+
+    fun parseWatchUnlockAction(rawArgs: Any?): String? {
+        val rawAction = (rawArgs as? Map<*, *>)?.get("action") as? String ?: return null
+        return rawAction.takeIf { it in validWatchUnlockActions }
+    }
+
+    fun resolveWatchUnlockActivityLaunch(
+        bridgePackage: String,
+        rawArgs: Any?,
+    ): WatchUnlockActivityLaunchSpec? {
+        val action = parseWatchUnlockAction(rawArgs) ?: return null
+        return WatchUnlockActivityLaunchSpec(
+            packageName = bridgePackage,
+            className = "$bridgePackage.WatchUnlockSettingsActivity",
+            action = action,
+        )
+    }
+
+    fun parseStrictBooleanValueArgument(rawArgs: Any?): ScalarValue.BoolValue? {
+        val map = rawArgs as? Map<*, *> ?: return null
+        if (!map.containsKey("value")) return null
+        val raw = map["value"] as? Boolean ?: return null
+        return ScalarValue.BoolValue(raw)
+    }
+
     fun parsePackagesArgument(raw: Any?): ArrayList<String>? {
         if (raw !is List<*> || raw.size > BridgeStateProjection.MAX_NOTIFICATION_APPS) return null
         val packages = ArrayList<String>(raw.size)
@@ -225,14 +259,19 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
 
     private fun tryHandlePermissionActivity(call: MethodCall, result: MethodChannel.Result): Boolean {
         if (call.method == "openWatchUnlockSettings") {
+            val launch = CompanionBridgeContract.resolveWatchUnlockActivityLaunch(
+                client.bridgePackage,
+                call.arguments,
+            )
+            if (launch == null) {
+                result.error("INVALID_ARGUMENT", "Invalid watch unlock action", null)
+                return true
+            }
             try {
                 activity.startActivity(
                     Intent().setComponent(
-                        ComponentName(
-                            client.bridgePackage,
-                            "${client.bridgePackage}.WatchUnlockSettingsActivity",
-                        )
-                    )
+                        ComponentName(launch.packageName, launch.className)
+                    ).putExtra("action", launch.action)
                 )
                 result.success(mapOf("status" to "OPENED"))
             } catch (_: SecurityException) {
@@ -318,6 +357,14 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 result.error("INVALID_ARGUMENT", "Missing watch setting or value", null)
                 return null
             }
+        }
+        if (call.method == "setUnlockWatchWhenWorn") {
+            val boolValue = CompanionBridgeContract.parseStrictBooleanValueArgument(rawArgs)
+            if (boolValue == null) {
+                result.error("INVALID_ARGUMENT", "Missing or non-boolean value", null)
+                return null
+            }
+            return ValidatedBridgeArguments(rawArgs, validatedPackages, boolValue)
         }
         val parsedValueArg: CompanionBridgeContract.ScalarValue? = if (hasValueArg && rawValueArg != null) {
             CompanionBridgeContract.parseScalarValue(rawValueArg) ?: run {

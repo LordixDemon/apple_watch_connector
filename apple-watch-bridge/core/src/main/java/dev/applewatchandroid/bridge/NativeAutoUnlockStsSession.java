@@ -50,8 +50,25 @@ final class NativeAutoUnlockStsSession implements AutoCloseable {
 
     /** Consume exactly one responder packet, and permanently erase this attempt on any result. */
     Finish finish(byte[] response) {
+        return finish(response, null);
+    }
+
+    /**
+     * Escrow authentication as initiator: the final 102-byte ASN.1 DER packet carries both the
+     * counter-2 encrypted signature and the counter-3 encrypted 32-byte escrow secret.
+     */
+    Finish finishEscrow(byte[] response, byte[] escrowSecret) {
+        if (escrowSecret == null || escrowSecret.length != 32) {
+            close();
+            throw invalid();
+        }
+        return finish(response, escrowSecret);
+    }
+
+    private Finish finish(byte[] response, byte[] escrowSecret) {
         byte[] key = null, signature = null, transcript = new byte[64];
         byte[] secret = null, localSignature = new byte[64], encryptedSignature = null;
+        byte[] encryptedEscrow = null, packet = null;
         try {
             if (role != Role.INITIATOR || state != 1 || response == null || response.length != 137
                     || response[0] != 0x30 || response[1] != (byte) 0x81 || response[2] != (byte) 0x86
@@ -68,14 +85,20 @@ final class NativeAutoUnlockStsSession implements AutoCloseable {
             System.arraycopy(response, 5, transcript, 32, 32);
             Ed25519.sign(signingSeed, 0, transcript, 0, transcript.length, localSignature, 0);
             encryptedSignature = crypt(key, 2, localSignature, 0, 64);
-            byte[] packet = new byte[68];
-            packet[0] = 0x30; packet[1] = 0x42; packet[2] = (byte) 0x81; packet[3] = 64;
+            packet = new byte[escrowSecret == null ? 68 : 102];
+            packet[0] = 0x30; packet[1] = (byte) (packet.length - 2); packet[2] = (byte) 0x81; packet[3] = 64;
             System.arraycopy(encryptedSignature, 0, packet, 4, 64);
+            if (escrowSecret != null) {
+                encryptedEscrow = crypt(key, 3, escrowSecret, 0, 32);
+                packet[68] = (byte) 0x82; packet[69] = 32;
+                System.arraycopy(encryptedEscrow, 0, packet, 70, 32);
+            }
             return new Finish(packet, secret);
         } catch (GeneralSecurityException | RuntimeException rejected) {
             throw invalid();
         } finally {
-            for (byte[] value : new byte[][]{key, signature, transcript, secret, localSignature, encryptedSignature}) {
+            for (byte[] value : new byte[][]{
+                    key, signature, transcript, secret, localSignature, encryptedSignature, encryptedEscrow, packet}) {
                 if (value != null) Arrays.fill(value, (byte) 0);
             }
             close();
@@ -187,17 +210,27 @@ final class NativeAutoUnlockStsSession implements AutoCloseable {
     private static byte[] crypt(byte[] key, int counter, byte[] input, int offset, int length)
             throws GeneralSecurityException {
         byte[] nonce = new byte[]{0, 0, 0, 0, 'S', 'T', 'S', '-', 'N', 'E', 'G', 'O', 'T', 'I', 'A', 'T'};
-        ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putInt(counter);
-        // Use the portable implementation: Android's default provider can restrict GCM IV lengths.
-        var cipher = GCMBlockCipher.newInstance(AESEngine.newInstance());
-        cipher.init(true, new AEADParameters(new KeyParameter(key), 128, nonce));
-        byte[] stream = new byte[length];
-        cipher.processBytes(new byte[length], 0, length, stream, 0);
+        byte[] stream = null;
+        byte[] result = null;
+        boolean ok = false;
         try {
-            byte[] result = new byte[length];
-            for (int index = 0; index < length; index++) result[index] = (byte) (input[offset + index] ^ stream[index]);
+            ByteBuffer.wrap(nonce).order(ByteOrder.LITTLE_ENDIAN).putInt(counter);
+            // Use the portable implementation: Android's default provider can restrict GCM IV lengths.
+            var cipher = GCMBlockCipher.newInstance(AESEngine.newInstance());
+            cipher.init(true, new AEADParameters(new KeyParameter(key), 128, nonce));
+            stream = new byte[length];
+            cipher.processBytes(new byte[length], 0, length, stream, 0);
+            result = new byte[length];
+            for (int index = 0; index < length; index++) {
+                result[index] = (byte) (input[offset + index] ^ stream[index]);
+            }
+            ok = true;
             return result;
-        } finally { Arrays.fill(stream, (byte) 0); }
+        } finally {
+            Arrays.fill(nonce, (byte) 0);
+            if (stream != null) Arrays.fill(stream, (byte) 0);
+            if (!ok && result != null) Arrays.fill(result, (byte) 0);
+        }
     }
 
     @Override public void close() {
@@ -214,7 +247,16 @@ final class NativeAutoUnlockStsSession implements AutoCloseable {
         private final byte[] packet;
         private final byte[] peerSecret;
         private boolean closed;
-        private Finish(byte[] packet, byte[] peerSecret) { this.packet = packet; this.peerSecret = peerSecret.clone(); }
+        private Finish(byte[] packet, byte[] peerSecret) {
+            byte[] packetCopy = packet.clone();
+            try {
+                this.peerSecret = peerSecret.clone();
+            } catch (Throwable failure) {
+                Arrays.fill(packetCopy, (byte) 0);
+                throw failure;
+            }
+            this.packet = packetCopy;
+        }
         byte[] packet() { if (closed) throw invalid(); return packet.clone(); }
         byte[] peerSecret() { if (closed) throw invalid(); return peerSecret.clone(); }
         @Override public void close() { Arrays.fill(packet, (byte) 0); Arrays.fill(peerSecret, (byte) 0); closed = true; }

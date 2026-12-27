@@ -412,8 +412,16 @@ final class IdsModernApplicationSender {
         if (walletPasscodeStateRequest && payload.length != 0) {
             throw new IllegalArgumentException("Remote passcode state request must have empty payload");
         }
+        boolean pairedUnlockAction = NativePairedUnlockAction.TOPIC.equals(topic);
+        if (pairedUnlockAction) {
+            if (protobufType != NativePairedUnlockAction.START_REMOTE_ACTION) {
+                throw new IllegalArgumentException("Unsupported paired unlock action request");
+            }
+            NativePairedUnlockAction.requireStartPairForUnlockPayload(payload);
+        }
         IdsModernSessionCoordinator.MessageMetadata metadata =
-                nanoRegistryRequest || nssRequest || findMyRequest || clockIntent || walletPasscodeStateRequest
+                nanoRegistryRequest || nssRequest || findMyRequest || clockIntent
+                        || walletPasscodeStateRequest || pairedUnlockAction
                         ? coord.applicationMessages.nextRequestExpectingPeerResponseAndAppAck()
                         : coord.applicationMessages.nextOneWayRequestingAppAck();
         return sendApplicationProtobuf(
@@ -507,6 +515,11 @@ final class IdsModernApplicationSender {
         String topic = route.topic;
         coord.requireUsable();
         coord.requireControlReady();
+        if (NativeAutoUnlockWire.topic(topic) || NativePairedUnlockAction.TOPIC.equals(topic)
+                || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+                || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
+            throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
+        }
         IdsModernSessionCoordinator.DataState state = coord.requireJoinedDataState(route.serviceConnectorName.encode());
         IdsModernSessionCoordinator.MessageMetadata metadata = coord.applicationMessages.nextResponseToIdentifier(
                 outgoingResponseIdentifier);
@@ -545,7 +558,8 @@ final class IdsModernApplicationSender {
         if (payload == null) {
             throw new IllegalArgumentException("IDS payload is absent");
         }
-        if (NativeAutoUnlockWire.topic(topic) || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+        if (NativeAutoUnlockWire.topic(topic) || NativePairedUnlockAction.TOPIC.equals(topic)
+                || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
             throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
         }
@@ -557,7 +571,8 @@ final class IdsModernApplicationSender {
             String topic, byte[] payload, long expirySeconds) {
         coord.requireUsable();
         coord.requireControlReady();
-        if (NativeAutoUnlockWire.topic(topic) || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+        if (NativeAutoUnlockWire.topic(topic) || NativePairedUnlockAction.TOPIC.equals(topic)
+                || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
             throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
         }
@@ -657,7 +672,8 @@ final class IdsModernApplicationSender {
         String topic = route.topic;
         coord.requireUsable();
         coord.requireControlReady();
-        if (NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
+        if (NativeAutoUnlockWire.topic(topic) || NativePairedUnlockAction.TOPIC.equals(topic)
+                || NanoSystemSettingsDiagnostics.TOPIC.equals(topic)
                 || SysdiagnoseArchiveInventory.TOPIC.equals(topic)) {
             throw new IllegalArgumentException("Diagnostics require a supported read-only Protobuf request");
         }
@@ -706,7 +722,8 @@ final class IdsModernApplicationSender {
         }
         boolean sealedUnlock = NativeAutoUnlockEnvelope.TOPIC.equals(topic);
         if (sealedUnlock) {
-            if (protobufType != NativeAutoUnlockEnvelope.PROTOBUF_TYPE || response)
+            if ((protobufType != NativeAutoUnlockEnvelope.PROTOBUF_TYPE
+                    && protobufType != NativePhoneUnlocksWatch.CLASS_A_KEY_RESPONSE) || response)
                 throw new IllegalArgumentException("Unexpected protected unlock request");
             HealthDataEventCodec.requireEncryptedDictionary(payload);
         }

@@ -104,6 +104,29 @@ internal object BridgeStateProjection {
         "SYNCED",
         "ERROR",
     )
+    private val VALID_WATCH_UNLOCK_PROMPT_RESULTS = setOf(
+        "",
+        "ok",
+        "credential",
+        "connect",
+        "failed",
+    )
+    private val WATCH_UNLOCK_BOOLEAN_KEYS = listOf(
+        "watchUnlockSupported",
+        "androidUnlockPrivilege",
+        "watchUnlockEnrolled",
+        "watchUnlockEnabled",
+        "canEnableWatchUnlock",
+        "androidTrustAgentActive",
+        "androidUnlockEligibilityArmed",
+        "phoneCredentialRequired",
+        "watchConnected",
+        "unlockWatchReady",
+        "unlockWatchEnabled",
+        "unlockWatchSetupPending",
+        "unlockWatchWhenWorn",
+        "phoneDeviceSecure",
+    )
 
     private fun sanitizeBoundedAscii(raw: String?, maxLen: Int): String? {
         if (raw == null) return null
@@ -210,6 +233,7 @@ internal object BridgeStateProjection {
             "health" to true, "appManagement" to true, "appStorage" to true, "appLayout" to true,
             "appInstaller" to true, "watchConnectivity" to true, "appleAccount" to true,
             "watchWallet" to true,
+            "watchUnlock" to data.getBoolean("watchUnlockAvailable", false),
             "phoneServices" to data.getBoolean("phoneServicesAvailable", false)))
         put("pairingAvailable", true)
         put("discoveryAvailable", false)
@@ -488,6 +512,9 @@ internal object BridgeStateProjection {
                 data.getString(key)?.takeIf { it.length <= MAX_BUNDLE_ID_CHARS }?.let { put(key, it) }
             }
             data.getString("detail")?.takeIf { it.length <= MAX_DETAIL_CHARS }?.let { put("detail", it) }
+            data.getString("lastPromptResult")
+                ?.takeIf { it in VALID_WATCH_UNLOCK_PROMPT_RESULTS }
+                ?.let { put("lastPromptResult", it) }
             if (data.containsKey("errorCode")) {
                 when (val code = data.getScalar("errorCode")) {
                     is String -> sanitizeBoundedAscii(code, MAX_DEVICE_PROPERTY_CHARS)?.let { put("errorCode", it) }
@@ -515,6 +542,9 @@ internal object BridgeStateProjection {
                 "soundEnabled",
                 "lastLightsPlayed",
             )) {
+                if (data.containsKey(key)) put(key, data.getBoolean(key))
+            }
+            for (key in WATCH_UNLOCK_BOOLEAN_KEYS) {
                 if (data.containsKey(key)) put(key, data.getBoolean(key))
             }
             for (key in listOf(

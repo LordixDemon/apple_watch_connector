@@ -153,6 +153,74 @@ final class AospClockAppProvider implements ClockAppProvider {
         return reply;
     }
 
+    /**
+     * Builds the validated {@code am start --user 0} shell command for relaying a Watch snooze or
+     * dismiss action to DeskClock / Google Clock. Strictly validates package, hour, and minute and
+     * never interpolates {@link AlarmValue#label()}.
+     */
+    static String buildWatchAlarmActionCommand(
+            WatchAlarmChangeHint.ActionKind kind, String pkg, AlarmValue alarm) {
+        if (kind == null || pkg == null || !PACKAGES.contains(pkg) || alarm == null) {
+            throw new IllegalArgumentException("Invalid Watch alarm relay target");
+        }
+        int hour = alarm.hour();
+        int minute = alarm.minute();
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            throw new IllegalArgumentException("Invalid Watch alarm time");
+        }
+        if (kind == WatchAlarmChangeHint.ActionKind.SNOOZED) {
+            return "/system/bin/am start --user 0 -a android.intent.action.SNOOZE_ALARM"
+                    + " --ez android.intent.extra.alarm.SKIP_UI true -p " + pkg;
+        }
+        // AOSP DeskClock FetchMatchingAlarmsAction rejects (isPm == true && hour > 12) as badInput
+        // and computes hour24 = (isPm && hour < 12) ? (hour + 12) : hour.
+        // 0 -> (0, false)=0; 1..11 -> (1..11, false)=1..11; 12 -> (12, true)=12; 13..23 -> (1..11, true)=13..23.
+        int extraHour = hour > 12 ? hour - 12 : hour;
+        boolean isPm = hour >= 12;
+        return "/system/bin/am start --user 0 -a android.intent.action.DISMISS_ALARM"
+                + " --es android.intent.extra.alarm.SEARCH_MODE android.time"
+                + " --ei android.intent.extra.alarm.HOUR " + extraHour
+                + " --ei android.intent.extra.alarm.MINUTES " + minute
+                + " --ez android.intent.extra.alarm.IS_PM " + isPm
+                + " --ez android.intent.extra.alarm.SKIP_UI true -p " + pkg;
+    }
+
+    @Override
+    public boolean watchAlarmAction(WatchAlarmChangeHint.ActionKind kind, AlarmValue alarm)
+            throws Exception {
+        String pkg = installedPackage(session.context());
+        if (!available() || pkg == null || !PACKAGES.contains(pkg)) {
+            throw new NotSent();
+        }
+        String command = buildWatchAlarmActionCommand(kind, pkg, alarm);
+        Process process =
+                new ProcessBuilder(RootShellCommand.arguments(command))
+                        .redirectErrorStream(true)
+                        .start();
+        Thread drain = new Thread(() -> {
+            try (var output = process.getInputStream()) {
+                output.transferTo(java.io.OutputStream.nullOutputStream());
+            } catch (IOException ignored) {
+            }
+        }, "clock-alarm-action-drain");
+        drain.setDaemon(true);
+        drain.start();
+        try {
+            process.getOutputStream().close();
+            if (!process.waitFor(15, TimeUnit.SECONDS) || process.exitValue() != 0) {
+                throw new IOException("Clock alarm action not started");
+            }
+            return true;
+        } finally {
+            process.destroyForcibly();
+            try {
+                drain.join(500);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
     private interface Receipt<T> {
         T decode(byte[] bytes, UUID request, UUID epoch) throws Exception;
     }

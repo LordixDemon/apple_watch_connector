@@ -5144,4 +5144,76 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get appleAccountAuthTypeManaged => 'Управляемый аккаунт Apple';
+
+  @override
+  String get unlockWatchWithPhoneTitle =>
+      'Разблокировка Apple Watch с телефона';
+
+  @override
+  String get unlockWatchWithPhoneSubtitle =>
+      'При разблокировке телефона ваши Apple Watch на запястье разблокируются автоматически.';
+
+  @override
+  String get unlockWatchWithPhoneSetupPrompt =>
+      'Введите код-пароль на Apple Watch, чтобы завершить настройку разблокировки с телефона.';
+
+  @override
+  String get unlockWatchWithPhoneSetupFailed =>
+      'Не удалось настроить разблокировку с телефона. Убедитесь, что на Apple Watch задан код-пароль, держите часы рядом и повторите попытку.';
+
+  @override
+  String get unlockWatchWhenWornTitle => 'Разблокировать при надевании';
+
+  @override
+  String get unlockWatchWhenWornSubtitle =>
+      'Разблокировать Apple Watch, когда вы надеваете их при уже разблокированном телефоне.';
+
+  @override
+  String get unlockWatchSecurePhoneRequired =>
+      'Установите блокировку экрана телефона (PIN, графический ключ или пароль) для разблокировки Apple Watch.';
+
+  @override
+  String get unlockPhoneWithWatchTitle =>
+      'Разблокировка телефона с Apple Watch';
+
+  @override
+  String get unlockPhoneWithWatchReset => 'Сбросить регистрацию разблокировки';
+
+  @override
+  String get unlockPhoneWithWatchResetConfirm =>
+      'Регистрация разблокировки на этом телефоне будет очищена. Вы сможете настроить её снова без повторного сопряжения Apple Watch.';
+
+  @override
+  String get unlockStatusConnectWatch =>
+      'Подключите сопряжённые Apple Watch, чтобы продолжить.';
+
+  @override
+  String get unlockStatusNeedsPrivilege =>
+      'Для разблокировки телефона требуется привилегированный модуль Bridge.';
+
+  @override
+  String get unlockStatusUnsupportedAndroid =>
+      'Разблокировка телефона с Apple Watch требует Android 14 или новее.';
+
+  @override
+  String get unlockStatusCredentialCancelled =>
+      'Подтверждение учётных данных телефона отменено. Подтвердите PIN-код, графический ключ или пароль, чтобы продолжить.';
+
+  @override
+  String get unlockStatusFailed =>
+      'Проверка не удалась. Наденьте разблокированные Apple Watch, поднесите их к телефону и повторите попытку.';
+
+  @override
+  String get unlockStatusActive => 'Активно';
+
+  @override
+  String get unlockStatusSetupPending => 'Ожидание код-пароля на Apple Watch…';
+
+  @override
+  String get unlockStatusPhoneCredentialRequired =>
+      'Разблокируйте телефон один раз с помощью PIN-кода, графического ключа или пароля, чтобы активировать разблокировку часами.';
+
+  @override
+  String get clockAlarmSnoozeNote =>
+      'Нажатие «Повторить» или «Стоп» на Apple Watch передаётся на сработавший будильник телефона. На Apple Watch повтор будильника длится 9 минут.';
 }

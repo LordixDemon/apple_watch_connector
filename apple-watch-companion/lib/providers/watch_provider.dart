@@ -336,6 +336,16 @@ class WatchProvider extends _WatchProviderBase
   }
 
   Future<bool> openWatchUnlockSettings() => _bridge.openWatchUnlockSettings();
+  Future<bool> openWatchUnlockPrompt(String action) =>
+      _bridge.openWatchUnlockPrompt(action);
+  Future<Map<String, dynamic>> getWatchUnlockStatus() =>
+      _bridge.getWatchUnlockStatus();
+  Future<bool> disableWatchUnlock() => _bridge.disableWatchUnlock();
+  Future<String> startUnlockWatchWithPhone() =>
+      _bridge.startUnlockWatchWithPhone();
+  Future<bool> stopUnlockWatchWithPhone() => _bridge.stopUnlockWatchWithPhone();
+  Future<bool> setUnlockWatchWhenWorn(bool value) =>
+      _bridge.setUnlockWatchWhenWorn(value);
 
   NativeWatchSettings get nativeSettings => _observations.nativeSettings;
   NativeMonogramPreferences get monogramPreferences =>

@@ -5132,4 +5132,74 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appleAccountAuthTypeManaged => 'Managed Apple Account';
+
+  @override
+  String get unlockWatchWithPhoneTitle => 'Unlock Apple Watch with this phone';
+
+  @override
+  String get unlockWatchWithPhoneSubtitle =>
+      'Unlocking your phone automatically unlocks your Apple Watch while you wear it.';
+
+  @override
+  String get unlockWatchWithPhoneSetupPrompt =>
+      'Enter your passcode on Apple Watch to finish setting up Unlock with Phone.';
+
+  @override
+  String get unlockWatchWithPhoneSetupFailed =>
+      'Could not set up Unlock with Phone. Make sure a passcode is set on Apple Watch, keep it nearby, and try again.';
+
+  @override
+  String get unlockWatchWhenWornTitle => 'Unlock when put on wrist';
+
+  @override
+  String get unlockWatchWhenWornSubtitle =>
+      'Unlock Apple Watch when you put it on while your phone is already unlocked.';
+
+  @override
+  String get unlockWatchSecurePhoneRequired =>
+      'Set a screen lock (PIN, pattern, or password) on your phone to unlock Apple Watch.';
+
+  @override
+  String get unlockPhoneWithWatchTitle => 'Unlock this phone with Apple Watch';
+
+  @override
+  String get unlockPhoneWithWatchReset => 'Reset Watch unlock enrollment';
+
+  @override
+  String get unlockPhoneWithWatchResetConfirm =>
+      'This clears the Watch unlock enrollment on this phone. You can enroll again without unpairing your Apple Watch.';
+
+  @override
+  String get unlockStatusConnectWatch =>
+      'Connect your paired Apple Watch to continue.';
+
+  @override
+  String get unlockStatusNeedsPrivilege =>
+      'Unlocking this phone requires the privileged Bridge module.';
+
+  @override
+  String get unlockStatusUnsupportedAndroid =>
+      'Unlocking this phone with Apple Watch requires Android 14 or newer.';
+
+  @override
+  String get unlockStatusCredentialCancelled =>
+      'Phone credential verification was cancelled. Verify your PIN, pattern, or password to continue.';
+
+  @override
+  String get unlockStatusFailed =>
+      'Verification failed. Wear your unlocked Apple Watch nearby and try again.';
+
+  @override
+  String get unlockStatusActive => 'Active';
+
+  @override
+  String get unlockStatusSetupPending => 'Waiting for Apple Watch passcode…';
+
+  @override
+  String get unlockStatusPhoneCredentialRequired =>
+      'Unlock your phone once with your PIN, pattern, or password to arm Watch unlock.';
+
+  @override
+  String get clockAlarmSnoozeNote =>
+      'Tapping Snooze or Stop on Apple Watch mirrors to your phone\'s active alarm. Apple Watch snoozes alarms for 9 minutes.';
 }

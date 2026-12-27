@@ -32,9 +32,23 @@ final class NativeAutoUnlockWire {
         }
     }
     static boolean terminalAtAppAck(String topic, int type) {
-        return KEY_TOPIC.equals(topic) && (type == KEY_RESPONSE || type == 103)
-                || NativePairedUnlockStatus.TOPIC.equals(topic) && type == NativePairedUnlockStatus.REQUEST
-                || NativeAutoUnlockEnvelope.TOPIC.equals(topic) && type == NativeAutoUnlockEnvelope.PROTOBUF_TYPE;
+        if (KEY_TOPIC.equals(topic)) {
+            return type == KEY_RESPONSE || type == 103;
+        }
+        if (NativePairedUnlockStatus.TOPIC.equals(topic)) {
+            return type == NativePairedUnlockStatus.REQUEST
+                    || type == NativePhoneUnlocksWatch.DISABLE
+                    || type == NativePhoneUnlocksWatch.SETUP_SESSION_CREATED
+                    || type == NativePhoneUnlocksWatch.SETUP_CREATE_RECORD
+                    || type == NativePhoneUnlocksWatch.KEY_EXCHANGE_REQUEST
+                    || type == NativePhoneUnlocksWatch.AUTH_TOKEN
+                    || type == NativePhoneUnlocksWatch.RELOCK;
+        }
+        if (NativeAutoUnlockEnvelope.TOPIC.equals(topic)) {
+            return type == NativeAutoUnlockEnvelope.PROTOBUF_TYPE
+                    || type == NativePhoneUnlocksWatch.CLASS_A_KEY_RESPONSE;
+        }
+        return false;
     }
 
     private NativeAutoUnlockWire() { }
@@ -113,6 +127,7 @@ final class NativeAutoUnlockWire {
     /** Transport bounds only. The enrollment controller must bind the native session and peer. */
     static void requirePayload(int type, byte[] payload) {
         if ((type != NativeAutoUnlockEnvelope.PROTOBUF_TYPE && type != ATTESTED_SETUP_RESPONSE
+                && type != NativePhoneUnlocksWatch.CLASS_A_KEY_REQUEST
                 && type != NativePairedUnlockStatus.REQUEST && type != NativePairedUnlockStatus.RESPONSE) || payload == null
                 || payload.length == 0 || payload.length > NativeAutoUnlockEnvelope.MAX_PAYLOAD + 64)
             throw new IllegalArgumentException("Unsupported native Auto Unlock transport payload");

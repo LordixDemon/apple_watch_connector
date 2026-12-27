@@ -163,8 +163,37 @@ public final class AlarmAndWorldClockTest {
                 IllegalArgumentException.class,
                 () -> new AndroidAlarmCodec.Request(AndroidAlarmCodec.Action.UPDATE, 7, value(false), null));
         var alarm = new AndroidAlarmCodec.Alarm(7, value(false), "b".repeat(64), false);
+        assertFalse(alarm.ringing());
         byte[] bytes = AndroidAlarmCodec.result(new AndroidAlarmCodec.Reply(true, List.of(alarm)));
         assertEquals(alarm, AndroidAlarmCodec.result(bytes).alarms().get(0));
+
+        // Explicit ringing flag: firing=true, ringing=false (snoozed) and ringing=true both round-trip.
+        var snoozed = new AndroidAlarmCodec.Alarm(8, value(true), "c".repeat(64), true, false);
+        var ringing = new AndroidAlarmCodec.Alarm(9, value(true), "d".repeat(64), true, true);
+        byte[] twoBytes = AndroidAlarmCodec.result(new AndroidAlarmCodec.Reply(true, List.of(snoozed, ringing)));
+        var decoded = AndroidAlarmCodec.result(twoBytes).alarms();
+        assertEquals(snoozed, decoded.get(0));
+        assertFalse(decoded.get(0).ringing());
+        assertTrue(decoded.get(0).firing());
+        assertEquals(ringing, decoded.get(1));
+        assertTrue(decoded.get(1).ringing());
+
+        // ringing=true with firing=false is rejected.
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new AndroidAlarmCodec.Alarm(10, value(true), "e".repeat(64), false, true));
+
+        // Legacy 4-key map (without "ringing") defaults ringing to firing.
+        byte[] legacyV1 = AppleBinaryPropertyList.encode(Map.of(
+                "success", true,
+                "alarms", List.of(Map.of(
+                        "id", 11L,
+                        "value", value(true).fields(),
+                        "revision", "f".repeat(64),
+                        "firing", true))));
+        var legacyDecoded = AndroidAlarmCodec.result(legacyV1).alarms().get(0);
+        assertTrue(legacyDecoded.firing());
+        assertTrue(legacyDecoded.ringing());
         UUID epoch = UUID.randomUUID();
         UUID id = UUID.randomUUID();
         var ipc = new BridgeCommandCodec.Request(id, epoch, 1000, AndroidAlarmCodec.command(request));

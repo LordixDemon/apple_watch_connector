@@ -12,7 +12,7 @@ import android.os.SystemClock;
 /** Owns Clock event intake and attaches the feature workers to the active session. */
 final class OperationalClockSync implements AutoCloseable {
     private final OperationalSessionAccess session;
-    private final AospClockAppProvider clock;
+    private final ClockAppProvider clock;
     private final AndroidAlarmSync alarms;
     private final AndroidTimerSync timers;
     private final AndroidWorldClockSync cities;
@@ -48,9 +48,16 @@ final class OperationalClockSync implements AutoCloseable {
             };
 
     OperationalClockSync(OperationalSessionAccess session) {
+        this(session, new AospClockAppProvider(session), null);
+    }
+
+    OperationalClockSync(
+            OperationalSessionAccess session,
+            ClockAppProvider clock,
+            AndroidAlarmSync alarmsOverride) {
         this.session = session;
-        clock = new AospClockAppProvider(session);
-        alarms = new AndroidAlarmSync(session, clock);
+        this.clock = clock;
+        alarms = alarmsOverride != null ? alarmsOverride : new AndroidAlarmSync(session, clock);
         timers = new AndroidTimerSync(session, clock);
         cities = new AndroidWorldClockSync(session, clock, () -> interactive);
         PowerManager power = session.context().getSystemService(PowerManager.class);
@@ -65,7 +72,9 @@ final class OperationalClockSync implements AutoCloseable {
 
     void transportState(boolean ready, boolean hasRoot) {
         if (closed) return;
-        clock.rootAccess(ready && hasRoot);
+        if (clock instanceof AospClockAppProvider aosp) {
+            aosp.rootAccess(ready && hasRoot);
+        }
         if (ready) {
             alarms.refresh();
             timers.refresh();
@@ -101,6 +110,20 @@ final class OperationalClockSync implements AutoCloseable {
         lastHint = SystemClock.elapsedRealtime();
         alarms.changed();
         timers.changed();
+    }
+
+    /**
+     * Watch-originated alarm backup hint: deliberately omits {@code clock.available()} so rootless
+     * Companion viewing stays live when alarms are edited on the Watch.
+     */
+    void deliverWatchAlarmHint() {
+        if (closed || !session.connected()) return;
+        alarms.changed();
+    }
+
+    void deliverWatchAlarmAction(WatchAlarmChangeHint.Action action) {
+        if (closed || !session.connected() || action == null) return;
+        alarms.deliverWatchAlarmAction(action);
     }
 
     void viewing(String mode) {

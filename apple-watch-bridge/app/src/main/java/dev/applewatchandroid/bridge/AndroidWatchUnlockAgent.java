@@ -1,5 +1,6 @@
 package dev.applewatchandroid.bridge;
 
+import android.annotation.SuppressLint;
 import android.app.KeyguardManager;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -17,11 +18,16 @@ import java.util.UUID;
 /** Android's active-unlock adapter. Grants are bound to one fresh native Watch proof. */
 public final class AndroidWatchUnlockAgent extends TrustAgentService {
     private static final String PROVIDE = "android.permission.PROVIDE_TRUST_AGENT";
+    private static final String WRITE_SECURE = "android.permission.WRITE_SECURE_SETTINGS";
+    private static final String KEY_LAST_PROMPT_RESULT = "lastPromptResult";
+    private static final java.util.Set<String> VALID_PROMPT_RESULTS =
+            java.util.Set.of("", "ok", "credential", "connect", "failed");
     private static final long MIN_GRANT_BUDGET_MS = 500L;
     private static final long GRANT_CALLBACK_GRACE_MS = 1_000L;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static AndroidWatchUnlockAgent active;
     private static WatchUnlockAuthenticator authenticator;
+    private static volatile long lastUnlockGrantedAtElapsedMs = Long.MIN_VALUE;
     private final WatchUnlockSession session = new WatchUnlockSession();
     private WatchUnlockSession.Request attempt;
     private UUID card;
@@ -50,10 +56,43 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
         return Build.VERSION.SDK_INT >= 34;
     }
 
+    static long lastUnlockGrantedAtElapsedMs() {
+        return lastUnlockGrantedAtElapsedMs;
+    }
+
+    static void setLastUnlockGrantedAtElapsedMsForTest(long elapsedMs) {
+        lastUnlockGrantedAtElapsedMs = elapsedMs;
+    }
+
+    static String lastPromptResult(Context context) {
+        if (context == null) return "";
+        String raw = settings(context).getString(KEY_LAST_PROMPT_RESULT, "");
+        return raw != null && VALID_PROMPT_RESULTS.contains(raw) ? raw : "";
+    }
+
+    @SuppressLint("ApplySharedPref")
+    static void recordPromptResult(Context context, String value) {
+        if (context == null) return;
+        String sanitized = value != null && VALID_PROMPT_RESULTS.contains(value) ? value : "";
+        settings(context).edit().putString(KEY_LAST_PROMPT_RESULT, sanitized).commit();
+    }
+
+    @SuppressLint("ApplySharedPref")
+    static void clearPromptResult(Context context) {
+        if (context == null) return;
+        settings(context).edit().remove(KEY_LAST_PROMPT_RESULT).commit();
+    }
+
+    static boolean hasUnlockPrivilege(Context context) {
+        return supported()
+                && context.checkSelfPermission(PROVIDE) == PackageManager.PERMISSION_GRANTED
+                && context.checkSelfPermission(WRITE_SECURE) == PackageManager.PERMISSION_GRANTED;
+    }
+
     static Bundle status(Context context) {
         var result = new Bundle();
         boolean apiSupported = supported();
-        boolean privileged = apiSupported && context.checkSelfPermission(PROVIDE) == PackageManager.PERMISSION_GRANTED;
+        boolean privileged = hasUnlockPrivilege(context);
         // Authenticator access is confined to the main thread, including Companion IPC dispatch.
         var connection = authenticator == null ? null : authenticator.connection();
         boolean enrolled = connection != null;
@@ -244,11 +283,16 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
                 if (!session.authorize(proof, source.connection(), now)) { cancelAttempt();return; }
                 long remaining = Math.min(WatchUnlockSession.MAX_GRANT_MS, remainingBudget);
                 platformArmed=false;grantPending=true;
+                final long grantStartedAt = now;
+                lastUnlockGrantedAtElapsedMs = grantStartedAt;
                 AndroidWatchUnlockAgentApi34.grantTrust(this, "Unlocked with Apple Watch", remaining,
                         FLAG_GRANT_TRUST_INITIATED_BY_USER | FLAG_GRANT_TRUST_DISMISS_KEYGUARD
                                 | AndroidWatchUnlockAgentApi34.FLAG_GRANT_TRUST_TEMPORARY_AND_RENEWABLE,
                         status -> MAIN.post(() -> {
                             boolean unlockedByGrant = status == AndroidWatchUnlockAgentApi34.STATUS_UNLOCKED_BY_GRANT;
+                            if (!unlockedByGrant && lastUnlockGrantedAtElapsedMs == grantStartedAt) {
+                                lastUnlockGrantedAtElapsedMs = Long.MIN_VALUE;
+                            }
                             if (active != this || attempt != request || !ready(source)) {
                                 if (active == this && unlockedByGrant) {
                                     // Fail closed if Android unlocked after our local attempt expired.
@@ -271,6 +315,7 @@ public final class AndroidWatchUnlockAgent extends TrustAgentService {
                                 }
                                 return;
                             }
+                            lastUnlockGrantedAtElapsedMs = SystemClock.elapsedRealtime();
                             card = token;
                             scheduleArming();
                             MAIN.postDelayed(() -> {

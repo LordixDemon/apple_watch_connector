@@ -778,8 +778,64 @@ mixin BridgeCommands {
   /// Unpairs the current Apple Watch and wipes keys.
   Future<bool> unpairWatch() => _invokeConfirmed('unpairWatch');
 
-  Future<bool> openWatchUnlockSettings() =>
-      _invokeExpectedStatus('openWatchUnlockSettings', 'OPENED');
+  /// Opens Bridge's transparent credential prompt (`enable` or `reset`) for
+  /// Unlock Android with Apple Watch.
+  Future<bool> openWatchUnlockPrompt(String action) {
+    if (action != 'enable' && action != 'reset') {
+      return Future.value(false);
+    }
+    return _invokeExpectedStatus('openWatchUnlockSettings', 'OPENED', {
+      'action': action,
+    });
+  }
+
+  Future<bool> openWatchUnlockSettings() => openWatchUnlockPrompt('enable');
+
+  /// Reads the combined Watch Unlock status snapshot from Bridge.
+  Future<Map<String, dynamic>> getWatchUnlockStatus() async {
+    try {
+      final result = await invokeBridgeMethod('getWatchUnlockStatus');
+      if (result is Map && result['status'] == 'OK') {
+        return {
+          for (final entry in result.entries)
+            if (entry.key is String) entry.key as String: entry.value,
+        };
+      }
+    } on MissingPluginException {
+      return const {'status': 'UNAVAILABLE'};
+    } on PlatformException {
+      return const {'status': 'UNAVAILABLE'};
+    }
+    return const {'status': 'UNAVAILABLE'};
+  }
+
+  /// Disables Android TrustAgent unlock with Apple Watch.
+  Future<bool> disableWatchUnlock() =>
+      _invokeExpectedStatus('disableWatchUnlock', 'DISABLED');
+
+  /// Starts Phone-unlocks-Watch setup and returns Bridge's exact receipt status.
+  Future<String> startUnlockWatchWithPhone() async {
+    try {
+      final receipt = await invokeBridgeMethod('startUnlockWatchWithPhone');
+      final status = receipt is Map ? receipt['status'] : null;
+      return status is String && status.isNotEmpty ? status : 'UNAVAILABLE';
+    } on MissingPluginException {
+      return 'UNAVAILABLE';
+    } on PlatformException {
+      return 'UNAVAILABLE';
+    }
+  }
+
+  /// Disables Phone-unlocks-Watch and clears stored keys (works offline too).
+  Future<bool> stopUnlockWatchWithPhone() =>
+      _invokeExpectedStatus('stopUnlockWatchWithPhone', 'STOPPED');
+
+  /// Stores the "Unlock Watch when put on wrist" preference on Bridge.
+  Future<bool> setUnlockWatchWhenWorn(bool value) => _invokeExpectedStatus(
+    'setUnlockWatchWhenWorn',
+    'STORED',
+    {'value': value},
+  );
 
   // ---- Notification Relay & Call Relay (bridge_commands_notifications.dart) ----
 

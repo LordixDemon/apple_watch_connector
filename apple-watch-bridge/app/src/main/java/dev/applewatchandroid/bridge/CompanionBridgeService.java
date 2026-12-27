@@ -206,6 +206,39 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             OperationalWatchService.stopPhonePing() ? "STOPPED" : "UNAVAILABLE"));
                     return;
                 }
+                if ("getWatchUnlockStatus".equals(method)) {
+                    Bundle result = OperationalWatchService.watchUnlockStatus(this);
+                    result.putAll(response(requestId, "OK"));
+                    reply(message.replyTo, RESPONSE, result);
+                    return;
+                }
+                if ("disableWatchUnlock".equals(method)) {
+                    AndroidWatchUnlockAgent.enabled(this, false);
+                    AndroidWatchUnlockAgent.clearPromptResult(this);
+                    reply(message.replyTo, RESPONSE, response(requestId, "DISABLED"));
+                    return;
+                }
+                if ("startUnlockWatchWithPhone".equals(method)) {
+                    String status = OperationalWatchService.startUnlockWatchWithPhone(this);
+                    reply(message.replyTo, RESPONSE, response(requestId, status));
+                    return;
+                }
+                if ("stopUnlockWatchWithPhone".equals(method)) {
+                    OperationalWatchService.stopUnlockWatchWithPhone(this);
+                    reply(message.replyTo, RESPONSE, response(requestId, "STOPPED"));
+                    return;
+                }
+                if ("setUnlockWatchWhenWorn".equals(method)) {
+                    @SuppressWarnings("deprecation")
+                    Object rawValue = data.get("value");
+                    if (!(rawValue instanceof Boolean value)) {
+                        reply(message.replyTo, RESPONSE, response(requestId, "INVALID_ARGUMENT"));
+                        return;
+                    }
+                    boolean saved = OperationalWatchService.setUnlockWatchWhenWorn(this, value);
+                    reply(message.replyTo, RESPONSE, response(requestId, saved ? "STORED" : "UNAVAILABLE"));
+                    return;
+                }
                 if ("saveWifiCredentials".equals(method)) {
                     handleSaveWifiCredentials(data, requestId, message.replyTo);
                     return;
@@ -1089,6 +1122,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         state.putInt("version", 1);
         state.putBoolean("connected", connected);
         state.putBoolean("phoneServicesAvailable", true);
+        state.putBoolean("watchUnlockAvailable", true);
         new NotificationRelaySettings(this).appendState(state, mergedWatchSettings);
         HealthConnectExport.appendState(this, state);
         state.putString("healthHistoryStatus", OperationalWatchService.healthHistoryStatus());

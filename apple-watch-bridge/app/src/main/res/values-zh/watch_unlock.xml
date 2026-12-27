@@ -16,4 +16,7 @@
     <string name="unlock_unsupported_android">手表解锁需要 Android 14 或更高版本。</string>
     <string name="unlock_reset">重置手表解锁注册</string>
     <string name="unlock_reset_done">已清除手表解锁注册。无需取消配对即可重新注册。</string>
+    <string name="unlocked_notice_title">已用此手机解锁手表</string>
+    <string name="unlocked_notice_lock">锁定</string>
+    <string name="unlocked_notice_channel">手表已解锁</string>
 </resources>

@@ -18,6 +18,11 @@ interface ClockAppProvider {
 
     AndroidAlarmCodec.Reply alarms(UUID epoch, AndroidAlarmCodec.Request request) throws Exception;
 
+    default boolean watchAlarmAction(WatchAlarmChangeHint.ActionKind kind, AlarmValue value)
+            throws Exception {
+        return false;
+    }
+
     List<NativeWorldClockCodec.City> readCities(UUID epoch) throws Exception;
 
     final class NotSent extends IOException {

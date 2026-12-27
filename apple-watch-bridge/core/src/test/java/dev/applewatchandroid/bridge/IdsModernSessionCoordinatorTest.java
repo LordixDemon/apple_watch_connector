@@ -740,7 +740,74 @@ public final class IdsModernSessionCoordinatorTest {
             try {
                 assertThrows(IllegalArgumentException.class, () -> phone.coordinator.sendApplicationProtobuf(
                         NativeAutoUnlockEnvelope.TOPIC, NativeAutoUnlockEnvelope.PROTOBUF_TYPE, cleartext));
+                assertThrows(IllegalArgumentException.class, () -> phone.coordinator.sendApplicationProtobuf(
+                        NativeAutoUnlockEnvelope.TOPIC, NativePhoneUnlocksWatch.CLASS_A_KEY_RESPONSE, cleartext));
             } finally { wipe(cleartext); }
+
+            // NativePairedUnlockAction type 100 uses Class D with ExpectsPeerResponse + WantsAppAck.
+            byte[] prompt = NativePairedUnlockAction.startPairForUnlock(2);
+            try (var sent = phone.coordinator.sendApplicationProtobuf(
+                    NativePairedUnlockAction.TOPIC, NativePairedUnlockAction.START_REMOTE_ACTION, prompt);
+                 var delivered = pump(phone, watch, sent)) {
+                var message = delivered.first(
+                        "watch", IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED,
+                        NativePairedUnlockAction.TOPIC);
+                assertArrayEquals(prompt, message.payload);
+                assertEquals(NativePairedUnlockAction.START_REMOTE_ACTION, (int) message.protobufType);
+                assertFalse(message.response);
+                assertTrue(delivered.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_D));
+                assertEquals(IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE,
+                        message.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE);
+                assertEquals(IdsSocketPairCodec.FLAG_WANTS_APP_ACK,
+                        message.flags & IdsSocketPairCodec.FLAG_WANTS_APP_ACK);
+            }
+            // Disallowed type 201 (GET_PASSCODE_STATE) must be rejected.
+            assertThrows(IllegalArgumentException.class, () -> phone.coordinator.sendApplicationProtobuf(
+                    NativePairedUnlockAction.TOPIC, 201, new byte[0]));
+
+            // Class-A sealed 109 (CLASS_A_KEY_RESPONSE) is admitted on Class C with FLAG_HAS_TOPIC.
+            try (var start = phone.coordinator.startInitialLane(NanoRegistryPropertyCodec.CLASS_C_SERVICE);
+                 var ignored = pump(phone, watch, start)) { }
+            byte[] sealed109 = AppleBinaryPropertyList.encode(
+                    java.util.Map.of("ekd", new byte[16], "sed", new byte[32]));
+            try (var sent = phone.coordinator.sendApplicationProtobuf(
+                    NativeAutoUnlockEnvelope.TOPIC, NativePhoneUnlocksWatch.CLASS_A_KEY_RESPONSE, sealed109);
+                 var delivered = pump(phone, watch, sent)) {
+                var message = delivered.first(
+                        "watch", IdsModernSessionCoordinator.EventType.PROTOBUF_RECEIVED,
+                        NativeAutoUnlockEnvelope.TOPIC);
+                assertArrayEquals(sealed109, message.payload);
+                assertEquals(NativePhoneUnlocksWatch.CLASS_A_KEY_RESPONSE, (int) message.protobufType);
+                assertFalse(message.response);
+                assertTrue(delivered.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_C));
+            } finally { wipe(sealed109); }
+            // Unsupported type on continuity.auth.classa stays rejected.
+            byte[] sealedOther = AppleBinaryPropertyList.encode(
+                    java.util.Map.of("ekd", new byte[16], "sed", new byte[32]));
+            try {
+                assertThrows(IllegalArgumentException.class, () -> phone.coordinator.sendApplicationProtobuf(
+                        NativeAutoUnlockEnvelope.TOPIC, 108, sealedOther));
+            } finally { wipe(sealedOther); }
+
+            // Non-protobuf frame senders must reject all unlock topics (both Class D and Class C lanes joined).
+            String replyId = UUID.randomUUID().toString();
+            byte[] rawPayload = new byte[]{1};
+            for (String unlockTopic : List.of(
+                    NativePairedUnlockAction.TOPIC,
+                    NativePairedUnlockStatus.TOPIC,
+                    NativeAutoUnlockEnvelope.TOPIC,
+                    NativeAutoUnlockWire.KEY_TOPIC)) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> phone.coordinator.sendApplicationDictionary(unlockTopic, rawPayload));
+                assertThrows(IllegalArgumentException.class,
+                        () -> phone.coordinator.sendApplicationDictionaryResponse(unlockTopic, rawPayload, replyId));
+                assertThrows(IllegalArgumentException.class,
+                        () -> phone.coordinator.sendApplicationDictionaryWithExpiry(unlockTopic, rawPayload, 800_000_000L));
+                assertThrows(IllegalArgumentException.class,
+                        () -> phone.coordinator.sendApplicationData(unlockTopic, rawPayload));
+                assertThrows(IllegalArgumentException.class,
+                        () -> phone.coordinator.sendApplicationDataResponse(unlockTopic, rawPayload, replyId));
+            }
         }
     }
 

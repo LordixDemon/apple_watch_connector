@@ -36,6 +36,7 @@ public final class OperationalWatchService extends Service implements Operationa
     static final String ACTION_START = "dev.applewatchandroid.bridge.START_OPERATIONAL";
     static final String ACTION_STOP = "dev.applewatchandroid.bridge.STOP_OPERATIONAL";
     static final String ACTION_STOP_PHONE_PING = "dev.applewatchandroid.bridge.STOP_PHONE_PING";
+    static final String ACTION_LOCK_WATCH = "dev.applewatchandroid.bridge.ACTION_LOCK_WATCH";
     private static final String CHANNEL = BridgeConnectionNotification.CHANNEL;
     private static final int NOTIFICATION = 1;
     private static final String COMPANION = "dev.applewatchandroid.companion.apple_watch_companion";
@@ -74,6 +75,8 @@ public final class OperationalWatchService extends Service implements Operationa
     private volatile java.util.UUID transportEpoch;
     private WatchUnlockKeyPreflight unlockKeyPreflight;
     private BluetoothWatchUnlockAuthenticator bluetoothUnlock;
+    private PhoneUnlocksWatchController phoneUnlocksWatch;
+    private java.util.UUID phoneUnlocksWatchPair;
     private BridgeIdentityStore identityStore;
     private OperationalHealthController health;
     private OperationalPhoneFinder phone;
@@ -355,6 +358,123 @@ public final class OperationalWatchService extends Service implements Operationa
     static void logUnlockAndroid(String message) {
         var service=active;
         if(service!=null)service.log("WATCH UNLOCK Android "+message+"; valuesLogged=false.");
+    }
+
+    static byte[] sealUnlockClassA(byte[] plaintext) throws Exception {
+        OperationalWatchService service = active;
+        if (service == null || service.stopping || !service.connected) {
+            throw new IllegalStateException("Watch session unavailable for Class-A sealing");
+        }
+        return service.sealUnlockClassAInternal(plaintext);
+    }
+
+    private byte[] sealUnlockClassAInternal(byte[] plaintext) throws Exception {
+        if (plaintext == null || health == null || identityStore == null) {
+            throw new IllegalStateException("Class-A sealing unavailable");
+        }
+        byte[] peer = health.savedHealthPeerKey();
+        if (peer == null || peer.length == 0) {
+            throw new IllegalStateException("Verified Watch Class-A peer identity unavailable");
+        }
+        try {
+            return identityStore.encryptHealthData(plaintext, peer);
+        } finally {
+            wipe(peer);
+        }
+    }
+
+    static android.os.Bundle watchUnlockStatus(Context context) {
+        android.os.Bundle result = AndroidWatchUnlockAgent.status(context);
+        result.putString("lastPromptResult", AndroidWatchUnlockAgent.lastPromptResult(context));
+        OperationalWatchService service = active;
+        boolean watchConnected = service != null
+                && !service.stopping
+                && service.connected
+                && service.transportEpoch != null;
+        PhoneUnlocksWatchController controller = service == null ? null : service.phoneUnlocksWatch;
+        boolean unlockWatchReady = watchConnected
+                && service.supportsModernServices
+                && controller != null
+                && controller.live();
+        boolean unlockWatchEnabled;
+        if (controller != null) {
+            unlockWatchEnabled = controller.enabled();
+        } else {
+            String pair = context.getSharedPreferences("watch_operating_mode", MODE_PRIVATE)
+                    .getString("owner_confirmed_pairing", null);
+            java.util.UUID pairUuid = null;
+            if (pair != null && !pair.isEmpty()) {
+                try {
+                    pairUuid = java.util.UUID.fromString(pair);
+                } catch (IllegalArgumentException ignored) {
+                    pairUuid = null;
+                }
+            }
+            unlockWatchEnabled = pairUuid != null
+                    && PhoneUnlocksWatchController.hasEnabledKeysOnDisk(context, pairUuid);
+        }
+        boolean unlockWatchSetupPending = unlockWatchReady && controller.setupPending();
+        result.putBoolean("watchConnected", watchConnected);
+        result.putBoolean("unlockWatchReady", unlockWatchReady);
+        result.putBoolean("unlockWatchEnabled", unlockWatchEnabled);
+        result.putBoolean("unlockWatchSetupPending", unlockWatchSetupPending);
+        result.putBoolean("unlockWatchWhenWorn", PhoneUnlocksWatchController.unlockWhenWorn(context));
+        result.putBoolean("phoneDeviceSecure", PhoneUnlocksWatchController.isDeviceSecure(context));
+        return result;
+    }
+
+    static String startUnlockWatchWithPhone(Context context) {
+        if (!PhoneUnlocksWatchController.isDeviceSecure(context)) {
+            return "INSECURE_DEVICE";
+        }
+        OperationalWatchService service = active;
+        if (service == null || service.stopping || !service.connected || service.transportEpoch == null) {
+            return "NOT_CONNECTED";
+        }
+        if (!service.supportsModernServices) {
+            return "UNAVAILABLE";
+        }
+        if (service.phoneUnlocksWatch == null) {
+            service.syncPhoneUnlocksWatch(true, service.transportEpoch);
+        }
+        return service.phoneUnlocksWatch == null ? "NOT_CONNECTED" : service.phoneUnlocksWatch.startSetup();
+    }
+
+    static void stopUnlockWatchWithPhone(Context context) {
+        OperationalWatchService service = active;
+        if (service != null && service.phoneUnlocksWatch != null) {
+            service.phoneUnlocksWatch.disable();
+        } else {
+            PhoneUnlocksWatchController.disableDisconnected(context);
+        }
+    }
+
+    static boolean setUnlockWatchWhenWorn(Context context, boolean value) {
+        return PhoneUnlocksWatchController.setUnlockWhenWorn(context, value);
+    }
+
+    private void syncPhoneUnlocksWatch(boolean ready, java.util.UUID stateEpoch) {
+        if (ready && connected && !stopping && supportsModernServices
+                && stateEpoch != null && stateEpoch.equals(transportEpoch)
+                && sessionPairing != null) {
+            try {
+                java.util.UUID pairUuid = java.util.UUID.fromString(sessionPairing);
+                if (phoneUnlocksWatch == null || !pairUuid.equals(phoneUnlocksWatchPair)) {
+                    if (phoneUnlocksWatch != null) {
+                        phoneUnlocksWatch.close();
+                    }
+                    phoneUnlocksWatch = new PhoneUnlocksWatchController(this, pairUuid);
+                    phoneUnlocksWatchPair = pairUuid;
+                }
+                phoneUnlocksWatch.transport(stateEpoch);
+            } catch (IllegalArgumentException invalid) {
+                if (phoneUnlocksWatch != null) {
+                    phoneUnlocksWatch.transport(null);
+                }
+            }
+        } else if (phoneUnlocksWatch != null) {
+            phoneUnlocksWatch.transport(null);
+        }
     }
     static boolean isConnected() { return active != null && active.connected; }
     static java.util.UUID readyEpoch() {
@@ -929,6 +1049,14 @@ public final class OperationalWatchService extends Service implements Operationa
             if (!sessionRunning.get()) { stopSelf(startId); return START_NOT_STICKY; }
             return START_STICKY;
         }
+        if (intent != null && ACTION_LOCK_WATCH.equals(intent.getAction())) {
+            PhoneUnlocksWatchController.UnlockedNotice.cancel(this);
+            if (connected && !stopping && phoneUnlocksWatch != null) {
+                phoneUnlocksWatch.lockNow();
+            }
+            if (!sessionRunning.get()) { stopSelf(startId); return START_NOT_STICKY; }
+            return START_STICKY;
+        }
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             requestStop("notification");
             return START_NOT_STICKY;
@@ -988,6 +1116,7 @@ public final class OperationalWatchService extends Service implements Operationa
             }
             if (!ready && unlockKeyPreflight != null) unlockKeyPreflight.disconnected();
             updateUnlockAuthenticator();
+            syncPhoneUnlocksWatch(ready, stateEpoch);
             if (clocks != null) clocks.transportState(ready && connected, rootClockTransport);
             if (!ready && phone != null) phone.stop("transport disconnected");
             if (!stopping) getSystemService(NotificationManager.class).notify(NOTIFICATION, notification(state));
@@ -1193,6 +1322,39 @@ public final class OperationalWatchService extends Service implements Operationa
                         if (ready && rootClockTransport && epoch != null) main.post(() -> {
                             if (active == this && connected && epoch.equals(transportEpoch)) clocks.timerSourceChanged();
                         });
+                    } else if (line.startsWith(NativePairedUnlockAction.RESULT_PREFIX)) {
+                        String resultValue = line.substring(NativePairedUnlockAction.RESULT_PREFIX.length());
+                        if ("ok".equals(resultValue) || "failed".equals(resultValue)) {
+                            boolean ok = "ok".equals(resultValue);
+                            var epoch = transportEpoch;
+                            if (ready && epoch != null) {
+                                main.post(() -> {
+                                    if (active == this && connected && epoch.equals(transportEpoch)
+                                            && phoneUnlocksWatch != null) {
+                                        phoneUnlocksWatch.handleSetupPromptResult(ok);
+                                    }
+                                });
+                            }
+                        }
+                    } else if (line.equals(WatchAlarmChangeHint.OUTPUT_HINT)) {
+                        var epoch = transportEpoch;
+                        if (ready && epoch != null) {
+                            main.post(() -> {
+                                if (active == this && connected && epoch.equals(transportEpoch) && clocks != null) {
+                                    clocks.deliverWatchAlarmHint();
+                                }
+                            });
+                        }
+                    } else if (line.startsWith(WatchAlarmChangeHint.OUTPUT_ACTION)) {
+                        WatchAlarmChangeHint.Action alarmAction = WatchAlarmChangeHint.parseActionLine(line);
+                        var epoch = transportEpoch;
+                        if (ready && epoch != null && alarmAction != null) {
+                            main.post(() -> {
+                                if (active == this && connected && epoch.equals(transportEpoch) && clocks != null) {
+                                    clocks.deliverWatchAlarmAction(alarmAction);
+                                }
+                            });
+                        }
                     } else if (line.startsWith(BridgeApplicationEventCodec.PREFIX)) {
                         handleApplicationEvent(line.substring(BridgeApplicationEventCodec.PREFIX.length()));
                     } else if (line.startsWith(MonogramMirrorIpcCodec.PREFIX)) {
@@ -1688,6 +1850,7 @@ public final class OperationalWatchService extends Service implements Operationa
                     if (!connected || stopping || !epoch.equals(transportEpoch)) return;
                     if (unlockKeyPreflight != null) unlockKeyPreflight.receive(copy);
                     if (bluetoothUnlock != null) bluetoothUnlock.application(copy);
+                    if (phoneUnlocksWatch != null) phoneUnlocksWatch.receive(copy);
                 }
             });
         } catch (Exception invalid) {
@@ -1829,6 +1992,11 @@ public final class OperationalWatchService extends Service implements Operationa
         main.removeCallbacks(readySync);
         commandExecutor.shutdownNow();
         if (nowPlaying != null) nowPlaying.close();
+        if (phoneUnlocksWatch != null) {
+            phoneUnlocksWatch.close();
+            phoneUnlocksWatch = null;
+            phoneUnlocksWatchPair = null;
+        }
         health.close();
         sms.close();
         smsSender.close();

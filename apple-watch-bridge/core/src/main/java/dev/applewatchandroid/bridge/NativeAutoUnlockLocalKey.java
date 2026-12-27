@@ -9,12 +9,25 @@ final class NativeAutoUnlockLocalKey implements AutoCloseable {
     private byte[] seed, record;
     private NativeAutoUnlockLocalKey(byte[] seed, byte[] record) { this.seed=seed.clone(); this.record=record.clone(); }
     static NativeAutoUnlockLocalKey generate(SecureRandom random) {
-        byte[] seed=new byte[32],opaque=new byte[32],pub=new byte[32],record=null;
+        return generate(random, 10);
+    }
+
+    static NativeAutoUnlockLocalKey generate(SecureRandom random, int keyClass) {
+        if (random == null || keyClass < 9 || keyClass > 11) {
+            throw new IllegalArgumentException("Invalid local unlock key parameters");
+        }
+        byte[] seed = new byte[32], opaque = new byte[32], pub = new byte[32], record = null;
         try {
-            random.nextBytes(seed);random.nextBytes(opaque);Ed25519.generatePublicKey(seed,0,pub,0);
-            record=NativeAutoUnlockKeyCodec.unsignedRecord(opaque,10,pub);
-            return new NativeAutoUnlockLocalKey(seed,record);
-        } finally { for(byte[] bytes:new byte[][]{seed,opaque,pub,record})if(bytes!=null)Arrays.fill(bytes,(byte)0); }
+            random.nextBytes(seed);
+            random.nextBytes(opaque);
+            Ed25519.generatePublicKey(seed, 0, pub, 0);
+            record = NativeAutoUnlockKeyCodec.unsignedRecord(opaque, keyClass, pub);
+            return new NativeAutoUnlockLocalKey(seed, record);
+        } finally {
+            for (byte[] bytes : new byte[][]{seed, opaque, pub, record}) {
+                if (bytes != null) Arrays.fill(bytes, (byte) 0);
+            }
+        }
     }
     static NativeAutoUnlockLocalKey decode(byte[] bytes) {
         if(bytes==null || bytes.length!=106 || bytes[0]!=1)throw new IllegalArgumentException("Invalid local unlock key");

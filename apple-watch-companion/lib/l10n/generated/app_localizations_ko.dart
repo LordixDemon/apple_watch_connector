@@ -4992,4 +4992,73 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get appleAccountAuthTypeManaged => '관리형 Apple 계정';
+
+  @override
+  String get unlockWatchWithPhoneTitle => '이 휴대전화로 Apple Watch 잠금 해제';
+
+  @override
+  String get unlockWatchWithPhoneSubtitle =>
+      '휴대전화의 잠금을 해제하면 착용 중인 Apple Watch도 자동으로 잠금 해제됩니다.';
+
+  @override
+  String get unlockWatchWithPhoneSetupPrompt =>
+      '휴대전화로 잠금 해제 설정을 완료하려면 Apple Watch에서 암호를 입력하세요.';
+
+  @override
+  String get unlockWatchWithPhoneSetupFailed =>
+      '휴대전화로 잠금 해제를 설정할 수 없습니다. Apple Watch에 암호가 설정되어 있는지 확인하고 가까이 둔 채 다시 시도하세요.';
+
+  @override
+  String get unlockWatchWhenWornTitle => '손목에 착용 시 잠금 해제';
+
+  @override
+  String get unlockWatchWhenWornSubtitle =>
+      '휴대전화가 이미 잠금 해제된 상태에서 Apple Watch를 착용하면 잠금을 해제합니다.';
+
+  @override
+  String get unlockWatchSecurePhoneRequired =>
+      'Apple Watch 잠금을 해제하려면 휴대전화에 화면 잠금(PIN, 패턴 또는 비밀번호)을 설정하세요.';
+
+  @override
+  String get unlockPhoneWithWatchTitle => 'Apple Watch로 이 휴대전화 잠금 해제';
+
+  @override
+  String get unlockPhoneWithWatchReset => '시계 잠금 해제 등록 재설정';
+
+  @override
+  String get unlockPhoneWithWatchResetConfirm =>
+      '이 휴대전화의 시계 잠금 해제 등록이 초기화됩니다. Apple Watch의 페어링을 해제하지 않고 다시 등록할 수 있습니다.';
+
+  @override
+  String get unlockStatusConnectWatch => '계속하려면 페어링된 Apple Watch를 연결하세요.';
+
+  @override
+  String get unlockStatusNeedsPrivilege =>
+      '휴대전화 잠금 해제에는 권한이 부여된 Bridge 모듈이 필요합니다.';
+
+  @override
+  String get unlockStatusUnsupportedAndroid =>
+      'Apple Watch로 휴대전화 잠금 해제를 사용하려면 Android 14 이상이 필요합니다.';
+
+  @override
+  String get unlockStatusCredentialCancelled =>
+      '휴대전화 인증이 취소되었습니다. 계속하려면 PIN, 패턴 또는 비밀번호를 확인하세요.';
+
+  @override
+  String get unlockStatusFailed =>
+      '인증에 실패했습니다. 잠금 해제된 Apple Watch를 착용하고 가까이 둔 채 다시 시도하세요.';
+
+  @override
+  String get unlockStatusActive => '활성';
+
+  @override
+  String get unlockStatusSetupPending => 'Apple Watch 암호 입력 대기 중…';
+
+  @override
+  String get unlockStatusPhoneCredentialRequired =>
+      '시계 잠금 해제를 준비하려면 PIN, 패턴 또는 비밀번호로 휴대전화를 한 번 잠금 해제하세요.';
+
+  @override
+  String get clockAlarmSnoozeNote =>
+      'Apple Watch에서 다시 알림 또는 중단을 탭하면 휴대전화에서 울리는 알람에도 반영됩니다. Apple Watch의 기본 다시 알림 간격은 9분입니다.';
 }

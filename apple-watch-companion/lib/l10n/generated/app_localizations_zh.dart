@@ -4892,4 +4892,69 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appleAccountAuthTypeManaged => '管理式 Apple 账户';
+
+  @override
+  String get unlockWatchWithPhoneTitle => '用此手机解锁 Apple Watch';
+
+  @override
+  String get unlockWatchWithPhoneSubtitle => '解锁手机时，会自动解锁你佩戴着的 Apple Watch。';
+
+  @override
+  String get unlockWatchWithPhoneSetupPrompt =>
+      '请在 Apple Watch 上输入密码，以完成“用手机解锁”设置。';
+
+  @override
+  String get unlockWatchWithPhoneSetupFailed =>
+      '无法设置“用手机解锁”。请确认 Apple Watch 已设置密码并将其放在附近，然后重试。';
+
+  @override
+  String get unlockWatchWhenWornTitle => '佩戴时自动解锁';
+
+  @override
+  String get unlockWatchWhenWornSubtitle => '在手机已解锁的状态下佩戴 Apple Watch 时自动解锁手表。';
+
+  @override
+  String get unlockWatchSecurePhoneRequired =>
+      '请先为手机设置屏幕锁定（PIN 码、图案或密码），才能解锁 Apple Watch。';
+
+  @override
+  String get unlockPhoneWithWatchTitle => '用 Apple Watch 解锁此手机';
+
+  @override
+  String get unlockPhoneWithWatchReset => '重置手表解锁注册';
+
+  @override
+  String get unlockPhoneWithWatchResetConfirm =>
+      '这将清除此手机上的手表解锁注册。无需取消配对 Apple Watch 即可重新注册。';
+
+  @override
+  String get unlockStatusConnectWatch => '请先连接已配对的 Apple Watch。';
+
+  @override
+  String get unlockStatusNeedsPrivilege => '解锁此手机需要具有特权的 Bridge 模块。';
+
+  @override
+  String get unlockStatusUnsupportedAndroid =>
+      '用 Apple Watch 解锁手机需要 Android 14 或更高版本。';
+
+  @override
+  String get unlockStatusCredentialCancelled =>
+      '手机凭据验证已取消。请验证你的 PIN 码、图案或密码以继续。';
+
+  @override
+  String get unlockStatusFailed => '验证失败。请佩戴已解锁的 Apple Watch 靠近手机后重试。';
+
+  @override
+  String get unlockStatusActive => '已启用';
+
+  @override
+  String get unlockStatusSetupPending => '正在等待在 Apple Watch 上输入密码…';
+
+  @override
+  String get unlockStatusPhoneCredentialRequired =>
+      '请先使用 PIN 码、图案或密码解锁手机一次，以激活手表解锁。';
+
+  @override
+  String get clockAlarmSnoozeNote =>
+      '在 Apple Watch 上轻点“稍后提醒”或“停止”会同步到手机上正在响铃的闹钟。Apple Watch 的标准稍后提醒时长为 9 分钟。';
 }

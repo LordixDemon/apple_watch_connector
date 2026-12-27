@@ -727,6 +727,12 @@ class _ClockSyncScreenState extends State<ClockSyncScreen>
                       ),
                   ],
                 ),
+              if (_tab == _ClockTab.alarms && enabled)
+                IosListSectionFooter(
+                  key: const ValueKey('clock_alarm_snooze_note'),
+                  text: s.clockAlarmSnoozeNote,
+                  bottomSpacing: 8,
+                ),
               if (_tab == _ClockTab.timers && _rows(section).isNotEmpty)
                 IosListSection(
                   margin: const EdgeInsets.fromLTRB(

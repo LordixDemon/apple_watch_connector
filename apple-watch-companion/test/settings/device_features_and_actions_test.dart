@@ -32,13 +32,39 @@ Map<String, dynamic> _phoneFindSnapshot({
 
 class _UnlockProvider extends ChangeNotifier implements WatchProvider {
   bool available = false;
-  int opens = 0;
+  final List<String> promptActions = [];
 
   @override
-  Future<bool> openWatchUnlockSettings() async {
-    opens++;
+  Future<Map<String, dynamic>> getWatchUnlockStatus() async {
+    if (!available) return const {'status': 'UNAVAILABLE'};
+    return const {
+      'status': 'OK',
+      'watchUnlockSupported': true,
+      'androidUnlockPrivilege': true,
+      'watchUnlockEnrolled': false,
+      'watchUnlockEnabled': false,
+      'canEnableWatchUnlock': true,
+      'androidTrustAgentActive': false,
+      'androidUnlockEligibilityArmed': false,
+      'phoneCredentialRequired': false,
+      'watchConnected': true,
+      'unlockWatchReady': true,
+      'unlockWatchEnabled': false,
+      'unlockWatchSetupPending': false,
+      'unlockWatchWhenWorn': false,
+      'phoneDeviceSecure': true,
+      'lastPromptResult': '',
+    };
+  }
+
+  @override
+  Future<bool> openWatchUnlockPrompt(String action) async {
+    promptActions.add(action);
     return available;
   }
+
+  @override
+  Future<bool> openWatchUnlockSettings() => openWatchUnlockPrompt('enable');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -413,16 +439,37 @@ void main() {
           await tester.pumpAndSettle();
           final strings = lookupAppLocalizations(locale);
           expect(find.text(strings.androidWatchUnlockDetails), findsOneWidget);
-          await tester.tap(find.text(strings.openUnlockSettings));
-          await tester.pumpAndSettle();
-          expect(find.text(strings.bridgeUnavailable), findsOneWidget);
-          await tester.tap(find.text(strings.ok));
-          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('watch_unlock_unavailable_banner')),
+            findsOneWidget,
+          );
+          expect(find.text(strings.bridgeUnavailableHint), findsOneWidget);
+          expect(
+            tester
+                .widget<CupertinoSwitch>(
+                  find.byKey(const ValueKey('watch_unlock_phone_switch')),
+                )
+                .onChanged,
+            isNull,
+          );
+
           provider.available = true;
-          await tester.tap(find.text(strings.openUnlockSettings));
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
           await tester.pumpAndSettle();
-          expect(find.byType(CupertinoAlertDialog), findsNothing);
-          expect(provider.opens, 2);
+
+          expect(
+            find.byKey(const ValueKey('watch_unlock_unavailable_banner')),
+            findsNothing,
+          );
+          final phoneSwitch = find.byKey(
+            const ValueKey('watch_unlock_phone_switch'),
+          );
+          await tester.ensureVisible(phoneSwitch);
+          await tester.tap(phoneSwitch);
+          await tester.pumpAndSettle();
+          expect(provider.promptActions, ['enable']);
         },
       );
     }

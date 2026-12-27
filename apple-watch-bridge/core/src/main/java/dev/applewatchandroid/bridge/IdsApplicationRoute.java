@@ -176,6 +176,7 @@ final class IdsApplicationRoute {
                 || TIMEZONESYNC_SERVICE.equals(topic)
                 || CLOCKFACE_SYNC_SERVICE.equals(topic)
                 || NativePairedUnlockStatus.TOPIC.equals(topic)
+                || NativePairedUnlockAction.TOPIC.equals(topic)
                 || NativeAutoUnlockWire.KEY_TOPIC.equals(topic)
                 || SoftwareUpdateCodec.TOPIC.equals(topic)
                 || isSmsTopic(topic)

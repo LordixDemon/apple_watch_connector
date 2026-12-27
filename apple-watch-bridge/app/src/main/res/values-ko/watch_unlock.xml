@@ -16,4 +16,7 @@
     <string name="unlock_unsupported_android">시계 잠금 해제에는 Android 14 이상이 필요합니다.</string>
     <string name="unlock_reset">시계 잠금 해제 등록 재설정</string>
     <string name="unlock_reset_done">시계 잠금 해제 등록이 초기화되었습니다. 페어링을 해제하지 않고 다시 등록할 수 있습니다.</string>
+    <string name="unlocked_notice_title">이 휴대전화로 시계 잠금 해제됨</string>
+    <string name="unlocked_notice_lock">잠그기</string>
+    <string name="unlocked_notice_channel">시계 잠금 해제됨</string>
 </resources>

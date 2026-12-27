@@ -15,4 +15,7 @@
     <string name="unlock_unsupported_android">Watch unlock requires Android 14 or newer.</string>
     <string name="unlock_reset">Reset Watch unlock enrollment</string>
     <string name="unlock_reset_done">Watch unlock enrollment cleared. You can enroll again without unpairing.</string>
+    <string name="unlocked_notice_title">Watch unlocked with this phone</string>
+    <string name="unlocked_notice_lock">Lock</string>
+    <string name="unlocked_notice_channel">Watch unlocked</string>
 </resources>

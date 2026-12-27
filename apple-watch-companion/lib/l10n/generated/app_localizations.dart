@@ -9328,6 +9328,120 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Managed Apple Account'**
   String get appleAccountAuthTypeManaged;
+
+  /// No description provided for @unlockWatchWithPhoneTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock Apple Watch with this phone'**
+  String get unlockWatchWithPhoneTitle;
+
+  /// No description provided for @unlockWatchWithPhoneSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlocking your phone automatically unlocks your Apple Watch while you wear it.'**
+  String get unlockWatchWithPhoneSubtitle;
+
+  /// No description provided for @unlockWatchWithPhoneSetupPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your passcode on Apple Watch to finish setting up Unlock with Phone.'**
+  String get unlockWatchWithPhoneSetupPrompt;
+
+  /// No description provided for @unlockWatchWithPhoneSetupFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not set up Unlock with Phone. Make sure a passcode is set on Apple Watch, keep it nearby, and try again.'**
+  String get unlockWatchWithPhoneSetupFailed;
+
+  /// No description provided for @unlockWatchWhenWornTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock when put on wrist'**
+  String get unlockWatchWhenWornTitle;
+
+  /// No description provided for @unlockWatchWhenWornSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock Apple Watch when you put it on while your phone is already unlocked.'**
+  String get unlockWatchWhenWornSubtitle;
+
+  /// No description provided for @unlockWatchSecurePhoneRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Set a screen lock (PIN, pattern, or password) on your phone to unlock Apple Watch.'**
+  String get unlockWatchSecurePhoneRequired;
+
+  /// No description provided for @unlockPhoneWithWatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock this phone with Apple Watch'**
+  String get unlockPhoneWithWatchTitle;
+
+  /// No description provided for @unlockPhoneWithWatchReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset Watch unlock enrollment'**
+  String get unlockPhoneWithWatchReset;
+
+  /// No description provided for @unlockPhoneWithWatchResetConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'This clears the Watch unlock enrollment on this phone. You can enroll again without unpairing your Apple Watch.'**
+  String get unlockPhoneWithWatchResetConfirm;
+
+  /// No description provided for @unlockStatusConnectWatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your paired Apple Watch to continue.'**
+  String get unlockStatusConnectWatch;
+
+  /// No description provided for @unlockStatusNeedsPrivilege.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlocking this phone requires the privileged Bridge module.'**
+  String get unlockStatusNeedsPrivilege;
+
+  /// No description provided for @unlockStatusUnsupportedAndroid.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlocking this phone with Apple Watch requires Android 14 or newer.'**
+  String get unlockStatusUnsupportedAndroid;
+
+  /// No description provided for @unlockStatusCredentialCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone credential verification was cancelled. Verify your PIN, pattern, or password to continue.'**
+  String get unlockStatusCredentialCancelled;
+
+  /// No description provided for @unlockStatusFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Verification failed. Wear your unlocked Apple Watch nearby and try again.'**
+  String get unlockStatusFailed;
+
+  /// No description provided for @unlockStatusActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get unlockStatusActive;
+
+  /// No description provided for @unlockStatusSetupPending.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for Apple Watch passcode…'**
+  String get unlockStatusSetupPending;
+
+  /// No description provided for @unlockStatusPhoneCredentialRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock your phone once with your PIN, pattern, or password to arm Watch unlock.'**
+  String get unlockStatusPhoneCredentialRequired;
+
+  /// No description provided for @clockAlarmSnoozeNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Tapping Snooze or Stop on Apple Watch mirrors to your phone\'s active alarm. Apple Watch snoozes alarms for 9 minutes.'**
+  String get clockAlarmSnoozeNote;
 }
 
 class _AppLocalizationsDelegate

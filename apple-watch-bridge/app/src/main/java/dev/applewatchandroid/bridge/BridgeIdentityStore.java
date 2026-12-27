@@ -143,9 +143,26 @@ final class BridgeIdentityStore {
         }
         if (!removed) return false;
         AndroidWatchUnlockAgent.enabled(context, false);
+        AndroidWatchUnlockAgent.clearPromptResult(context);
         if (unlockPair != null && !unlockPair.isEmpty()) {
-            try { WatchUnlockKeyStore.forget(context, java.util.UUID.fromString(unlockPair)); }
-            catch (Exception unavailable) { appendLog("WATCH UNLOCK key cleanup unavailable"); }
+            java.util.UUID pairUuid = null;
+            try {
+                pairUuid = java.util.UUID.fromString(unlockPair);
+            } catch (IllegalArgumentException invalid) {
+                appendLog("WATCH UNLOCK key cleanup skipped: invalid pair id");
+            }
+            if (pairUuid != null) {
+                try {
+                    WatchUnlockKeyStore.forget(context, pairUuid);
+                } catch (Exception unavailable) {
+                    appendLog("WATCH UNLOCK key cleanup unavailable");
+                }
+                try {
+                    PhoneUnlocksWatchController.forget(context, pairUuid);
+                } catch (Exception unavailable) {
+                    appendLog("UNLOCK WATCH key cleanup unavailable");
+                }
+            }
         }
         appendLog("PAIRING REMOVED: saved watch pairing cleared by owner.");
         return true;
@@ -554,6 +571,16 @@ final class BridgeIdentityStore {
         BridgeIpcDispatcher.getInstance().clearWatchAccounts();
         BridgeIpcDispatcher.getInstance().clearWatchAccountSync();
         if (context != null) {
+            try {
+                PhoneUnlocksWatchController.forgetAll(context);
+            } catch (Exception ignored) {
+                // Best-effort Unlock-with-Phone cleanup on pairing generation rotation.
+            }
+            try {
+                AndroidWatchUnlockAgent.clearPromptResult(context);
+            } catch (Exception ignored) {
+                // Best-effort prompt state cleanup on pairing generation rotation.
+            }
             try {
                 AppleAccountVaultStore.clear(context);
             } catch (Exception ignored) {

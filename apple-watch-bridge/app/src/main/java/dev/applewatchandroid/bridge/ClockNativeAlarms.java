@@ -186,7 +186,8 @@ final class ClockNativeAlarms {
             Context context, Uri alarmsUri, Uri instancesUri) throws Exception {
         var result = new ArrayList<AndroidAlarmCodec.Alarm>();
         Set<Long> firing = new HashSet<>();
-        // States 4 (snoozed), 5 (fired) and 6 (missed) still belong to an in-progress occurrence.
+        Set<Long> ringing = new HashSet<>();
+        // States 4 (snoozed), 5 (fired/ringing) and 6 (missed) still belong to an in-progress occurrence.
         try (Cursor c =
                 context.getContentResolver()
                         .query(
@@ -196,8 +197,12 @@ final class ClockNativeAlarms {
                                 null,
                                 null)) {
             if (c == null) throw new IllegalStateException("Instances unavailable");
-            while (c.moveToNext())
-                if (c.getInt(1) >= 4 && c.getInt(1) <= 6) firing.add(c.getLong(0));
+            while (c.moveToNext()) {
+                int state = c.getInt(1);
+                long alarmId = c.getLong(0);
+                if (state >= 4 && state <= 6) firing.add(alarmId);
+                if (state == 5) ringing.add(alarmId);
+            }
         }
         try (Cursor c = context.getContentResolver().query(alarmsUri, null, null, null, "_id ASC")) {
             if (c == null || c.getCount() > 100)
@@ -228,7 +233,8 @@ final class ClockNativeAlarms {
                                         c.getInt(enabledIdx) != 0,
                                         label == null ? "" : label),
                                 AndroidAlarmCodec.hex(digest.digest()),
-                                firing.contains(id)));
+                                firing.contains(id),
+                                ringing.contains(id)));
             }
         }
         return List.copyOf(result);

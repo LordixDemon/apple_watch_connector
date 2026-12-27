@@ -234,6 +234,14 @@ class ProtocolHost {
                 topic = NativePairedUnlockStatus.TOPIC;
                 type = NativePairedUnlockStatus.REQUEST;
                 payload = NativePairedUnlockStatus.request();
+            } else if (command.startsWith(NativePairedUnlockAction.COMMAND_SETUP_PROMPT)) {
+                topic = NativePairedUnlockAction.TOPIC;
+                type = NativePairedUnlockAction.START_REMOTE_ACTION;
+                payload = NativePairedUnlockAction.commandPayload(command);
+            } else if (command.startsWith(NativePhoneUnlocksWatch.COMMAND_PREFIX)) {
+                type = NativePhoneUnlocksWatch.commandType(command);
+                topic = NativePhoneUnlocksWatch.topic(type);
+                payload = NativePhoneUnlocksWatch.commandPayload(command);
             } else if (command.startsWith(NativeAlarmIntentCodec.COMMAND)) {
                 topic = NativeAlarmIntentCodec.TOPIC;
                 type = NativeTimerIntentCodec.REQUEST_TYPE;

@@ -253,9 +253,10 @@ final class ModernIdsAppServiceBridge {
                     beginClockFaceDelta(msg.request, remoteCid);
                     continue;
                 }
-                if (NativeAutoUnlockWire.topic(msg.topic) && (msg.request == null
-                        || !runner.operationalSnapshotPublished || !session.watchUnlock.encrypted()
-                        || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)))
+                if ((NativeAutoUnlockWire.topic(msg.topic) || NativePairedUnlockAction.TOPIC.equals(msg.topic))
+                        && (msg.request == null
+                                || !runner.operationalSnapshotPublished || !session.watchUnlock.encrypted()
+                                || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)))
                     throw new IllegalStateException("Inactive Watch unlock channel");
                 byte[] outgoingPayload = msg.payload;
                 if (SoftwareUpdateCodec.TOPIC.equals(msg.topic)) {
@@ -418,6 +419,8 @@ final class ModernIdsAppServiceBridge {
                                     : NativeAddressBookSyncCodec.TOPIC.equals(msg.topic) ? 0
                                     : NativeTimerIntentCodec.TOPIC.equals(msg.topic) ? NativeTimerIntentCodec.RESPONSE_TYPE
                                     : faceRequest ? ClockFaceSyncHeaderCodec.FULL_REQUEST
+                                    : NativePairedUnlockAction.TOPIC.equals(msg.topic)
+                                    ? NativePairedUnlockAction.REQUEST_COMPLETED
                                     : (IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)
                                             || IdsApplicationRoute.BULLETIN_SETTINGS_SERVICE.equals(msg.topic)
                                             || NativeCallHistorySyncCodec.TOPIC.equals(msg.topic)
@@ -952,6 +955,17 @@ final class ModernIdsAppServiceBridge {
                 } catch (IOException invalid) {
                     log("APP PREFERENCES MIRROR backup update unavailable; values logged=false.");
                 }
+                if (runner.operationalSnapshotPublished) {
+                    List<WatchAlarmChangeHint.Action> alarmActions = WatchAlarmChangeHint.events(backup, now);
+                    if (alarmActions != null) {
+                        for (String line : WatchAlarmChangeHint.formatLines(alarmActions)) {
+                            System.out.println(line);
+                        }
+                        System.out.flush();
+                        log("WATCH ALARM BACKUP: hint emitted; actions=" + alarmActions.size()
+                                + "; labels/times logged=false.");
+                    }
+                }
             } catch (IllegalArgumentException invalid) {
                 log("APP PREFERENCES MIRROR backup receipt refused; values logged=false.");
             } finally {
@@ -959,6 +973,25 @@ final class ModernIdsAppServiceBridge {
                     backup.destroy();
                 }
                 HalTransportSession.wipe(backupPayload);
+            }
+        }
+        if (NativePairedUnlockAction.TOPIC.equals(event.topic)
+                && event.protobufType == NativePairedUnlockAction.REQUEST_COMPLETED
+                && runner.operationalSnapshotPublished
+                && session.watchUnlock.encrypted()) {
+            byte[] actionPayload = event.payload();
+            try {
+                NativePairedUnlockAction.Result result =
+                        NativePairedUnlockAction.decodeRequestCompleted(actionPayload);
+                boolean ok = result.success() && !result.hasError();
+                System.out.println(NativePairedUnlockAction.RESULT_PREFIX + (ok ? "ok" : "failed"));
+                System.out.flush();
+                log("PAIRED UNLOCK SETUP RESULT: ok=" + ok + " hasError=" + result.hasError()
+                        + "; payload logged=false.");
+            } catch (IllegalArgumentException malformed) {
+                log("PAIRED UNLOCK SETUP RESULT rejected: malformed completion; payload logged=false.");
+            } finally {
+                HalTransportSession.wipe(actionPayload);
             }
         }
         String bulletinTopic = event.topic;

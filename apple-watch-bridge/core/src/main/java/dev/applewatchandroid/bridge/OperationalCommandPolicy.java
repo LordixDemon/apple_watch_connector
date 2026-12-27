@@ -13,6 +13,20 @@ final class OperationalCommandPolicy {
         }
         if (line.equals(WatchUnlockSession.WAKE_COMMAND)) return true;
         if (line.equals(NativePairedUnlockStatus.COMMAND)) return true;
+        if (line.startsWith(NativePairedUnlockAction.COMMAND_SETUP_PROMPT)) {
+            return NativePairedUnlockAction.allows(line);
+        }
+        if (line.startsWith(NativePhoneUnlocksWatch.COMMAND_PREFIX)) {
+            byte[] payload = null;
+            try {
+                payload = NativePhoneUnlocksWatch.commandPayload(line);
+                return true;
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            } finally {
+                if (payload != null) java.util.Arrays.fill(payload, (byte) 0);
+            }
+        }
         if (line.startsWith(NativeAutoUnlockWire.KEY_REPLY)) {
             byte[] payload=null;
             try { payload=NativeAutoUnlockWire.keyReply(line);return true; }

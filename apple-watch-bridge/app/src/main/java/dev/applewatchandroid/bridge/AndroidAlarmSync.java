@@ -17,14 +17,25 @@ final class AndroidAlarmSync implements AutoCloseable {
     }
 
     private record DirectAction(String action, String targetId, AlarmValue desired) { }
+    private record MatchedWatchAction(
+            WatchAlarmChangeHint.Action action, AlarmMirrorLedger.Link link, String dedupKey) { }
+
+    static final long WATCH_ACTION_WINDOW_MS = 90_000L;
+    private static final long MAX_SNOOZE_HORIZON_MS = 30 * 60_000L;
+    private static final int MAX_PENDING_WATCH_ACTIONS = 32;
+    private static final int MAX_RELAYED_WATCH_ACTIONS = 128;
 
     private static volatile AndroidAlarmSync active;
     private final OperationalSessionAccess session;
     private final WatchAlarmClient client;
     private final ClockAppProvider clock;
+    private final java.util.function.LongSupplier wallClock;
     private final ExecutorService worker =
             new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(8));
     private final Runnable poll = () -> schedule(true);
+    private final Object watchActionLock = new Object();
+    private final Map<String, WatchAlarmChangeHint.Action> watchActions = new LinkedHashMap<>();
+    private final LinkedHashMap<String, Long> relayedWatchActions = new LinkedHashMap<>();
     private volatile boolean closed, scheduled;
     private boolean moreWork;
     private volatile long viewingUntil;
@@ -37,13 +48,22 @@ final class AndroidAlarmSync implements AutoCloseable {
             Map<String, NativeAlarmIntentCodec.Alarm> watch) {}
 
     AndroidAlarmSync(OperationalSessionAccess session, ClockAppProvider clock) {
-        this(session, clock, new NativeAlarmClient(session));
+        this(session, clock, new NativeAlarmClient(session), System::currentTimeMillis);
     }
 
     AndroidAlarmSync(OperationalSessionAccess session, ClockAppProvider clock, WatchAlarmClient client) {
+        this(session, clock, client, System::currentTimeMillis);
+    }
+
+    AndroidAlarmSync(
+            OperationalSessionAccess session,
+            ClockAppProvider clock,
+            WatchAlarmClient client,
+            java.util.function.LongSupplier wallClock) {
         this.session = session;
         this.clock = clock;
         this.client = client;
+        this.wallClock = wallClock;
         active = this;
     }
 
@@ -254,7 +274,196 @@ final class AndroidAlarmSync implements AutoCloseable {
         return new Snapshot(phone, watch);
     }
 
+    /**
+     * Queues a Watch-originated snooze or dismiss action for immediate relay to the phone Clock app
+     * on the serial worker without waiting for a Watch alarm search.
+     */
+    void deliverWatchAlarmAction(WatchAlarmChangeHint.Action action) {
+        if (closed || action == null) return;
+        String queueKey = action.alarmId().toUpperCase(Locale.ROOT);
+        synchronized (watchActionLock) {
+            if (!watchActions.containsKey(queueKey) && watchActions.size() >= MAX_PENDING_WATCH_ACTIONS) {
+                var oldest = watchActions.entrySet().iterator();
+                if (oldest.hasNext()) {
+                    oldest.next();
+                    oldest.remove();
+                }
+            }
+            watchActions.put(queueKey, action);
+        }
+        try {
+            worker.execute(this::relayWatchActions);
+        } catch (RejectedExecutionException full) {
+            // Pending action stays queued and will be drained on the next worker cycle.
+        }
+    }
+
+    private static String watchActionDedupKey(WatchAlarmChangeHint.Action action) {
+        return action.kind().name()
+                + ":"
+                + action.alarmId().toUpperCase(Locale.ROOT)
+                + ":"
+                + action.atMs();
+    }
+
+    private void pruneRelayedWatchActionsLocked(long now) {
+        var it = relayedWatchActions.entrySet().iterator();
+        while (it.hasNext()) {
+            long recordedAt = it.next().getValue();
+            if (now - recordedAt > WATCH_ACTION_WINDOW_MS || recordedAt > now + WATCH_ACTION_WINDOW_MS) {
+                it.remove();
+            }
+        }
+    }
+
+    private void recordRelayedWatchAction(String key, long now) {
+        synchronized (watchActionLock) {
+            pruneRelayedWatchActionsLocked(now);
+            if (!relayedWatchActions.containsKey(key)
+                    && relayedWatchActions.size() >= MAX_RELAYED_WATCH_ACTIONS) {
+                var oldest = relayedWatchActions.entrySet().iterator();
+                if (oldest.hasNext()) {
+                    oldest.next();
+                    oldest.remove();
+                }
+            }
+            relayedWatchActions.put(key, now);
+        }
+    }
+
+    private void relayWatchActions() {
+        if (closed) return;
+        List<WatchAlarmChangeHint.Action> pending;
+        synchronized (watchActionLock) {
+            if (watchActions.isEmpty()) return;
+            pending = new ArrayList<>(watchActions.values());
+            watchActions.clear();
+        }
+        long now = wallClock.getAsLong();
+        List<WatchAlarmChangeHint.Action> due = new ArrayList<>(pending.size());
+        synchronized (watchActionLock) {
+            pruneRelayedWatchActionsLocked(now);
+            for (WatchAlarmChangeHint.Action action : pending) {
+                boolean fresh =
+                        action.kind() == WatchAlarmChangeHint.ActionKind.DISMISSED
+                                ? Math.abs(now - action.atMs()) <= WATCH_ACTION_WINDOW_MS
+                                : action.atMs() > now && action.atMs() - now <= MAX_SNOOZE_HORIZON_MS;
+                if (!fresh) continue;
+                if (relayedWatchActions.containsKey(watchActionDedupKey(action))) continue;
+                due.add(action);
+            }
+        }
+        if (due.isEmpty()) return;
+        String pairText = session.pairing();
+        UUID epoch = session.epoch();
+        if (!enabled() || !session.connected() || pairText == null || epoch == null) {
+            for (WatchAlarmChangeHint.Action action : due) {
+                session.log(
+                        "ALARM WATCH "
+                                + action.kind().name()
+                                + " skipped; reason=SYNC_OFF; alarm details logged=false.");
+            }
+            return;
+        }
+        try {
+            load(UUID.fromString(pairText));
+        } catch (Exception failed) {
+            session.log(
+                    "ALARM WATCH relay unavailable; errorClass="
+                            + failed.getClass().getSimpleName()
+                            + "; alarm details logged=false.");
+            return;
+        }
+        List<MatchedWatchAction> matched = new ArrayList<>(due.size());
+        for (WatchAlarmChangeHint.Action action : due) {
+            String key = watchActionDedupKey(action);
+            AlarmMirrorLedger.Link link = null;
+            for (AlarmMirrorLedger.Link candidate : ledger.links.values()) {
+                if (action.matchesWatchIdentifier(candidate.watch())) {
+                    link = candidate;
+                    break;
+                }
+            }
+            if (link == null) {
+                recordRelayedWatchAction(key, now);
+                session.log(
+                        "ALARM WATCH "
+                                + action.kind().name()
+                                + " skipped; reason=NOT_MIRRORED; alarm details logged=false.");
+            } else {
+                matched.add(new MatchedWatchAction(action, link, key));
+            }
+        }
+        if (matched.isEmpty()) return;
+        Map<Long, AndroidAlarmCodec.Alarm> phone = new HashMap<>();
+        try {
+            for (AndroidAlarmCodec.Alarm alarm :
+                    clock.alarms(
+                                    epoch,
+                                    new AndroidAlarmCodec.Request(
+                                            AndroidAlarmCodec.Action.READ, -1, null, null))
+                            .alarms()) {
+                phone.put(alarm.id(), alarm);
+            }
+        } catch (Exception failed) {
+            if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
+            for (MatchedWatchAction item : matched) {
+                session.log(
+                        "ALARM WATCH "
+                                + item.action().kind().name()
+                                + " not relayed; errorClass="
+                                + failed.getClass().getSimpleName()
+                                + "; alarm details logged=false.");
+            }
+            return;
+        }
+        if (closed || !session.connected() || !epoch.equals(session.epoch())) return;
+        for (MatchedWatchAction item : matched) {
+            WatchAlarmChangeHint.Action action = item.action();
+            AndroidAlarmCodec.Alarm alarm = phone.get(item.link().phone());
+            boolean stateReady =
+                    action.kind() == WatchAlarmChangeHint.ActionKind.SNOOZED
+                            ? alarm != null && alarm.ringing()
+                            : alarm != null && alarm.firing();
+            if (!stateReady) {
+                session.log(
+                        "ALARM WATCH "
+                                + action.kind().name()
+                                + " skipped; reason="
+                                + (action.kind() == WatchAlarmChangeHint.ActionKind.SNOOZED
+                                        ? "PHONE_NOT_RINGING"
+                                        : "PHONE_NOT_FIRING")
+                                + "; alarm details logged=false.");
+                continue;
+            }
+            try {
+                boolean relayed = clock.watchAlarmAction(action.kind(), alarm.value());
+                if (relayed) {
+                    recordRelayedWatchAction(item.dedupKey(), now);
+                    session.log(
+                            "ALARM WATCH "
+                                    + action.kind().name()
+                                    + " relayed to phone; alarm details logged=false.");
+                } else {
+                    session.log(
+                            "ALARM WATCH "
+                                    + action.kind().name()
+                                    + " not relayed; reason=PROVIDER_DECLINED; alarm details logged=false.");
+                }
+            } catch (Exception failed) {
+                if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
+                session.log(
+                        "ALARM WATCH "
+                                + action.kind().name()
+                                + " not relayed; errorClass="
+                                + failed.getClass().getSimpleName()
+                                + "; alarm details logged=false.");
+            }
+        }
+    }
+
     private void cycle(DirectAction direct) {
+        relayWatchActions();
         UUID pair = null, epoch = session.epoch();
         String status = "RETRY_NEEDED";
         moreWork = false;
@@ -638,12 +847,18 @@ final class AndroidAlarmSync implements AutoCloseable {
 
     void disconnected() {
         session.handler().removeCallbacks(poll);
+        synchronized (watchActionLock) {
+            watchActions.clear();
+        }
     }
 
     @Override
     public synchronized void close() {
         closed = true;
         session.handler().removeCallbacks(poll);
+        synchronized (watchActionLock) {
+            watchActions.clear();
+        }
         worker.shutdownNow();
         if (active == this) active = null;
         cached = new Bundle();

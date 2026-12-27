@@ -127,7 +127,10 @@
         </service>
         <activity android:name=".WatchUnlockSettingsActivity" android:exported="true"
             android:permission="dev.applewatchandroid.bridge.permission.COMPANION_IPC"
-            android:launchMode="singleTop" android:configChanges="orientation|screenSize" />
+            android:theme="@style/PromptOnly"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|keyboardHidden" />
         <service android:name=".CompanionBridgeService" android:exported="true"
             android:permission="dev.applewatchandroid.bridge.permission.COMPANION_IPC" />
         <service android:name=".WatchConnectivityPluginService" android:exported="true" />
