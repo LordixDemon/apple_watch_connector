@@ -3,6 +3,7 @@ import '../../../l10n/strings.dart';
 import '../../../models/watch_connection_state.dart';
 import '../../../providers/watch_connection_provider.dart';
 import '../../../theme/ios_colors.dart';
+import '../../../widgets/ios_filled_button.dart';
 
 /// Status hints, backend error text, and Bluetooth permission call-to-action.
 class ConnectionStatusNotices extends StatelessWidget {
@@ -102,7 +103,7 @@ class ConnectionStatusNotices extends StatelessWidget {
             !connection.platform.codeOnlyPairing)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: CupertinoButton.filled(
+            child: IosFilledButton(
               borderRadius: BorderRadius.circular(14),
               padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 20),
               onPressed: enabled
@@ -157,11 +158,8 @@ class ConnectionPrimaryActionSection extends StatelessWidget {
   bool _canStop(WatchConnectionState state) =>
       enabled && state.status != 'STOPPING' && state.setupPhase != 'STOPPING';
 
-  Widget _filledCta({
-    required VoidCallback? onPressed,
-    required String label,
-  }) {
-    return CupertinoButton.filled(
+  Widget _filledCta({required VoidCallback? onPressed, required String label}) {
+    return IosFilledButton(
       borderRadius: BorderRadius.circular(14),
       padding: const EdgeInsets.symmetric(vertical: 15, horizontal: 20),
       onPressed: onPressed,

@@ -27,7 +27,7 @@ class WatchFeaturesPanel extends StatelessWidget {
               features.notifications || features.watchNotifications,
           s.softwareUpdate: features.softwareUpdates,
           s.activityHealth: features.health,
-          s.installedOnAppleWatch: features.appManagement,
+          s.installedAppsTitle: features.appManagement,
           s.storage: features.appStorage,
           s.appLayoutFeature: features.appLayout,
           s.watchAppInstallerFeature: features.appInstaller,

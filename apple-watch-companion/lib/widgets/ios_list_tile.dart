@@ -30,8 +30,10 @@ class IosListTile extends StatefulWidget {
   final bool reserveLeadingCheckmarkSlot;
   final Widget? trailing;
   final String? trailingText;
+  final Color? trailingTextColor;
   final VoidCallback? onTap;
   final bool showChevron;
+  final bool showChevronWithTrailing;
   final bool isDestructive;
   final bool isAccentAction;
   final bool enabled;
@@ -50,8 +52,10 @@ class IosListTile extends StatefulWidget {
     this.reserveLeadingCheckmarkSlot = false,
     this.trailing,
     this.trailingText,
+    this.trailingTextColor,
     this.onTap,
     this.showChevron = true,
+    this.showChevronWithTrailing = false,
     this.isDestructive = false,
     this.isAccentAction = false,
     this.enabled = true,
@@ -167,6 +171,16 @@ class _IosListTileState extends State<IosListTile> {
               if (widget.trailing != null) ...[
                 const SizedBox(width: 8),
                 widget.trailing!,
+                if (interactive &&
+                    widget.showChevron &&
+                    widget.showChevronWithTrailing) ...[
+                  const SizedBox(width: 6),
+                  const Icon(
+                    CupertinoIcons.chevron_forward,
+                    color: IosColors.systemGray2,
+                    size: 14,
+                  ),
+                ],
               ] else if (interactive && widget.showChevron) ...[
                 const SizedBox(width: 6),
                 const Icon(
@@ -212,7 +226,9 @@ class _IosListTileState extends State<IosListTile> {
       height: 1.24,
     );
     final valueStyle = TextStyle(
-      color: widget.enabled ? IosColors.secondaryLabel : IosColors.systemGray2,
+      color: widget.enabled
+          ? (widget.trailingTextColor ?? IosColors.secondaryLabel)
+          : IosColors.systemGray2,
       fontSize: 17,
       fontWeight: FontWeight.w400,
       letterSpacing: -0.41,

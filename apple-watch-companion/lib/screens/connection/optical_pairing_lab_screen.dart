@@ -8,6 +8,7 @@ import '../../services/optical/optical_capture.dart';
 import '../../services/optical/optical_frame.dart';
 import '../../services/optical/optical_reader.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_filled_button.dart';
 
 /// Diagnostic capture remains separate from the live recognition mode.
 class OpticalPairingLabScreen extends StatelessWidget {
@@ -485,7 +486,7 @@ class _OpticalPairingLabScreenState extends State<OpticalPairingCameraScreen>
                           ),
                         ),
                         const SizedBox(height: 12),
-                        CupertinoButton.filled(
+                        IosFilledButton(
                           borderRadius: BorderRadius.circular(14),
                           padding: const EdgeInsets.symmetric(
                             vertical: 14,

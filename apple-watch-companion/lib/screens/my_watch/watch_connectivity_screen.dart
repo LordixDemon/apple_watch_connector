@@ -3,22 +3,24 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
-import '../../models/watch_connection_state.dart';
 import '../../models/watch_connectivity.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_form_controls.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
 import 'watch_app_ui_helpers.dart';
+import 'watch_connectivity_dialogs.dart';
 
 typedef _WcSlice = ({
   WatchConnectivityState? state,
   bool loading,
   WatchConnectivityMetadata metadata,
 });
+
+typedef _WcConnectionSlice = ({bool connected, bool hasPair});
 
 class WatchConnectivityScreen extends StatefulWidget {
   final String? previousPageTitle;
@@ -56,99 +58,6 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     });
   }
 
-  Future<void> _showOneTimeTokenDialog({
-    required String token,
-    String? endpoint,
-  }) async {
-    String? transientToken = token;
-    final transientEndpoint = endpoint;
-    try {
-      await showCupertinoDialog<void>(
-        context: context,
-        barrierDismissible: false,
-        builder: (dialogContext) {
-          final s = Strings.of(dialogContext);
-          return CupertinoAlertDialog(
-            title: Text(s.watchConnectivityTokenDialogTitle),
-            content: Padding(
-              padding: const EdgeInsets.only(top: 10),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    s.watchConnectivityTokenDialogMessage,
-                    style: const TextStyle(fontSize: 13),
-                  ),
-                  const SizedBox(height: 10),
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: IosColors.searchFieldBackground,
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Text(
-                      transientToken ?? '',
-                      key: const ValueKey('wc_one_time_token_text'),
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11.5,
-                      ),
-                    ),
-                  ),
-                  if (transientEndpoint != null &&
-                      transientEndpoint.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      transientEndpoint,
-                      key: const ValueKey('wc_one_time_endpoint_text'),
-                      style: const TextStyle(
-                        fontFamily: 'monospace',
-                        fontSize: 11,
-                        color: IosColors.secondaryLabel,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            actions: [
-              CupertinoDialogAction(
-                key: const ValueKey('wc_copy_token_button'),
-                onPressed: () {
-                  final t = transientToken;
-                  if (t != null) {
-                    unawaited(Clipboard.setData(ClipboardData(text: t)));
-                  }
-                },
-                child: Text(s.watchConnectivityCopyToken),
-              ),
-              if (transientEndpoint != null && transientEndpoint.isNotEmpty)
-                CupertinoDialogAction(
-                  key: const ValueKey('wc_copy_endpoint_dialog_button'),
-                  onPressed: () {
-                    unawaited(
-                      Clipboard.setData(ClipboardData(text: transientEndpoint)),
-                    );
-                  },
-                  child: Text(s.watchConnectivityCopyEndpoint),
-                ),
-              CupertinoDialogAction(
-                key: const ValueKey('wc_token_dialog_done'),
-                isDefaultAction: true,
-                onPressed: () => Navigator.of(dialogContext).pop(),
-                child: Text(s.ok),
-              ),
-            ],
-          );
-        },
-      );
-    } finally {
-      // Clear local reference immediately when dialog closes.
-      transientToken = null;
-    }
-  }
-
   Future<void> _openApproveDialog({
     required bool isDesktop,
     String? initialWatchBundleId,
@@ -157,225 +66,22 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     String? initialName,
   }) async {
     if (_submitting) return;
-    final bundleCtrl = TextEditingController(text: initialWatchBundleId ?? '');
-    final nameCtrl = TextEditingController(text: initialName ?? '');
-    final pkgCtrl = TextEditingController(text: initialAndroidPackage ?? '');
-    final certCtrl = TextEditingController(text: initialCertSha256 ?? '');
-    String? validationError;
-
-    try {
-      final submitted = await showCupertinoDialog<
-        ({
-          String watchBundleId,
-          String? name,
-          String? androidPackage,
-          String? certSha256,
-        })
-      >(
-        context: context,
-        builder: (dialogContext) {
-          final s = Strings.of(dialogContext);
-          return StatefulBuilder(
-            builder: (ctx, setDialogState) {
-              String? validate() {
-                final bundle = bundleCtrl.text.trim();
-                final lowerBundle = bundle.toLowerCase();
-                if (lowerBundle == 'com.apple' ||
-                    lowerBundle.startsWith('com.apple.')) {
-                  return s.watchConnectivityValidationAppleReserved;
-                }
-                if (!WatchConnectivityState.isValidBundleId(bundle)) {
-                  return s.watchConnectivityValidationInvalidBundle;
-                }
-                if (isDesktop) {
-                  final (nameOk, cleanName) =
-                      WatchConnectivityState.parseOptionalText(
-                        nameCtrl.text,
-                        80,
-                      );
-                  if (!nameOk || cleanName == null) {
-                    return s.watchConnectivityValidationInvalidName;
-                  }
-                } else {
-                  final pkg = pkgCtrl.text.trim();
-                  final lowerPkg = pkg.toLowerCase();
-                  final cert = certCtrl.text.trim().toLowerCase();
-                  if (lowerPkg == 'com.apple' ||
-                      lowerPkg.startsWith('com.apple.')) {
-                    return s.watchConnectivityValidationAppleReserved;
-                  }
-                  if (!WatchConnectivityState.isValidAndroidPackage(pkg)) {
-                    return s.watchConnectivityValidationInvalidPackage;
-                  }
-                  if (!WatchConnectivityState.isValidSha256Hex(cert)) {
-                    return s.watchConnectivityValidationInvalidCert;
-                  }
-                  final (dispOk, _) = WatchConnectivityState.parseOptionalText(
-                    nameCtrl.text,
-                    120,
-                  );
-                  if (!dispOk) {
-                    return s.watchConnectivityValidationInvalidDisplayName;
-                  }
-                }
-                return null;
-              }
-
-              return CupertinoAlertDialog(
-                title: Text(s.watchConnectivityDialogTitle),
-                content: Padding(
-                  padding: const EdgeInsets.only(top: 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (isDesktop) ...[
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            s.watchConnectivityPluginNameLabel,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: IosColors.secondaryLabel,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        CupertinoTextField(
-                          key: const ValueKey('wc_field_plugin_name'),
-                          controller: nameCtrl,
-                          placeholder: s.watchConnectivityPluginNamePlaceholder,
-                        ),
-                      ] else ...[
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            s.watchConnectivityAndroidPackageLabel,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: IosColors.secondaryLabel,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        CupertinoTextField(
-                          key: const ValueKey('wc_field_android_package'),
-                          controller: pkgCtrl,
-                          placeholder:
-                              s.watchConnectivityAndroidPackagePlaceholder,
-                        ),
-                        const SizedBox(height: 8),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            s.watchConnectivityCertSha256Label,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: IosColors.secondaryLabel,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        CupertinoTextField(
-                          key: const ValueKey('wc_field_cert_sha256'),
-                          controller: certCtrl,
-                          placeholder: s.watchConnectivityCertSha256Placeholder,
-                        ),
-                        const SizedBox(height: 8),
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: Text(
-                            s.watchConnectivityDisplayNameLabel,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: IosColors.secondaryLabel,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        CupertinoTextField(
-                          key: const ValueKey('wc_field_display_name'),
-                          controller: nameCtrl,
-                          placeholder: s.watchConnectivityPluginNamePlaceholder,
-                        ),
-                      ],
-                      const SizedBox(height: 8),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: Text(
-                          s.watchConnectivityWatchBundleLabel,
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: IosColors.secondaryLabel,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      CupertinoTextField(
-                        key: const ValueKey('wc_field_watch_bundle'),
-                        controller: bundleCtrl,
-                        placeholder: s.watchConnectivityWatchBundlePlaceholder,
-                      ),
-                      if (validationError != null) ...[
-                        const SizedBox(height: 8),
-                        Text(
-                          validationError!,
-                          key: const ValueKey('wc_validation_error'),
-                          style: const TextStyle(
-                            color: IosColors.systemRed,
-                            fontSize: 12,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                actions: [
-                  CupertinoDialogAction(
-                    onPressed: () => Navigator.of(dialogContext).pop(),
-                    child: Text(s.cancel),
-                  ),
-                  CupertinoDialogAction(
-                    key: const ValueKey('wc_dialog_submit_approve'),
-                    isDefaultAction: true,
-                    onPressed: () {
-                      final err = validate();
-                      if (err != null) {
-                        setDialogState(() => validationError = err);
-                        return;
-                      }
-                      final trimmedName = nameCtrl.text.trim();
-                      Navigator.of(dialogContext).pop((
-                        watchBundleId: bundleCtrl.text.trim(),
-                        name: trimmedName.isEmpty ? null : trimmedName,
-                        androidPackage: isDesktop ? null : pkgCtrl.text.trim(),
-                        certSha256: isDesktop
-                            ? null
-                            : certCtrl.text.trim().toLowerCase(),
-                      ));
-                    },
-                    child: Text(s.watchConnectivityApproveAction),
-                  ),
-                ],
-              );
-            },
-          );
-        },
-      );
-      if (submitted == null || !mounted) return;
-      await _submitApprove(
-        isDesktop: isDesktop,
-        watchBundleId: submitted.watchBundleId,
-        name: submitted.name,
-        androidPackage: submitted.androidPackage,
-        certSha256: submitted.certSha256,
-      );
-    } finally {
-      bundleCtrl.dispose();
-      nameCtrl.dispose();
-      pkgCtrl.dispose();
-      certCtrl.dispose();
-    }
+    final submitted = await showWatchConnectivityApproveDialog(
+      context,
+      isDesktop: isDesktop,
+      initialWatchBundleId: initialWatchBundleId,
+      initialAndroidPackage: initialAndroidPackage,
+      initialCertSha256: initialCertSha256,
+      initialName: initialName,
+    );
+    if (submitted == null || !mounted) return;
+    await _submitApprove(
+      isDesktop: isDesktop,
+      watchBundleId: submitted.watchBundleId,
+      name: submitted.name,
+      androidPackage: submitted.androidPackage,
+      certSha256: submitted.certSha256,
+    );
   }
 
   Future<void> _submitApprove({
@@ -416,7 +122,8 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     if (res.status == 'APPROVED' &&
         res.clientToken != null &&
         res.clientToken!.isNotEmpty) {
-      await _showOneTimeTokenDialog(
+      await showWatchConnectivityOneTimeTokenDialog(
+        context,
         token: res.clientToken!,
         endpoint: res.endpoint ?? provider.watchConnectivityState?.endpoint,
       );
@@ -426,31 +133,18 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
   Future<void> _confirmRevoke(WatchConnectivityBinding binding) async {
     if (_submitting) return;
     final s = Strings.of(context);
-    final confirmed = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (dialogContext) => CupertinoAlertDialog(
-        title: Text(s.watchConnectivityRevokeTitle),
-        content: Text(
-          s.watchConnectivityRevokeMessage(
-            binding.effectiveTitle,
-            binding.watchAppBundleId,
-          ),
-        ),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(s.cancel),
-          ),
-          CupertinoDialogAction(
-            key: const ValueKey('wc_confirm_revoke_button'),
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(s.watchConnectivityRevokeButton),
-          ),
-        ],
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: s.watchConnectivityRevokeTitle,
+      message: s.watchConnectivityRevokeMessage(
+        binding.effectiveTitle,
+        binding.watchAppBundleId,
       ),
+      confirmLabel: s.watchConnectivityRevokeButton,
+      cancelLabel: s.cancel,
+      confirmKey: const ValueKey('wc_confirm_revoke_button'),
     );
-    if (confirmed != true || !mounted) return;
+    if (!confirmed || !mounted) return;
     setState(() {
       _submitting = true;
       _statusMessage = null;
@@ -500,7 +194,8 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     if (res.status == 'ROTATED' &&
         res.clientToken != null &&
         res.clientToken!.isNotEmpty) {
-      await _showOneTimeTokenDialog(
+      await showWatchConnectivityOneTimeTokenDialog(
+        context,
         token: res.clientToken!,
         endpoint: provider.watchConnectivityState?.endpoint,
       );
@@ -558,7 +253,7 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
             trailing: CupertinoButton(
               key: const ValueKey('wc_copy_endpoint_button'),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              minimumSize: const Size(44, 28),
+              minimumSize: const Size(44, 44),
               onPressed: () => _copyText(endpoint),
               child: const Icon(
                 CupertinoIcons.doc_on_clipboard,
@@ -610,8 +305,8 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
             title: bundleId,
             showChevron: false,
             trailing: CupertinoButton(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              minimumSize: const Size(60, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(60, 44),
               color: IosColors.systemOrange.withValues(alpha: 0.16),
               borderRadius: BorderRadius.circular(14),
               onPressed: _submitting
@@ -622,8 +317,10 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
                     ),
               child: Text(
                 s.watchConnectivityApproveAction,
-                style: const TextStyle(
-                  color: IosColors.systemOrange,
+                style: TextStyle(
+                  color: _submitting
+                      ? IosColors.systemGray2
+                      : IosColors.systemOrange,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -653,8 +350,8 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
             showChevron: false,
             trailing: CupertinoButton(
               key: ValueKey('wc_approve_pending_${caller.androidPackage}'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-              minimumSize: const Size(60, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(60, 44),
               color: IosColors.systemGreen.withValues(alpha: 0.16),
               borderRadius: BorderRadius.circular(14),
               onPressed: _submitting
@@ -667,8 +364,10 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
                     ),
               child: Text(
                 s.watchConnectivityApproveAction,
-                style: const TextStyle(
-                  color: IosColors.systemGreen,
+                style: TextStyle(
+                  color: _submitting
+                      ? IosColors.systemGray2
+                      : IosColors.systemGreen,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
@@ -695,11 +394,9 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
           )
         else
           for (final binding in wc.bindings)
-            IosListTile(
+            _WatchConnectivityBindingRow(
               key: ValueKey('wc_binding_${binding.bindingId}'),
-              icon: CupertinoIcons.link_circle_fill,
-              iconBackgroundColor: IosColors.systemTeal,
-              title: binding.effectiveTitle,
+              binding: binding,
               subtitle: [
                 binding.watchAppBundleId,
                 if (binding.androidPackage != null) binding.androidPackage!,
@@ -708,51 +405,12 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
                 if (binding.connectedClients > 0)
                   s.watchConnectivityClientsConnected(binding.connectedClients),
               ].join(' • '),
-              showChevron: false,
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (isDesktop)
-                    CupertinoButton(
-                      key: ValueKey('wc_rotate_${binding.bindingId}'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      minimumSize: const Size(36, 28),
-                      onPressed: _submitting
-                          ? null
-                          : () => _rotateToken(binding),
-                      child: Text(
-                        s.watchConnectivityRotateButton,
-                        style: const TextStyle(
-                          color: IosColors.systemBlue,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  CupertinoButton(
-                    key: ValueKey('wc_revoke_${binding.bindingId}'),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 4,
-                    ),
-                    minimumSize: const Size(36, 28),
-                    onPressed: _submitting
-                        ? null
-                        : () => _confirmRevoke(binding),
-                    child: Text(
-                      s.watchConnectivityRevokeButton,
-                      style: const TextStyle(
-                        color: IosColors.systemRed,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              isDesktop: isDesktop,
+              disabled: _submitting,
+              rotateLabel: s.watchConnectivityRotateButton,
+              revokeLabel: s.watchConnectivityRevokeButton,
+              onRotate: () => _rotateToken(binding),
+              onRevoke: () => _confirmRevoke(binding),
             ),
         IosListTile(
           key: const ValueKey('wc_authorize_plugin_button'),
@@ -773,8 +431,9 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     final s = Strings.of(context);
     final connProvider = context.read<WatchConnectionProvider>();
     final isDesktop = !connProvider.platform.androidDiagnostics;
-    final connection = context
-        .select<WatchConnectionProvider, WatchConnectionState>((c) => c.state);
+    final conn = context.select<WatchConnectionProvider, _WcConnectionSlice>(
+      (c) => (connected: c.state.connected, hasPair: c.state.hasPair),
+    );
     final slice = context.select<WatchProvider, _WcSlice>(
       (p) => (
         state: p.watchConnectivityState,
@@ -784,97 +443,204 @@ class _WatchConnectivityScreenState extends State<WatchConnectivityScreen> {
     );
 
     final wc = slice.state;
-    final connected = connection.connected;
-    final hasPair = connection.hasPair || connected;
+    final connected = conn.connected;
+    final hasPair = conn.hasPair || connected;
     final endpoint = wc?.endpoint ?? slice.metadata.endpoint;
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.watchConnectivityTitle,
-        previousPageTitle: widget.previousPageTitle ?? s.installedAppsTitle,
-        trailing: slice.loading || _submitting
-            ? const CupertinoActivityIndicator()
-            : CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: hasPair
-                    ? () => unawaited(
-                        context.read<WatchProvider>().getWatchConnectivityState(
-                          force: true,
-                        ),
-                      )
-                    : null,
-                child: Icon(
-                  CupertinoIcons.refresh,
-                  color: hasPair
-                      ? IosColors.systemOrange
-                      : IosColors.systemGray2,
-                ),
+    return IosSubpageScaffold(
+      title: s.watchConnectivityTitle,
+      previousPageTitle: widget.previousPageTitle ?? s.installedAppsTitle,
+      trailing: slice.loading || _submitting
+          ? const CupertinoActivityIndicator()
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size.square(44),
+              onPressed: hasPair
+                  ? () => unawaited(
+                      context.read<WatchProvider>().getWatchConnectivityState(
+                        force: true,
+                      ),
+                    )
+                  : null,
+              child: Icon(
+                CupertinoIcons.refresh,
+                color: hasPair ? IosColors.systemOrange : IosColors.systemGray2,
               ),
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
-        ),
-        children: [
-          if (_statusMessage != null)
-            WatchStatusBanner(
-              icon: _statusIsError
-                  ? CupertinoIcons.exclamationmark_triangle_fill
-                  : CupertinoIcons.checkmark_circle_fill,
-              tint: _statusIsError
-                  ? IosColors.systemRed
-                  : IosColors.systemGreen,
-              text: _statusMessage!,
             ),
-          if (!hasPair)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 48),
-              child: Text(
-                s.watchConnectivityPairRequired,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
+      children: [
+        if (_statusMessage != null)
+          WatchStatusBanner.feedback(
+            text: _statusMessage!,
+            isError: _statusIsError,
+          ),
+        if (!hasPair)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 48),
+            child: Text(
+              s.watchConnectivityPairRequired,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 15,
+              ),
+            ),
+          )
+        else ...[
+          if (!connected)
+            WatchStatusBanner.offline(text: s.watchConnectivityOfflineBanner),
+          _buildStatusSection(s, wc, endpoint),
+          if (wc != null && wc.activeTransfers.isNotEmpty)
+            _buildTransfersSection(s, wc.activeTransfers),
+          if (wc != null && wc.reachableApps.isNotEmpty)
+            IosListSection(
+              header: s.watchConnectivityReachableHeader,
+              children: [
+                for (final bundleId in wc.reachableApps)
+                  IosListTile(
+                    icon: CupertinoIcons.dot_radiowaves_left_right,
+                    iconBackgroundColor: IosColors.systemGreen,
+                    title: bundleId,
+                    showChevron: false,
+                    trailingText: s.watchConnectivityReachableBadge,
+                  ),
+              ],
+            ),
+          if (wc != null && wc.discoveredApps.isNotEmpty)
+            _buildDiscoveredSection(s, wc.discoveredApps, isDesktop: isDesktop),
+          if (!isDesktop && wc != null && wc.pendingCallers.isNotEmpty)
+            _buildPendingCallersSection(s, wc.pendingCallers),
+          _buildBindingsSection(s, wc, isDesktop: isDesktop),
+        ],
+      ],
+    );
+  }
+}
+
+class _WatchConnectivityBindingRow extends StatelessWidget
+    implements IosLeadingAlignedRow {
+  final WatchConnectivityBinding binding;
+  final String subtitle;
+  final bool isDesktop;
+  final bool disabled;
+  final String rotateLabel;
+  final String revokeLabel;
+  final VoidCallback onRotate;
+  final VoidCallback onRevoke;
+
+  const _WatchConnectivityBindingRow({
+    super.key,
+    required this.binding,
+    required this.subtitle,
+    required this.isDesktop,
+    required this.disabled,
+    required this.rotateLabel,
+    required this.revokeLabel,
+    required this.onRotate,
+    required this.onRevoke,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                width: 29,
+                height: 29,
+                decoration: const BoxDecoration(
+                  color: IosColors.systemTeal,
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  CupertinoIcons.link_circle_fill,
+                  size: 16,
+                  color: CupertinoColors.white,
                 ),
               ),
-            )
-          else ...[
-            if (!connected)
-              WatchStatusBanner(
-                icon: CupertinoIcons.wifi_slash,
-                tint: IosColors.systemOrange,
-                text: s.watchConnectivityOfflineBanner,
-              ),
-            _buildStatusSection(s, wc, endpoint),
-            if (wc != null && wc.activeTransfers.isNotEmpty)
-              _buildTransfersSection(s, wc.activeTransfers),
-            if (wc != null && wc.reachableApps.isNotEmpty)
-              IosListSection(
-                header: s.watchConnectivityReachableHeader,
-                children: [
-                  for (final bundleId in wc.reachableApps)
-                    IosListTile(
-                      icon: CupertinoIcons.dot_radiowaves_left_right,
-                      iconBackgroundColor: IosColors.systemGreen,
-                      title: bundleId,
-                      showChevron: false,
-                      trailingText: s.watchConnectivityReachableBadge,
+              const SizedBox(width: 15),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      binding.effectiveTitle,
+                      style: const TextStyle(
+                        color: IosColors.label,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w400,
+                        letterSpacing: -0.41,
+                        height: 1.24,
+                      ),
                     ),
-                ],
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        color: IosColors.secondaryLabel,
+                        fontSize: 13,
+                        letterSpacing: -0.08,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            if (wc != null && wc.discoveredApps.isNotEmpty)
-              _buildDiscoveredSection(
-                s,
-                wc.discoveredApps,
-                isDesktop: isDesktop,
-              ),
-            if (!isDesktop && wc != null && wc.pendingCallers.isNotEmpty)
-              _buildPendingCallersSection(s, wc.pendingCallers),
-            _buildBindingsSection(s, wc, isDesktop: isDesktop),
-          ],
+            ],
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.only(left: 44),
+            child: Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              children: [
+                if (isDesktop)
+                  CupertinoButton(
+                    key: ValueKey('wc_rotate_${binding.bindingId}'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    minimumSize: const Size(44, 44),
+                    onPressed: disabled ? null : onRotate,
+                    child: Text(
+                      rotateLabel,
+                      style: TextStyle(
+                        color: disabled
+                            ? IosColors.systemGray2
+                            : IosColors.systemBlue,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                CupertinoButton(
+                  key: ValueKey('wc_revoke_${binding.bindingId}'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  minimumSize: const Size(44, 44),
+                  onPressed: disabled ? null : onRevoke,
+                  child: Text(
+                    revokeLabel,
+                    style: TextStyle(
+                      color: disabled
+                          ? IosColors.systemGray2
+                          : IosColors.systemRed,
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

@@ -161,9 +161,9 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
     final currentEpoch =
         _connection[epochKey] ?? _connection['faceCollectionEpoch'];
     if (currentPair is! String ||
-        !RustBridgeTransport._uuidPattern.hasMatch(currentPair) ||
+        !kWatchLowerUuidPattern.hasMatch(currentPair) ||
         currentEpoch is! String ||
-        !RustBridgeTransport._uuidPattern.hasMatch(currentEpoch)) {
+        !kWatchLowerUuidPattern.hasMatch(currentEpoch)) {
       return null;
     }
     final argPair = arguments?['pairId'];
@@ -299,7 +299,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
         final payloadJson = arguments?['payloadJson'];
         if (payloadJson is! String ||
             payloadJson.isEmpty ||
-            RustBridgeTransport._controlCharsPattern.hasMatch(payloadJson) ||
+            kWatchControlCharsPattern.hasMatch(payloadJson) ||
             utf8.encode(payloadJson).length >
                 WatchAppPreferencesSnapshot.maxCommandJsonBytes) {
           return RustBridgeTransport._transportRejected(includeAccepted: false);
@@ -347,8 +347,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
         );
       case 'cancelWatchAppUpload':
         final uploadId = arguments?['uploadId'];
-        if (uploadId is! String ||
-            !RustBridgeTransport._uuidPattern.hasMatch(uploadId)) {
+        if (uploadId is! String || !kWatchLowerUuidPattern.hasMatch(uploadId)) {
           return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
         return RustBridgeTransport._transportRequest({
@@ -409,7 +408,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
             totalBytes < 1 ||
             totalBytes > 128 * 1024 * 1024 ||
             digest is! String ||
-            !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
+            !kWatchSha256Pattern.hasMatch(digest)) {
           return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
         return RustBridgeTransport._transportRequest({
@@ -427,7 +426,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           maxBytes: 65536,
         );
         if (uploadId is! String ||
-            !RustBridgeTransport._uuidPattern.hasMatch(uploadId) ||
+            !kWatchLowerUuidPattern.hasMatch(uploadId) ||
             byteOffset is! int ||
             byteOffset < 0 ||
             chunkB64 == null) {
@@ -445,9 +444,9 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
         final uploadId = arguments?['uploadId'];
         final digest = arguments?['sha256'];
         if (uploadId is! String ||
-            !RustBridgeTransport._uuidPattern.hasMatch(uploadId) ||
+            !kWatchLowerUuidPattern.hasMatch(uploadId) ||
             digest is! String ||
-            !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
+            !kWatchSha256Pattern.hasMatch(digest)) {
           return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
         return RustBridgeTransport._transportRequest({
@@ -462,7 +461,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
         if (filePath is! String ||
             filePath.isEmpty ||
             filePath.length > 4096 ||
-            RustBridgeTransport._controlCharsPattern.hasMatch(filePath)) {
+            kWatchControlCharsPattern.hasMatch(filePath)) {
           return RustBridgeTransport._transportRejected(includeAccepted: false);
         }
         return RustBridgeTransport._transportRequest({
@@ -512,7 +511,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
       final digest = arguments?['sha256'];
       if (profileB64 == null ||
           digest is! String ||
-          !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
+          !kWatchSha256Pattern.hasMatch(digest)) {
         return RustBridgeTransport._transportRejected(includeAccepted: false);
       }
       return RustBridgeTransport._transportRequest({
@@ -549,7 +548,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
     final currentPair = _connection['pairId'];
     if ((!isConnected && !hasPair) ||
         currentPair is! String ||
-        !RustBridgeTransport._uuidPattern.hasMatch(currentPair)) {
+        !kWatchLowerUuidPattern.hasMatch(currentPair)) {
       return RustBridgeTransport._transportUnavailable(includeAccepted: false);
     }
     final argPair = arguments?['pairId'];
@@ -564,7 +563,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
           rawName is! String ||
           rawName.trim().isEmpty ||
           rawName.trim().length > 80 ||
-          RustBridgeTransport._controlCharsPattern.hasMatch(rawName)) {
+          kWatchControlCharsPattern.hasMatch(rawName)) {
         return RustBridgeTransport._transportRejected(includeAccepted: false);
       }
       _watchConnectivityDomain.clearCache();
@@ -576,8 +575,7 @@ extension _RustBridgeTransportApps on RustBridgeTransport {
       });
     }
     final bindingId = arguments?['bindingId'];
-    if (bindingId is! String ||
-        !RustBridgeTransport._uuidPattern.hasMatch(bindingId)) {
+    if (bindingId is! String || !kWatchLowerUuidPattern.hasMatch(bindingId)) {
       return RustBridgeTransport._transportRejected(includeAccepted: false);
     }
     _watchConnectivityDomain.clearCache();

@@ -129,8 +129,10 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
     _builtTabs.add(_activeTabKey);
 
     final bottomInset = MediaQuery.paddingOf(context).bottom;
-    final bottomClearance =
-        bottomInset + CompanionSpacing.floatingTabBarClearance;
+    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final bottomClearance = keyboardOpen
+        ? bottomInset + 16
+        : bottomInset + CompanionSpacing.floatingTabBarClearance;
 
     return PopScope(
       canPop: false,
@@ -161,29 +163,30 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                 ],
               ),
             ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: LiquidGlassTabBar(
-                items: [for (final e in tabEntries) e.item],
-                currentIndex: activeIndex,
-                suppressBlur: _transitionTracker.suppressBlur,
-                onTap: (index) {
-                  final target = tabEntries[index];
-                  if (target.key == _activeTabKey) {
-                    _navigatorKeys[target.key]?.currentState?.popUntil(
-                      (route) => route.isFirst,
-                    );
-                    return;
-                  }
-                  setState(() {
-                    _activeTabKey = target.key;
-                    _builtTabs.add(target.key);
-                  });
-                },
+            if (!keyboardOpen)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: LiquidGlassTabBar(
+                  items: [for (final e in tabEntries) e.item],
+                  currentIndex: activeIndex,
+                  suppressBlur: _transitionTracker.suppressBlur,
+                  onTap: (index) {
+                    final target = tabEntries[index];
+                    if (target.key == _activeTabKey) {
+                      _navigatorKeys[target.key]?.currentState?.popUntil(
+                        (route) => route.isFirst,
+                      );
+                      return;
+                    }
+                    setState(() {
+                      _activeTabKey = target.key;
+                      _builtTabs.add(target.key);
+                    });
+                  },
+                ),
               ),
-            ),
           ],
         ),
       ),

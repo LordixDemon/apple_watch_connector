@@ -4394,7 +4394,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appleAccountActionRequiredBadge => '需要操作';
 
   @override
-  String get appleAccountCompanionSection => '配套设备 APPLE 账户';
+  String get appleAccountCompanionSection => '配套设备 Apple 账户';
 
   @override
   String get appleAccountCompanionFooter => '凭据加密保存在本地保险库中，绝不会写入日志或应用偏好设置。';
@@ -4454,10 +4454,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appleAccountTokenReadinessSection => '保险库令牌就绪状态';
 
   @override
-  String get appleAccountTokenMediaPurchases => '媒体与购买项目 (PET)';
+  String get appleAccountTokenMediaPurchases => '媒体与购买项目';
 
   @override
-  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+  String get appleAccountTokenICloud => 'iCloud';
 
   @override
   String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
@@ -4518,7 +4518,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appleAccountEnterTwoFactorCode => '输入验证码';
 
   @override
-  String get appleAccountWatchSection => 'APPLE WATCH 账户';
+  String get appleAccountWatchSection => 'Apple Watch 账户';
 
   @override
   String get appleAccountWatchConnectHint => '请连接 Apple Watch 以查看或同步手表上的账户。';
@@ -4539,7 +4539,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appleAccountWatchHardwareSection => '手表硬件就绪状态';
 
   @override
-  String get appleAccountWatchAkDeviceRow => '手表身份 (AKDevice)';
+  String get appleAccountWatchAkDeviceRow => '手表身份';
 
   @override
   String get appleAccountWatchHardwareAnisetteRow => '硬件 Anisette';
@@ -4627,7 +4627,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get walletAndApplePayTitle => '钱包与 Apple Pay';
 
   @override
-  String get walletPassesSectionTitle => '钱包凭证 (.PKPASS)';
+  String get walletPassesSectionTitle => '钱包凭证 (.pkpass)';
 
   @override
   String get walletPassesSectionFooter =>
@@ -4731,7 +4731,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get walletRateLimitedBanner => '请稍候几秒后再重新检查就绪状态。';
 
   @override
-  String get walletReadinessSectionTitle => '手表独立 APPLE PAY 就绪状态';
+  String get walletReadinessSectionTitle => '手表独立 Apple Pay 就绪状态';
 
   @override
   String get walletReadinessSectionFooter =>
@@ -4806,14 +4806,14 @@ class AppLocalizationsZh extends AppLocalizations {
   String get walletReadinessViaSocks => '经由 SOCKS5 代理';
 
   @override
-  String get walletAddCardGuideTitle => '如何在 APPLE WATCH 上添加支付卡';
+  String get walletAddCardGuideTitle => '如何在 Apple Watch 上添加支付卡';
 
   @override
   String get walletAddCardGuideSteps =>
       '1. 登录 Apple 账户并将 iCloud 同步至 Apple Watch。\n2. 确认手表已设置密码并处于解锁状态。\n3. 在 Apple Watch 上打开“钱包”，轻点“添加卡片”(+)，输入卡号并直接在手表上完成银行验证。\n\n支付卡将直接写入手表的硬件安全隔区（Secure Element）。';
 
   @override
-  String get appStoreReadinessSectionTitle => '手表 APP STORE 就绪状态';
+  String get appStoreReadinessSectionTitle => '手表 App Store 就绪状态';
 
   @override
   String get appStoreReadinessSectionFooter =>
@@ -4827,4 +4827,69 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appStoreReadinessAccountMissing => '需要登录';
+
+  @override
+  String get watchReadinessCommandQueued => '已开始检查就绪状态。';
+
+  @override
+  String get watchReadinessCommandUnavailable => '就绪状态检查服务不可用。';
+
+  @override
+  String watchReadinessCommandRejected(String code) {
+    return '就绪状态检查失败（$code）。';
+  }
+
+  @override
+  String get appleAccountEmailRequired => '请输入您的 Apple 账户电子邮件地址。';
+
+  @override
+  String get appleAccountPasswordRequired => '请输入您的 Apple 账户密码。';
+
+  @override
+  String get walletPassFileTooLarge => '凭证文件过大（最大 8 MiB）。';
+
+  @override
+  String get walletPassFileEmpty => '所选凭证文件为空。';
+
+  @override
+  String get walletPassFileInvalid => '所选文件不是有效的 Apple 钱包凭证（.pkpass）。';
+
+  @override
+  String get appleErrorWatchNotConnected => 'Apple Watch 未连接。';
+
+  @override
+  String get appleErrorSessionMismatch => '手表会话已变更，请重试。';
+
+  @override
+  String get appleErrorInvalidAnisetteUrl => '请输入有效的 HTTPS Anisette 服务器地址。';
+
+  @override
+  String get appleErrorRateLimited => '请求过于频繁，请稍后再试。';
+
+  @override
+  String get appleErrorBusy => '另一项操作正在进行中，请稍候。';
+
+  @override
+  String get appleErrorWalletSyncTimeout => '与 Apple Watch 同步钱包超时。';
+
+  @override
+  String get appleErrorInvalidCredentials => 'Apple 账户电子邮件地址或密码不正确。';
+
+  @override
+  String get appleErrorNetworkFailed => '网络请求失败。请检查网络连接后重试。';
+
+  @override
+  String get appStoreReadinessVaultOnly => '已准备好同步到手表';
+
+  @override
+  String get appleAccountAuthTypeHsa2 => '双重认证';
+
+  @override
+  String get appleAccountAuthTypeHsa1 => '两步验证';
+
+  @override
+  String get appleAccountAuthTypeSa => '标准密码';
+
+  @override
+  String get appleAccountAuthTypeManaged => '管理式 Apple 账户';
 }

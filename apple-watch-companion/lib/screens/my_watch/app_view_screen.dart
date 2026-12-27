@@ -11,8 +11,8 @@ import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import '../../widgets/watch_settings_controls.dart';
 import 'app_view_preview_card.dart';
 import 'watch_app_ui_helpers.dart';
@@ -42,20 +42,14 @@ class _AppViewScreenState extends State<AppViewScreen>
   static const int _switcherFavorites = 0;
   static const int _switcherRecents = 1;
 
-  WatchProvider? _provider;
-  StreamSubscription<Map<String, dynamic>>? _opSub;
-  bool _layoutSubmitting = false;
-  String? _pendingLayoutRequestId;
-  ({String pair, String epoch})? _submittedLayoutSession;
-  String? _layoutStatusMessage;
-  bool _layoutStatusIsError = false;
+  late final WatchAppPrefsCommandController _layoutController;
 
   @override
   void initState() {
     super.initState();
-    _provider = context.read<WatchProvider>();
-    _provider!.addListener(_handleSessionChanged);
-    _opSub = _provider!.operationStatusStream.listen(_handleOperationStatus);
+    _layoutController = WatchAppPrefsCommandController(
+      provider: context.read<WatchProvider>(),
+    )..addListener(_onLayoutControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final provider = context.read<WatchProvider>();
@@ -69,130 +63,12 @@ class _AppViewScreenState extends State<AppViewScreen>
     });
   }
 
-  bool _isActiveLayoutSession(
-    WatchProvider provider,
-    ({String pair, String epoch})? expected,
-  ) {
-    if (!provider.device.isConnected) return false;
-    final snap = provider.watchAppPrefsSnapshot;
-    if (snap == null || !snap.live) return false;
-    if (expected == null) return true;
-    final current = provider.activeWatchAppPrefsSession;
-    if (current != expected) return false;
-    return snap.pair == expected.pair && snap.epoch == expected.epoch;
+  void _onLayoutControllerChanged() {
+    if (mounted) setState(() {});
   }
 
-  void _handleSessionChanged() {
-    if (!mounted) return;
-    final provider = _provider;
-    if (provider == null) return;
-    if ((_layoutSubmitting || _pendingLayoutRequestId != null) &&
-        !_isActiveLayoutSession(provider, _submittedLayoutSession)) {
-      setState(() {
-        _layoutSubmitting = false;
-        _pendingLayoutRequestId = null;
-        _submittedLayoutSession = null;
-        _layoutStatusMessage = null;
-        _layoutStatusIsError = false;
-      });
-    }
-  }
-
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted || _pendingLayoutRequestId == null) return;
-    if (event['requestId'] != _pendingLayoutRequestId) return;
-    final status = event['status'];
-    if (status is! String) return;
-    final s = Strings.of(context);
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-        setState(() {
-          _layoutStatusMessage = s.appPrefsStatusQueued;
-          _layoutStatusIsError = false;
-        });
-      case 'APP_ACK_RECEIVED':
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          _pendingLayoutRequestId = null;
-          _layoutSubmitting = false;
-          _submittedLayoutSession = null;
-          _layoutStatusMessage = s.appPrefsStatusConfirmed;
-          _layoutStatusIsError = false;
-        });
-        unawaited(
-          context.read<WatchProvider>().getWatchAppPreferences(force: true),
-        );
-      case 'REJECTED':
-        setState(() {
-          _pendingLayoutRequestId = null;
-          _layoutSubmitting = false;
-          _submittedLayoutSession = null;
-          _layoutStatusMessage = s.appPrefsStatusRejected;
-          _layoutStatusIsError = true;
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-      case 'UNKNOWN':
-        setState(() {
-          _pendingLayoutRequestId = null;
-          _layoutSubmitting = false;
-          _submittedLayoutSession = null;
-          _layoutStatusMessage = s.appPrefsStatusFailed;
-          _layoutStatusIsError = true;
-        });
-    }
-  }
-
-  Future<void> _submitLayoutDelta(String? payloadJson) async {
-    if (_layoutSubmitting || payloadJson == null) return;
-    final s = Strings.of(context);
-    final provider = context.read<WatchProvider>();
-    final snap = provider.watchAppPrefsSnapshot;
-    final submittedSession = provider.activeWatchAppPrefsSession;
-    if (snap == null ||
-        !snap.live ||
-        !snap.canEdit ||
-        submittedSession == null ||
-        !_isActiveLayoutSession(provider, submittedSession)) {
-      return;
-    }
-    setState(() {
-      _layoutSubmitting = true;
-      _pendingLayoutRequestId = null;
-      _submittedLayoutSession = submittedSession;
-      _layoutStatusMessage = null;
-      _layoutStatusIsError = false;
-    });
-    final receipt = await provider.updateWatchAppPreferences(payloadJson);
-    if (!mounted) return;
-    if (!_isActiveLayoutSession(provider, submittedSession)) {
-      setState(() {
-        _layoutSubmitting = false;
-        _pendingLayoutRequestId = null;
-        _submittedLayoutSession = null;
-        _layoutStatusMessage = null;
-        _layoutStatusIsError = false;
-      });
-      return;
-    }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _pendingLayoutRequestId = receipt.requestId;
-        _layoutStatusMessage = s.appPrefsStatusQueued;
-        _layoutStatusIsError = false;
-      });
-      return;
-    }
-    setState(() {
-      _layoutSubmitting = false;
-      _pendingLayoutRequestId = null;
-      _submittedLayoutSession = null;
-      _layoutStatusIsError = true;
-      _layoutStatusMessage = receipt.status == 'REJECTED'
-          ? s.appPrefsStatusRejected
-          : s.appPrefsStatusUnavailable;
-    });
+  Future<void> _submitLayoutDelta(String? payloadJson) {
+    return _layoutController.submitDelta(payloadJson);
   }
 
   String _appDisplayName(
@@ -267,8 +143,8 @@ class _AppViewScreenState extends State<AppViewScreen>
 
   @override
   void dispose() {
-    _provider?.removeListener(_handleSessionChanged);
-    unawaited(_opSub?.cancel());
+    _layoutController.removeListener(_onLayoutControllerChanged);
+    _layoutController.dispose();
     super.dispose();
   }
 
@@ -382,8 +258,8 @@ class _AppViewScreenState extends State<AppViewScreen>
                 children: [
                   CupertinoButton(
                     key: ValueKey('favorite_up_${favorites.bundleIds[i]}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(28, 28),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
                     onPressed: canEditLayout && i > 0
                         ? () {
                             final next = List<String>.of(favorites.bundleIds);
@@ -391,8 +267,9 @@ class _AppViewScreenState extends State<AppViewScreen>
                             next.insert(i - 1, item);
                             unawaited(
                               _submitLayoutDelta(
-                                WatchAppPreferencesSnapshot
-                                    .encodeFavoritesDelta(next),
+                                WatchAppPreferencesSnapshot.encodeFavoritesDelta(
+                                  next,
+                                ),
                               ),
                             );
                           }
@@ -405,8 +282,8 @@ class _AppViewScreenState extends State<AppViewScreen>
                   ),
                   CupertinoButton(
                     key: ValueKey('favorite_down_${favorites.bundleIds[i]}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(28, 28),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
                     onPressed:
                         canEditLayout && i + 1 < favorites.bundleIds.length
                         ? () {
@@ -415,8 +292,9 @@ class _AppViewScreenState extends State<AppViewScreen>
                             next.insert(i + 1, item);
                             unawaited(
                               _submitLayoutDelta(
-                                WatchAppPreferencesSnapshot
-                                    .encodeFavoritesDelta(next),
+                                WatchAppPreferencesSnapshot.encodeFavoritesDelta(
+                                  next,
+                                ),
                               ),
                             );
                           }
@@ -429,16 +307,17 @@ class _AppViewScreenState extends State<AppViewScreen>
                   ),
                   CupertinoButton(
                     key: ValueKey('favorite_remove_${favorites.bundleIds[i]}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(28, 28),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
                     onPressed: canEditLayout
                         ? () {
                             final next = List<String>.of(favorites.bundleIds)
                               ..removeAt(i);
                             unawaited(
                               _submitLayoutDelta(
-                                WatchAppPreferencesSnapshot
-                                    .encodeFavoritesDelta(next),
+                                WatchAppPreferencesSnapshot.encodeFavoritesDelta(
+                                  next,
+                                ),
                               ),
                             );
                           }
@@ -503,8 +382,8 @@ class _AppViewScreenState extends State<AppViewScreen>
                 children: [
                   CupertinoButton(
                     key: ValueKey('icon_move_up_${iconNodes[i].bundleId}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(28, 28),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
                     onPressed: canEditLayout && i > 0
                         ? () => unawaited(
                             _submitLayoutDelta(
@@ -523,8 +402,8 @@ class _AppViewScreenState extends State<AppViewScreen>
                   ),
                   CupertinoButton(
                     key: ValueKey('icon_move_down_${iconNodes[i].bundleId}'),
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    minimumSize: const Size(28, 28),
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
                     onPressed: canEditLayout && i + 1 < iconNodes.length
                         ? () => unawaited(
                             _submitLayoutDelta(
@@ -567,7 +446,6 @@ class _AppViewScreenState extends State<AppViewScreen>
     final supported = slice.features.watchSettings || !slice.features.known;
     final interactive = canEditWatchSettings(provider);
     final finish = AppleWatchFinish.maybeOf(context);
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
     final prefs = slice.appPrefs;
     final canEditLayout =
         slice.features.appLayout &&
@@ -575,103 +453,92 @@ class _AppViewScreenState extends State<AppViewScreen>
         prefs != null &&
         prefs.live &&
         prefs.canEdit &&
-        !_layoutSubmitting;
-    final favorites =
-        prefs?.favorites ?? const WatchFavoriteAppsPreferences();
+        !_layoutController.isBusy;
+    final favorites = prefs?.favorites ?? const WatchFavoriteAppsPreferences();
     final iconNodes = prefs?.iconPositions.nodes ?? const [];
+    final layoutMessages = WatchOperationMessages(
+      queued: s.appPrefsStatusQueued,
+      confirmed: s.appPrefsStatusConfirmed,
+      rejected: s.appPrefsStatusRejected,
+      failed: s.appPrefsStatusFailed,
+      unavailable: s.appPrefsStatusUnavailable,
+    );
+    final layoutStatusMessage = _layoutController.showBanner
+        ? layoutMessages.textFor(_layoutController.phase)
+        : null;
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.appViewTitle,
-        previousPageTitle: s.myWatch,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
+    return IosSubpageScaffold(
+      title: s.appViewTitle,
+      previousPageTitle: s.myWatch,
+      children: [
+        WatchSettingStatusBanner(
+          controller: watchSettingsController,
+          hasPair: slice.hasPair,
+          supported: supported,
         ),
-        children: [
-          WatchSettingStatusBanner(
-            controller: watchSettingsController,
-            hasPair: slice.hasPair,
-            supported: supported,
-          ),
-          _buildPreviewSection(
-            s,
-            slice,
-            provider,
-            interactive: interactive,
-            finish: finish,
-          ),
-          WatchSettingRadioSection<int>(
-            setting: NativeWatchSetting.appViewMode,
-            controller: watchSettingsController,
-            settings: slice.settings,
-            provider: provider,
-            footer: s.appViewFooter,
-            options: [
-              WatchSettingOption(value: _gridViewMode, title: s.appViewGrid),
-              WatchSettingOption(value: _listViewMode, title: s.appViewList),
-            ],
-          ),
-          WatchSettingRadioSection<int>(
-            header: s.appSwitcherHeader,
-            footer: s.appSwitcherFooter,
-            setting: NativeWatchSetting.appSwitcherMode,
-            controller: watchSettingsController,
-            settings: slice.settings,
-            provider: provider,
-            options: [
-              WatchSettingOption(
-                value: _switcherFavorites,
-                title: s.appSwitcherFavorites,
-              ),
-              WatchSettingOption(
-                value: _switcherRecents,
-                title: s.appSwitcherRecents,
-              ),
-            ],
-          ),
-          if (slice.features.appLayout) ...[
-            if (_layoutStatusMessage != null)
-              WatchStatusBanner(
-                icon: _layoutStatusIsError
-                    ? CupertinoIcons.exclamationmark_triangle_fill
-                    : CupertinoIcons.checkmark_circle_fill,
-                tint: _layoutStatusIsError
-                    ? IosColors.systemRed
-                    : IosColors.systemGreen,
-                text: _layoutStatusMessage!,
-                leading: _pendingLayoutRequestId != null
-                    ? const CupertinoActivityIndicator(radius: 8)
-                    : null,
-              ),
-            if (!slice.connected && prefs != null)
-              WatchStatusBanner(
-                icon: CupertinoIcons.wifi_slash,
-                tint: IosColors.systemOrange,
-                text: s.appPrefsOfflineBanner,
-              ),
-            _buildFavoritesSection(
-              s,
-              locale,
-              prefs,
-              slice.appCatalog,
-              favorites,
-              canEditLayout: canEditLayout,
+        _buildPreviewSection(
+          s,
+          slice,
+          provider,
+          interactive: interactive,
+          finish: finish,
+        ),
+        WatchSettingRadioSection<int>(
+          setting: NativeWatchSetting.appViewMode,
+          controller: watchSettingsController,
+          settings: slice.settings,
+          provider: provider,
+          footer: s.appViewFooter,
+          options: [
+            WatchSettingOption(value: _gridViewMode, title: s.appViewGrid),
+            WatchSettingOption(value: _listViewMode, title: s.appViewList),
+          ],
+        ),
+        WatchSettingRadioSection<int>(
+          header: s.appSwitcherHeader,
+          footer: s.appSwitcherFooter,
+          setting: NativeWatchSetting.appSwitcherMode,
+          controller: watchSettingsController,
+          settings: slice.settings,
+          provider: provider,
+          options: [
+            WatchSettingOption(
+              value: _switcherFavorites,
+              title: s.appSwitcherFavorites,
             ),
-            _buildArrangementSection(
-              s,
-              locale,
-              slice.appCatalog,
-              iconNodes,
-              appPrefsLoading: slice.appPrefsLoading,
-              canEditLayout: canEditLayout,
+            WatchSettingOption(
+              value: _switcherRecents,
+              title: s.appSwitcherRecents,
             ),
           ],
+        ),
+        if (slice.features.appLayout) ...[
+          if (layoutStatusMessage != null)
+            WatchStatusBanner.feedback(
+              text: layoutStatusMessage,
+              isError: _layoutController.isError,
+              pending: _layoutController.isPending,
+            ),
+          if (!slice.connected && prefs != null)
+            WatchStatusBanner.offline(text: s.appPrefsOfflineBanner),
+          _buildFavoritesSection(
+            s,
+            locale,
+            prefs,
+            slice.appCatalog,
+            favorites,
+            canEditLayout: canEditLayout,
+          ),
+          _buildArrangementSection(
+            s,
+            locale,
+            slice.appCatalog,
+            iconNodes,
+            appPrefsLoading: slice.appPrefsLoading,
+            canEditLayout: canEditLayout,
+          ),
         ],
-      ),
+      ],
     );
   }
 }

@@ -3,6 +3,7 @@ import '../../l10n/strings.dart';
 import '../../models/watch_wallet.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_tile.dart';
+import 'watch_app_ui_helpers.dart';
 
 /// Tri-state readiness icon (`true` = green check, `false` = orange alert, `null`/neutral = gray minus).
 class WatchReadinessStatusIcon extends StatelessWidget {
@@ -34,7 +35,7 @@ class WatchReadinessStatusIcon extends StatelessWidget {
   }
 }
 
-/// Maps a Wallet / Readiness command receipt to a localized banner message & severity.
+/// Maps a Wallet command receipt to a localized banner message & severity.
 ({String message, bool isError}) formatWalletCommandReceiptBanner(
   WatchWalletCommandReceipt receipt,
   AppLocalizations s,
@@ -48,8 +49,39 @@ class WatchReadinessStatusIcon extends StatelessWidget {
   if (receipt.status == 'UNAVAILABLE') {
     return (message: s.walletCommandUnavailable, isError: true);
   }
+  final localized = localizeWatchAccountOrWalletError(receipt.errorCode, s);
+  if (localized != null) {
+    return (message: localized, isError: true);
+  }
   return (
     message: s.walletCommandRejected(receipt.errorCode ?? receipt.status),
+    isError: true,
+  );
+}
+
+/// Maps a domain-neutral Watch readiness command receipt to a localized banner
+/// message & severity (shared by Wallet & App Store without Wallet copy leaks).
+({String message, bool isError}) formatWatchReadinessReceiptBanner(
+  WatchWalletCommandReceipt receipt,
+  AppLocalizations s,
+) {
+  if (receipt.accepted) {
+    return (message: s.watchReadinessCommandQueued, isError: false);
+  }
+  if (receipt.errorCode == 'RATE_LIMITED') {
+    return (message: s.appleErrorRateLimited, isError: true);
+  }
+  if (receipt.status == 'UNAVAILABLE') {
+    return (message: s.watchReadinessCommandUnavailable, isError: true);
+  }
+  final localized = localizeWatchAccountOrWalletError(receipt.errorCode, s);
+  if (localized != null) {
+    return (message: localized, isError: true);
+  }
+  return (
+    message: s.watchReadinessCommandRejected(
+      receipt.errorCode ?? receipt.status,
+    ),
     isError: true,
   );
 }

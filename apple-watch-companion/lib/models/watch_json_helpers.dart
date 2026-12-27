@@ -6,6 +6,9 @@ const int kWatchMaxEpochMs = 8640000000000000;
 final RegExp kWatchUuidPattern = RegExp(
   r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
 );
+final RegExp kWatchLowerUuidPattern = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
 final RegExp kWatchSha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 final RegExp kWatchControlCharsPattern = RegExp(r'[\x00-\x1f\x7f-\x9f]');
 final RegExp kWatchUpperErrorCodePattern = RegExp(r'^[A-Z0-9_]{1,64}$');

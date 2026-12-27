@@ -26,7 +26,10 @@ mixin BridgeWalletCommands on BridgeCommands {
     }
   }
 
-  Map<String, dynamic>? _optionalPairEpochArgs({String? pairId, String? epoch}) {
+  Map<String, dynamic>? _optionalPairEpochArgs({
+    String? pairId,
+    String? epoch,
+  }) {
     final args = <String, dynamic>{
       if (pairId != null && pairId.isNotEmpty) 'pairId': pairId,
       if (epoch != null && epoch.isNotEmpty) 'epoch': epoch,
@@ -65,12 +68,12 @@ mixin BridgeWalletCommands on BridgeCommands {
     required String filePath,
     required String sha256,
   }) {
-    if (!BridgeCommands._uuidPattern.hasMatch(pairId) ||
-        !BridgeCommands._uuidPattern.hasMatch(epoch) ||
+    if (!kWatchLowerUuidPattern.hasMatch(pairId) ||
+        !kWatchLowerUuidPattern.hasMatch(epoch) ||
         filePath.isEmpty ||
         filePath.length > 4096 ||
-        BridgeCommands._controlCharsPattern.hasMatch(filePath) ||
-        !BridgeCommands._sha256Pattern.hasMatch(sha256)) {
+        kWatchControlCharsPattern.hasMatch(filePath) ||
+        !kWatchSha256Pattern.hasMatch(sha256)) {
       return Future.value(
         const WatchWalletCommandReceipt(
           status: 'REJECTED',
@@ -94,9 +97,9 @@ mixin BridgeWalletCommands on BridgeCommands {
     required int totalBytes,
     required String sha256,
   }) {
-    if (!BridgeCommands._uuidPattern.hasMatch(pairId) ||
-        !BridgeCommands._uuidPattern.hasMatch(epoch) ||
-        !BridgeCommands._sha256Pattern.hasMatch(sha256)) {
+    if (!kWatchLowerUuidPattern.hasMatch(pairId) ||
+        !kWatchLowerUuidPattern.hasMatch(epoch) ||
+        !kWatchSha256Pattern.hasMatch(sha256)) {
       return Future.value(
         const WatchWalletCommandReceipt(
           status: 'REJECTED',
@@ -140,9 +143,9 @@ mixin BridgeWalletCommands on BridgeCommands {
     required int byteOffset,
     required Uint8List chunk,
   }) async {
-    if (!BridgeCommands._uuidPattern.hasMatch(pairId) ||
-        !BridgeCommands._uuidPattern.hasMatch(epoch) ||
-        !BridgeCommands._uuidPattern.hasMatch(uploadId) ||
+    if (!kWatchLowerUuidPattern.hasMatch(pairId) ||
+        !kWatchLowerUuidPattern.hasMatch(epoch) ||
+        !kWatchLowerUuidPattern.hasMatch(uploadId) ||
         byteOffset < 0 ||
         chunk.isEmpty ||
         chunk.length > kWatchWalletChunkBytes) {
@@ -173,10 +176,10 @@ mixin BridgeWalletCommands on BridgeCommands {
     required String uploadId,
     required String sha256,
   }) {
-    if (!BridgeCommands._uuidPattern.hasMatch(pairId) ||
-        !BridgeCommands._uuidPattern.hasMatch(epoch) ||
-        !BridgeCommands._uuidPattern.hasMatch(uploadId) ||
-        !BridgeCommands._sha256Pattern.hasMatch(sha256)) {
+    if (!kWatchLowerUuidPattern.hasMatch(pairId) ||
+        !kWatchLowerUuidPattern.hasMatch(epoch) ||
+        !kWatchLowerUuidPattern.hasMatch(uploadId) ||
+        !kWatchSha256Pattern.hasMatch(sha256)) {
       return Future.value(
         const WatchWalletCommandReceipt(
           status: 'REJECTED',
@@ -199,7 +202,7 @@ mixin BridgeWalletCommands on BridgeCommands {
     String? pairId,
     String? epoch,
   }) {
-    if (!BridgeCommands._uuidPattern.hasMatch(uploadId)) {
+    if (!kWatchLowerUuidPattern.hasMatch(uploadId)) {
       return Future.value(
         const WatchWalletCommandReceipt(
           status: 'REJECTED',

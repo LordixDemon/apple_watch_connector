@@ -4489,7 +4489,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get appleAccountActionRequiredBadge => '조치 필요';
 
   @override
-  String get appleAccountCompanionSection => '컴패니언 APPLE 계정';
+  String get appleAccountCompanionSection => '컴패니언 Apple 계정';
 
   @override
   String get appleAccountCompanionFooter =>
@@ -4550,10 +4550,10 @@ class AppLocalizationsKo extends AppLocalizations {
   String get appleAccountTokenReadinessSection => '볼트 토큰 준비 상태';
 
   @override
-  String get appleAccountTokenMediaPurchases => '미디어 및 구입 항목 (PET)';
+  String get appleAccountTokenMediaPurchases => '미디어 및 구입 항목';
 
   @override
-  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+  String get appleAccountTokenICloud => 'iCloud';
 
   @override
   String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
@@ -4615,7 +4615,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get appleAccountEnterTwoFactorCode => '확인 코드 입력';
 
   @override
-  String get appleAccountWatchSection => 'APPLE WATCH 계정';
+  String get appleAccountWatchSection => 'Apple Watch 계정';
 
   @override
   String get appleAccountWatchConnectHint =>
@@ -4637,7 +4637,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get appleAccountWatchHardwareSection => '워치 하드웨어 준비 상태';
 
   @override
-  String get appleAccountWatchAkDeviceRow => '워치 식별 정보 (AKDevice)';
+  String get appleAccountWatchAkDeviceRow => '워치 식별 정보';
 
   @override
   String get appleAccountWatchHardwareAnisetteRow => '하드웨어 Anisette';
@@ -4725,7 +4725,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get walletAndApplePayTitle => '지갑 및 Apple Pay';
 
   @override
-  String get walletPassesSectionTitle => '지갑 패스 (.PKPASS)';
+  String get walletPassesSectionTitle => '지갑 패스 (.pkpass)';
 
   @override
   String get walletPassesSectionFooter =>
@@ -4830,7 +4830,7 @@ class AppLocalizationsKo extends AppLocalizations {
   String get walletRateLimitedBanner => '준비 상태를 다시 확인하기 전에 몇 초 기다려 주세요.';
 
   @override
-  String get walletReadinessSectionTitle => '독립 실행형 APPLE PAY 준비 상태';
+  String get walletReadinessSectionTitle => '독립 실행형 Apple Pay 준비 상태';
 
   @override
   String get walletReadinessSectionFooter =>
@@ -4905,14 +4905,14 @@ class AppLocalizationsKo extends AppLocalizations {
   String get walletReadinessViaSocks => 'SOCKS5 프록시 경유';
 
   @override
-  String get walletAddCardGuideTitle => 'APPLE WATCH에서 카드 추가 방법';
+  String get walletAddCardGuideTitle => 'Apple Watch에서 카드 추가 방법';
 
   @override
   String get walletAddCardGuideSteps =>
       '1. Apple 계정에 로그인하고 iCloud를 Apple Watch에 동기화하세요.\n2. 워치 암호가 설정되어 있고 잠금이 해제되어 있는지 확인하세요.\n3. Apple Watch에서 지갑 앱을 열고 카드 추가(+)를 탭한 뒤 카드 정보를 입력하고 워치에서 직접 은행 인증을 완료하세요.\n\n결제 카드는 워치의 하드웨어 Secure Element에 직접 등록됩니다.';
 
   @override
-  String get appStoreReadinessSectionTitle => '워치 APP STORE 준비 상태';
+  String get appStoreReadinessSectionTitle => '워치 App Store 준비 상태';
 
   @override
   String get appStoreReadinessSectionFooter =>
@@ -4926,4 +4926,70 @@ class AppLocalizationsKo extends AppLocalizations {
 
   @override
   String get appStoreReadinessAccountMissing => '로그인 필요';
+
+  @override
+  String get watchReadinessCommandQueued => '준비 상태 확인을 시작했습니다.';
+
+  @override
+  String get watchReadinessCommandUnavailable => '준비 상태 확인 서비스를 사용할 수 없습니다.';
+
+  @override
+  String watchReadinessCommandRejected(String code) {
+    return '준비 상태 확인에 실패했습니다($code).';
+  }
+
+  @override
+  String get appleAccountEmailRequired => 'Apple 계정 이메일을 입력하세요.';
+
+  @override
+  String get appleAccountPasswordRequired => 'Apple 계정 암호를 입력하세요.';
+
+  @override
+  String get walletPassFileTooLarge => '패스 파일 크기가 너무 큽니다(최대 8 MiB).';
+
+  @override
+  String get walletPassFileEmpty => '선택한 패스 파일이 비어 있습니다.';
+
+  @override
+  String get walletPassFileInvalid => '선택한 파일은 유효한 Apple 지갑 패스(.pkpass)가 아닙니다.';
+
+  @override
+  String get appleErrorWatchNotConnected => 'Apple Watch가 연결되어 있지 않습니다.';
+
+  @override
+  String get appleErrorSessionMismatch => '워치 세션이 변경되었습니다. 다시 시도하세요.';
+
+  @override
+  String get appleErrorInvalidAnisetteUrl =>
+      '유효한 HTTPS Anisette 서버 URL을 입력하세요.';
+
+  @override
+  String get appleErrorRateLimited => '요청이 너무 많습니다. 잠시 후 다시 시도하세요.';
+
+  @override
+  String get appleErrorBusy => '다른 작업이 이미 진행 중입니다. 잠시 기다려 주세요.';
+
+  @override
+  String get appleErrorWalletSyncTimeout => 'Apple Watch와의 지갑 동기화 시간이 초과되었습니다.';
+
+  @override
+  String get appleErrorInvalidCredentials => 'Apple 계정 이메일 또는 암호가 올바르지 않습니다.';
+
+  @override
+  String get appleErrorNetworkFailed => '네트워크 요청에 실패했습니다. 연결을 확인하고 다시 시도하세요.';
+
+  @override
+  String get appStoreReadinessVaultOnly => '워치로 동기화 준비됨';
+
+  @override
+  String get appleAccountAuthTypeHsa2 => '이중 인증';
+
+  @override
+  String get appleAccountAuthTypeHsa1 => '2단계 확인';
+
+  @override
+  String get appleAccountAuthTypeSa => '표준 암호';
+
+  @override
+  String get appleAccountAuthTypeManaged => '관리형 Apple 계정';
 }

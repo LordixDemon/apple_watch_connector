@@ -262,7 +262,7 @@ extension _RustBridgeTransportAccount on RustBridgeTransport {
           arguments?['credentialUtf8'],
         );
         if (promptIdn is! String ||
-            !RustBridgeTransport._uuidPattern.hasMatch(promptIdn) ||
+            !kWatchLowerUuidPattern.hasMatch(promptIdn) ||
             credB64 == null) {
           return RustBridgeTransport._transportRejected(
             errorCode: 'INVALID_ARGUMENT',
@@ -282,7 +282,7 @@ extension _RustBridgeTransportAccount on RustBridgeTransport {
         }
         final promptIdn = arguments?['promptIdn'];
         if (promptIdn is! String ||
-            !RustBridgeTransport._uuidPattern.hasMatch(promptIdn)) {
+            !kWatchLowerUuidPattern.hasMatch(promptIdn)) {
           return RustBridgeTransport._transportRejected(
             errorCode: 'INVALID_PROMPT_ID',
           );

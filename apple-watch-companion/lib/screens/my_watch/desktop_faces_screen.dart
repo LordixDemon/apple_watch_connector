@@ -4,7 +4,9 @@ import '../../controllers/native_face_controller.dart';
 import '../../l10n/strings.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/native_face_gallery.dart';
+import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_filled_button.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
@@ -126,6 +128,7 @@ class _DesktopFacesState extends State<DesktopFacesScreen> {
                 ? const CupertinoActivityIndicator()
                 : CupertinoButton(
                     padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
                     onPressed: enabled ? () => c.refresh() : null,
                     child: Icon(
                       CupertinoIcons.refresh,
@@ -137,14 +140,16 @@ class _DesktopFacesState extends State<DesktopFacesScreen> {
           ),
           child: ListView(
             padding: EdgeInsets.only(
-              top: MediaQuery.paddingOf(context).top + 66,
+              top:
+                  MediaQuery.paddingOf(context).top +
+                  CompanionSpacing.navBarTopOffset,
               bottom: bottomClearance,
             ),
             children: [
               Padding(
                 padding: const EdgeInsets.all(16),
                 child: Center(
-                  child: CupertinoButton.filled(
+                  child: IosFilledButton(
                     onPressed:
                         enabled && c.canMutate && ids.isNotEmpty && pair != null
                         ? () => Navigator.of(context).push(
@@ -326,7 +331,11 @@ class _DesktopGalleryState extends State<_DesktopGallery> {
       navigationBar: iosNavigationBar(title: strings.nativeFaceAdd),
       child: Column(
         children: [
-          SizedBox(height: MediaQuery.paddingOf(context).top + 54),
+          SizedBox(
+            height:
+                MediaQuery.paddingOf(context).top +
+                CompanionSpacing.navBarHeight,
+          ),
           Padding(
             padding: const EdgeInsets.only(top: 16, left: 16, right: 16),
             child: Text(

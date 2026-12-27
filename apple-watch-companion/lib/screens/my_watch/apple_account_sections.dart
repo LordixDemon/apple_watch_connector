@@ -2,19 +2,11 @@ import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_apple_account.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_filled_button.dart';
+import '../../widgets/ios_form_controls.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import 'watch_app_ui_helpers.dart';
-
-BoxDecoration _appleAccountTextFieldDecoration({bool hasError = false}) =>
-    BoxDecoration(
-      color: IosColors.searchFieldBackground,
-      borderRadius: BorderRadius.circular(10),
-      border: Border.all(
-        color: hasError ? IosColors.systemRed : IosColors.separator,
-        width: 0.5,
-      ),
-    );
 
 String _formatAccountTypeLabel(String? accountType, AppLocalizations s) {
   return switch (accountType) {
@@ -24,34 +16,30 @@ String _formatAccountTypeLabel(String? accountType, AppLocalizations s) {
   };
 }
 
-/// Compact token/hardware readiness tile showing Ready/Missing status with icon.
-class AppleAccountTokenReadinessRow extends StatelessWidget {
-  final String title;
-  final bool ready;
-  final String readyLabel;
-  final String missingLabel;
-
-  const AppleAccountTokenReadinessRow({
-    super.key,
-    required this.title,
-    required this.ready,
-    required this.readyLabel,
-    required this.missingLabel,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return IosListTile(
-      title: title,
-      showChevron: false,
-      trailingText: ready ? readyLabel : missingLabel,
-      trailing: Icon(
-        ready ? CupertinoIcons.check_mark : CupertinoIcons.minus,
-        size: 16,
-        color: ready ? IosColors.systemGreen : IosColors.secondaryLabel,
-      ),
-    );
-  }
+/// Builds a direct [IosListTile] showing Ready/Missing status with icon so
+/// [IosListSection] computes divider insets directly from the tile.
+IosListTile buildAppleAccountTokenReadinessRow({
+  Key? key,
+  required String title,
+  required bool ready,
+  required String readyLabel,
+  required String missingLabel,
+  IconData? icon,
+  Color? iconBackgroundColor,
+}) {
+  return IosListTile(
+    key: key,
+    icon: icon,
+    iconBackgroundColor: iconBackgroundColor,
+    title: title,
+    showChevron: false,
+    trailingText: ready ? readyLabel : missingLabel,
+    trailing: Icon(
+      ready ? CupertinoIcons.check_mark : CupertinoIcons.minus,
+      size: 16,
+      color: ready ? IosColors.systemGreen : IosColors.secondaryLabel,
+    ),
+  );
 }
 
 /// Stateless Apple Account sign-in form; controllers remain owned, cleared, and
@@ -63,11 +51,15 @@ class AppleAccountSignInFormSection extends StatelessWidget {
   final bool busy;
   final bool obscurePassword;
   final String? urlValidationError;
+  final String? emailValidationError;
+  final String? passwordValidationError;
   final TextEditingController emailController;
   final TextEditingController passwordController;
   final TextEditingController anisetteUrlController;
   final ValueChanged<String> onAnisetteModeChanged;
   final VoidCallback onAnisetteUrlChanged;
+  final VoidCallback onEmailChanged;
+  final VoidCallback onPasswordChanged;
   final VoidCallback onTogglePasswordVisibility;
   final VoidCallback onSubmit;
 
@@ -79,11 +71,15 @@ class AppleAccountSignInFormSection extends StatelessWidget {
     required this.busy,
     required this.obscurePassword,
     required this.urlValidationError,
+    this.emailValidationError,
+    this.passwordValidationError,
     required this.emailController,
     required this.passwordController,
     required this.anisetteUrlController,
     required this.onAnisetteModeChanged,
     required this.onAnisetteUrlChanged,
+    required this.onEmailChanged,
+    required this.onPasswordChanged,
     required this.onTogglePasswordVisibility,
     required this.onSubmit,
   });
@@ -108,32 +104,41 @@ class AppleAccountSignInFormSection extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 8),
-              CupertinoSlidingSegmentedControl<String>(
-                key: const ValueKey('apple_account_anisette_mode_control'),
-                groupValue: anisetteMode,
-                children: {
-                  kAnisetteModeWatchDirect: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(
-                      s.appleAccountAnisetteWatchHardware,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13),
-                    ),
+              IgnorePointer(
+                ignoring: busy,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 150),
+                  opacity: busy ? 0.5 : 1.0,
+                  child: CupertinoSlidingSegmentedControl<String>(
+                    key: const ValueKey('apple_account_anisette_mode_control'),
+                    groupValue: anisetteMode,
+                    children: {
+                      kAnisetteModeWatchDirect: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          s.appleAccountAnisetteWatchHardware,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      kAnisetteModeCompanionProxied: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          s.appleAccountAnisetteCompanionProxied,
+                          maxLines: 1,
+                          softWrap: false,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                    },
+                    onValueChanged: (value) {
+                      if (!busy && value != null) onAnisetteModeChanged(value);
+                    },
                   ),
-                  kAnisetteModeCompanionProxied: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Text(
-                      s.appleAccountAnisetteCompanionProxied,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
-                },
-                onValueChanged: busy
-                    ? (_) {}
-                    : (value) {
-                        if (value != null) onAnisetteModeChanged(value);
-                      },
+                ),
               ),
               if (watchDirectUnavailable) ...[
                 const SizedBox(height: 8),
@@ -156,28 +161,34 @@ class AppleAccountSignInFormSection extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 6),
-                CupertinoTextField(
-                  key: const ValueKey('apple_account_anisette_url_field'),
-                  controller: anisetteUrlController,
-                  enabled: !busy,
-                  keyboardType: TextInputType.url,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  autofillHints: null,
-                  placeholder: s.appleAccountAnisetteUrlPlaceholder,
-                  placeholderStyle: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 15,
+                Opacity(
+                  opacity: busy ? 0.6 : 1.0,
+                  child: CupertinoTextField(
+                    key: const ValueKey('apple_account_anisette_url_field'),
+                    controller: anisetteUrlController,
+                    enabled: !busy,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.next,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    autofillHints: null,
+                    placeholder: s.appleAccountAnisetteUrlPlaceholder,
+                    placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
+                      fontSize: 15,
+                    ),
+                    style: const TextStyle(
+                      color: IosColors.label,
+                      fontSize: 15,
+                    ),
+                    decoration: iosTextFieldDecoration(
+                      hasError: urlValidationError != null,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    onChanged: (_) => onAnisetteUrlChanged(),
                   ),
-                  style: const TextStyle(color: IosColors.label, fontSize: 15),
-                  decoration: _appleAccountTextFieldDecoration(
-                    hasError: urlValidationError != null,
-                  ),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 10,
-                  ),
-                  onChanged: (_) => onAnisetteUrlChanged(),
                 ),
                 if (urlValidationError != null) ...[
                   const SizedBox(height: 6),
@@ -200,26 +211,43 @@ class AppleAccountSignInFormSection extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 6),
-              CupertinoTextField(
-                key: const ValueKey('apple_account_email_field'),
-                controller: emailController,
-                enabled: !busy,
-                keyboardType: TextInputType.emailAddress,
-                autocorrect: false,
-                enableSuggestions: false,
-                autofillHints: null,
-                placeholder: s.appleAccountEmailPlaceholder,
-                placeholderStyle: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
-                ),
-                style: const TextStyle(color: IosColors.label, fontSize: 15),
-                decoration: _appleAccountTextFieldDecoration(),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
+              Opacity(
+                opacity: busy ? 0.6 : 1.0,
+                child: CupertinoTextField(
+                  key: const ValueKey('apple_account_email_field'),
+                  controller: emailController,
+                  enabled: !busy,
+                  keyboardType: TextInputType.emailAddress,
+                  textInputAction: TextInputAction.next,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  autofillHints: null,
+                  placeholder: s.appleAccountEmailPlaceholder,
+                  placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
+                    fontSize: 15,
+                  ),
+                  style: const TextStyle(color: IosColors.label, fontSize: 15),
+                  decoration: iosTextFieldDecoration(
+                    hasError: emailValidationError != null,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  onChanged: (_) => onEmailChanged(),
                 ),
               ),
+              if (emailValidationError != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  emailValidationError!,
+                  key: const ValueKey('apple_account_email_error'),
+                  style: const TextStyle(
+                    color: IosColors.systemRed,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
               const SizedBox(height: 12),
               Text(
                 s.appleAccountPasswordLabel,
@@ -229,44 +257,68 @@ class AppleAccountSignInFormSection extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 6),
-              CupertinoTextField(
-                key: const ValueKey('apple_account_password_field'),
-                controller: passwordController,
-                enabled: !busy,
-                obscureText: obscurePassword,
-                autocorrect: false,
-                enableSuggestions: false,
-                autofillHints: null,
-                placeholder: s.appleAccountPasswordPlaceholder,
-                placeholderStyle: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
+              Opacity(
+                opacity: busy ? 0.6 : 1.0,
+                child: CupertinoTextField(
+                  key: const ValueKey('apple_account_password_field'),
+                  controller: passwordController,
+                  enabled: !busy,
+                  obscureText: obscurePassword,
+                  textInputAction: TextInputAction.done,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  autofillHints: null,
+                  placeholder: s.appleAccountPasswordPlaceholder,
+                  placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
+                    fontSize: 15,
+                  ),
+                  style: const TextStyle(color: IosColors.label, fontSize: 15),
+                  decoration: iosTextFieldDecoration(
+                    hasError: passwordValidationError != null,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  suffix: CupertinoButton(
+                    key: const ValueKey(
+                      'apple_account_password_visibility_toggle',
+                    ),
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                    minimumSize: const Size.square(44),
+                    onPressed: onTogglePasswordVisibility,
+                    child: Semantics(
+                      label: s.appleAccountPasswordLabel,
+                      toggled: !obscurePassword,
+                      button: true,
+                      child: Icon(
+                        obscurePassword
+                            ? CupertinoIcons.eye
+                            : CupertinoIcons.eye_slash,
+                        size: 18,
+                        color: IosColors.secondaryLabel,
+                      ),
+                    ),
+                  ),
+                  onChanged: (_) => onPasswordChanged(),
+                  onSubmitted: (busy || watchDirectUnavailable)
+                      ? null
+                      : (_) => onSubmit(),
                 ),
-                style: const TextStyle(color: IosColors.label, fontSize: 15),
-                decoration: _appleAccountTextFieldDecoration(),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                suffix: CupertinoButton(
-                  key: const ValueKey('apple_account_password_visibility_toggle'),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  minimumSize: const Size(36, 36),
-                  onPressed: onTogglePasswordVisibility,
-                  child: Icon(
-                    obscurePassword
-                        ? CupertinoIcons.eye
-                        : CupertinoIcons.eye_slash,
-                    size: 18,
-                    color: IosColors.secondaryLabel,
+              ),
+              if (passwordValidationError != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  passwordValidationError!,
+                  key: const ValueKey('apple_account_password_error'),
+                  style: const TextStyle(
+                    color: IosColors.systemRed,
+                    fontSize: 12.5,
                   ),
                 ),
-                onSubmitted: (busy || watchDirectUnavailable)
-                    ? null
-                    : (_) => onSubmit(),
-              ),
+              ],
               const SizedBox(height: 14),
-              CupertinoButton.filled(
+              IosFilledButton(
                 key: const ValueKey('apple_account_sign_in_button'),
                 onPressed: (busy || watchDirectUnavailable) ? null : onSubmit,
                 child: Text(
@@ -341,14 +393,20 @@ class AppleAccountWatchPromptSection extends StatelessWidget {
                     child: CupertinoButton(
                       key: const ValueKey('apple_account_prompt_cancel_button'),
                       padding: const EdgeInsets.symmetric(vertical: 8),
+                      minimumSize: const Size.square(44),
                       color: IosColors.tertiarySystemBackground,
+                      disabledColor: IosColors.tertiarySystemBackground,
                       onPressed: disabled
                           ? null
                           : () => onCancelPrompt(promptIdn),
                       child: Text(
                         s.cancel,
-                        style: const TextStyle(
-                          color: IosColors.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: disabled
+                              ? IosColors.systemGray2
+                              : IosColors.label,
                           fontSize: 15,
                         ),
                       ),
@@ -356,16 +414,19 @@ class AppleAccountWatchPromptSection extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   Expanded(
-                    child: CupertinoButton.filled(
+                    child: IosFilledButton(
                       key: const ValueKey(
                         'apple_account_prompt_respond_button',
                       ),
                       padding: const EdgeInsets.symmetric(vertical: 8),
+                      minHeight: 44,
                       onPressed: disabled
                           ? null
                           : () => onRespondPrompt(promptIdn),
                       child: Text(
                         s.appleAccountPromptRespondButton,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(fontSize: 15),
                       ),
                     ),
@@ -417,14 +478,17 @@ class AppleAccountWatchSection extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = strings;
     if (!connected) {
-      return WatchStatusBanner(
+      return WatchStatusBanner.offline(
         key: const ValueKey('apple_account_watch_offline_banner'),
-        icon: CupertinoIcons.wifi_slash,
-        tint: IosColors.systemOrange,
         text: s.appleAccountWatchConnectHint,
       );
     }
     final isSyncing = syncState?.isSyncing == true;
+    final syncFailureText =
+        localizeWatchAccountOrWalletError(syncState?.lastErrorReason, s) ??
+        s.appleAccountSyncStateFailed(
+          syncState?.lastErrorReason ?? syncState?.lastErrorDomain ?? 'FAILED',
+        );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -438,32 +502,25 @@ class AppleAccountWatchSection extends StatelessWidget {
           ),
         if (syncState != null &&
             syncState!.state == WatchAccountSyncPhase.syncing)
-          WatchStatusBanner(
+          WatchStatusBanner.feedback(
             key: const ValueKey('apple_account_syncing_banner'),
-            icon: CupertinoIcons.arrow_2_circlepath,
-            tint: IosColors.systemBlue,
-            leading: const CupertinoActivityIndicator(radius: 8),
             text: s.appleAccountSyncStateSyncing,
+            isError: false,
+            pending: true,
           ),
         if (syncState != null &&
             syncState!.state == WatchAccountSyncPhase.synced)
-          WatchStatusBanner(
+          WatchStatusBanner.feedback(
             key: const ValueKey('apple_account_synced_banner'),
-            icon: CupertinoIcons.checkmark_circle_fill,
-            tint: IosColors.systemGreen,
             text: s.appleAccountSyncStateSynced,
+            isError: false,
           ),
         if (syncState != null &&
             syncState!.state == WatchAccountSyncPhase.failed)
-          WatchStatusBanner(
+          WatchStatusBanner.feedback(
             key: const ValueKey('apple_account_sync_failed_banner'),
-            icon: CupertinoIcons.exclamationmark_triangle_fill,
-            tint: IosColors.systemRed,
-            text: s.appleAccountSyncStateFailed(
-              syncState!.lastErrorReason ??
-                  syncState!.lastErrorDomain ??
-                  'FAILED',
-            ),
+            text: syncFailureText,
+            isError: true,
           ),
         IosListSection(
           header: s.appleAccountWatchSection,
@@ -493,14 +550,14 @@ class AppleAccountWatchSection extends StatelessWidget {
         IosListSection(
           header: s.appleAccountWatchHardwareSection,
           children: [
-            AppleAccountTokenReadinessRow(
+            buildAppleAccountTokenReadinessRow(
               key: const ValueKey('apple_account_watch_akdevice_row'),
               title: s.appleAccountWatchAkDeviceRow,
               ready: watchAccounts?.watchDevicePresent == true,
               readyLabel: s.appleAccountTokenReady,
               missingLabel: s.appleAccountTokenMissing,
             ),
-            AppleAccountTokenReadinessRow(
+            buildAppleAccountTokenReadinessRow(
               key: const ValueKey('apple_account_watch_anisette_row'),
               title: s.appleAccountWatchHardwareAnisetteRow,
               ready: watchAccounts?.anisettePresent == true,

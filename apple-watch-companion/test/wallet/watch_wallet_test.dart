@@ -273,8 +273,7 @@ void main() {
       'WatchWalletSnapshot accepts Track A 180/160-char text bounds and rejects passCount mismatch',
       tags: ['unit'],
       () {
-        final passType180 =
-            'pass.com.example:boarding/${'a' * (180 - 26)}';
+        final passType180 = 'pass.com.example:boarding/${'a' * (180 - 26)}';
         expect(passType180.length, 180);
         final org160 = 'O' * 160;
         final logo160 = 'L' * 160;
@@ -298,7 +297,9 @@ void main() {
         expect(
           WatchWalletSnapshot.fromJsonMap(
             _walletMap(
-              passes: [{...validPass, 'passTypeIdentifier': 'a' * 181}],
+              passes: [
+                {...validPass, 'passTypeIdentifier': 'a' * 181},
+              ],
             ),
             live: true,
           ),
@@ -307,7 +308,9 @@ void main() {
         expect(
           WatchWalletSnapshot.fromJsonMap(
             _walletMap(
-              passes: [{...validPass, 'passTypeIdentifier': 'pass.\x7fbad'}],
+              passes: [
+                {...validPass, 'passTypeIdentifier': 'pass.\x7fbad'},
+              ],
             ),
             live: true,
           ),
@@ -315,14 +318,22 @@ void main() {
         );
         expect(
           WatchWalletSnapshot.fromJsonMap(
-            _walletMap(passes: [{...validPass, 'organizationName': 'O' * 161}]),
+            _walletMap(
+              passes: [
+                {...validPass, 'organizationName': 'O' * 161},
+              ],
+            ),
             live: true,
           ),
           isNull,
         );
         expect(
           WatchWalletSnapshot.fromJsonMap(
-            _walletMap(passes: [{...validPass, 'logoText': 'L' * 161}]),
+            _walletMap(
+              passes: [
+                {...validPass, 'logoText': 'L' * 161},
+              ],
+            ),
             live: true,
           ),
           isNull,
@@ -625,7 +636,9 @@ void main() {
           }
         });
         final passFile = File('${tempDir.path}/boarding.pkpass');
-        final bytes = Uint8List.fromList(List<int>.generate(2048, (i) => i % 251));
+        final bytes = Uint8List.fromList(
+          List<int>.generate(2048, (i) => i % 251),
+        );
         await passFile.writeAsBytes(bytes);
         final expectedSha = sha256.convert(bytes).toString();
 
@@ -718,7 +731,10 @@ void main() {
                     'watchReadinessSeq': 7,
                     'watchReadinessRevision': 4,
                     'watchReadinessObservedAt': 1735250000500,
-                    'watchReadiness': _readinessMap(connected: true, revision: 4),
+                    'watchReadiness': _readinessMap(
+                      connected: true,
+                      revision: 4,
+                    ),
                   };
                 }
                 return {
@@ -859,7 +875,9 @@ void main() {
           }
         });
         final passFile = File('${tempDir.path}/picked.pkpass');
-        final bytes = Uint8List.fromList(List<int>.generate(1024, (i) => i % 251));
+        final bytes = Uint8List.fromList(
+          List<int>.generate(1024, (i) => i % 251),
+        );
         await passFile.writeAsBytes(bytes);
         final expectedSha = sha256.convert(bytes).toString();
 
@@ -1020,7 +1038,9 @@ void main() {
         expect(find.text('Barcode'), findsOneWidget);
 
         // Tap Remove -> confirm dialog -> removeWatchWalletPass invoked!
-        await tester.tap(find.byKey(const ValueKey('wallet_pass_remove_$_uniqueId')));
+        await tester.tap(
+          find.byKey(const ValueKey('wallet_pass_remove_$_uniqueId')),
+        );
         await tester.pumpAndSettle();
         expect(find.text('Remove Pass from Apple Watch?'), findsOneWidget);
         await tester.tap(
@@ -1033,7 +1053,9 @@ void main() {
         expect(removedIds, [_uniqueId]);
 
         // Scroll to Section 2 readiness & tap Check Readiness.
-        final checkBtn = find.byKey(const ValueKey('wallet_check_readiness_row'));
+        final checkBtn = find.byKey(
+          const ValueKey('wallet_check_readiness_row'),
+        );
         await tester.ensureVisible(checkBtn);
         await tester.pumpAndSettle();
         await tester.tap(checkBtn);
@@ -1101,7 +1123,7 @@ void main() {
           find.byKey(const ValueKey('app_store_readiness_section')),
           findsOneWidget,
         );
-        expect(find.text('ON-WATCH APP STORE READINESS'), findsOneWidget);
+        expect(find.text('On-Watch App Store Readiness'), findsOneWidget);
         expect(find.text('Reachable'), findsOneWidget);
         expect(
           find.byKey(const ValueKey('app_store_check_readiness_row')),
@@ -1137,7 +1159,10 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        expect(find.byKey(const ValueKey('my_watch_wallet_row')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('my_watch_wallet_row')),
+          findsOneWidget,
+        );
         await tester.tap(find.byKey(const ValueKey('my_watch_wallet_row')));
         expect(pushed, [WalletAndApplePayScreen]);
       },
@@ -1154,7 +1179,9 @@ void main() {
           }
         });
         final tempPass = File('${tempDir.path}/picked.pkpass');
-        final bytes = Uint8List.fromList(List<int>.generate(512, (i) => i % 251));
+        final bytes = Uint8List.fromList(
+          List<int>.generate(512, (i) => i % 251),
+        );
         tempPass.writeAsBytesSync(bytes);
         final digest = sha256.convert(bytes).toString();
 
@@ -1352,27 +1379,28 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        final sRu = lookupAppLocalizations(const Locale('ru'));
         final importRow = find.byKey(const ValueKey('wallet_import_pass_row'));
 
-        // 1) Oversized -> localized ru banner, no raw English message.
+        // 1) Oversized -> localized ru banner, no raw English message or raw error code.
         await tester.tap(importRow);
         await tester.pumpAndSettle();
-        expect(find.text('Запрос Wallet отклонён (OVERSIZED).'), findsOneWidget);
+        expect(find.text(sRu.walletPassFileTooLarge), findsOneWidget);
+        expect(find.textContaining('OVERSIZED'), findsNothing);
         expect(find.text('Wallet pass exceeds 8 MiB.'), findsNothing);
 
         // 2) Empty -> localized ru banner.
         await tester.tap(importRow);
         await tester.pumpAndSettle();
-        expect(find.text('Запрос Wallet отклонён (EMPTY_FILE).'), findsOneWidget);
+        expect(find.text(sRu.walletPassFileEmpty), findsOneWidget);
+        expect(find.textContaining('EMPTY_FILE'), findsNothing);
         expect(find.text('Selected Wallet pass is empty.'), findsNothing);
 
-        // 3) Arbitrary FormatException -> localized INVALID_PKPASS, no raw English.
+        // 3) Arbitrary FormatException -> localized invalid pass message, no raw English.
         await tester.tap(importRow);
         await tester.pumpAndSettle();
-        expect(
-          find.text('Запрос Wallet отклонён (INVALID_PKPASS).'),
-          findsOneWidget,
-        );
+        expect(find.text(sRu.walletPassFileInvalid), findsOneWidget);
+        expect(find.textContaining('INVALID_PKPASS'), findsNothing);
         expect(find.text('Raw English failure text'), findsNothing);
 
         // 4) Unexpected exception in importWalletPass resets busy latch and allows next tap!
@@ -1462,19 +1490,22 @@ void main() {
         await tester.ensureVisible(checkBtn);
         await tester.pumpAndSettle();
 
-        // First tap: UNAVAILABLE -> localized walletCommandUnavailable, NOT walletCommandRejected(UNAVAILABLE).
+        final sEn = lookupAppLocalizations(const Locale('en'));
+
+        // First tap: UNAVAILABLE -> domain-neutral watchReadinessCommandUnavailable, NOT watchReadinessCommandRejected(UNAVAILABLE) or Wallet text.
         await tester.tap(checkBtn);
         await tester.pumpAndSettle();
-        expect(find.text('Wallet service is unavailable.'), findsOneWidget);
+        expect(find.text(sEn.watchReadinessCommandUnavailable), findsOneWidget);
         expect(
-          find.text('Wallet request rejected (UNAVAILABLE).'),
+          find.text(sEn.watchReadinessCommandRejected('UNAVAILABLE')),
           findsNothing,
         );
+        expect(find.textContaining('Wallet'), findsNothing);
 
         // Second tap: unexpected error -> latch resets so button stays interactive (no spinner stuck).
         await tester.tap(checkBtn);
         await tester.pumpAndSettle();
-        expect(find.text('Wallet service is unavailable.'), findsOneWidget);
+        expect(find.text(sEn.watchReadinessCommandUnavailable), findsOneWidget);
         expect(find.byType(CupertinoActivityIndicator), findsNothing);
       },
     );

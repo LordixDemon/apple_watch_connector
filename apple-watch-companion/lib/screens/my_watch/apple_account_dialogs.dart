@@ -6,6 +6,8 @@ import '../../l10n/strings.dart';
 import '../../models/watch_apple_account.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_form_controls.dart';
+import 'watch_app_ui_helpers.dart';
 
 /// Interactive HSA2 2FA modal supporting Trusted Device push codes, `-21669`
 /// inline retry, SMS trusted-phone picker, and immediate cancellation.
@@ -84,7 +86,10 @@ class _AppleAccountTwoFactorDialogState
       if (!receipt.accepted) {
         _localValidationError = receipt.errorCode == 'INVALID_TWO_FACTOR_CODE'
             ? s.appleAccountTwoFactorCodeMustBeSixDigits
-            : s.appleAccountCommandRejected(receipt.errorCode ?? receipt.status);
+            : (localizeWatchAccountOrWalletError(receipt.errorCode, s) ??
+                  s.appleAccountCommandRejected(
+                    receipt.errorCode ?? receipt.status,
+                  ));
       }
     });
   }
@@ -137,9 +142,9 @@ class _AppleAccountTwoFactorDialogState
       if (receipt.accepted) {
         _selectedSmsPhone = chosen;
       } else {
-        _localValidationError = s.appleAccountCommandRejected(
-          receipt.errorCode ?? receipt.status,
-        );
+        _localValidationError =
+            localizeWatchAccountOrWalletError(receipt.errorCode, s) ??
+            s.appleAccountCommandRejected(receipt.errorCode ?? receipt.status);
       }
     });
   }
@@ -173,14 +178,16 @@ class _AppleAccountTwoFactorDialogState
     }
 
     final verifying =
-        _submitting || status?.phase == AppleAccountAuthPhase.verifyingTwoFactor;
+        _submitting ||
+        status?.phase == AppleAccountAuthPhase.verifyingTwoFactor;
     final phones = status?.trustedPhones ?? const <TrustedPhoneSummary>[];
     final errorMessage =
         _localValidationError ??
         (status != null && status.isInvalidTwoFactorCode
             ? s.appleAccountTwoFactorInvalidCode
             : (status?.errorCode != null
-                  ? s.appleAccountErrorBanner(status!.errorCode!)
+                  ? (localizeWatchAccountOrWalletError(status!.errorCode, s) ??
+                        s.appleAccountErrorBanner(status.errorCode!))
                   : null));
 
     final promptText = _selectedSmsPhone != null
@@ -197,43 +204,43 @@ class _AppleAccountTwoFactorDialogState
           children: [
             Text(promptText, style: const TextStyle(fontSize: 13)),
             const SizedBox(height: 12),
-            CupertinoTextField(
-              key: const ValueKey('apple_account_2fa_code_field'),
-              controller: _codeController,
-              enabled: !verifying,
-              keyboardType: TextInputType.number,
-              textAlign: TextAlign.center,
-              autocorrect: false,
-              enableSuggestions: false,
-              autofillHints: null,
-              maxLength: 6,
-              inputFormatters: [
-                FilteringTextInputFormatter.digitsOnly,
-                LengthLimitingTextInputFormatter(6),
-              ],
-              placeholder: s.appleAccountTwoFactorCodePlaceholder,
-              placeholderStyle: const TextStyle(
-                color: IosColors.secondaryLabel,
-                fontSize: 16,
-              ),
-              style: const TextStyle(
-                color: IosColors.label,
-                fontSize: 20,
-                letterSpacing: 6,
-                fontWeight: FontWeight.w600,
-              ),
-              decoration: BoxDecoration(
-                color: IosColors.searchFieldBackground,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: errorMessage != null
-                      ? IosColors.systemRed
-                      : IosColors.separator,
-                  width: 0.5,
+            Opacity(
+              opacity: verifying ? 0.6 : 1.0,
+              child: CupertinoTextField(
+                key: const ValueKey('apple_account_2fa_code_field'),
+                controller: _codeController,
+                autofocus: true,
+                enabled: !verifying,
+                keyboardType: TextInputType.number,
+                textInputAction: TextInputAction.done,
+                textAlign: TextAlign.center,
+                autocorrect: false,
+                enableSuggestions: false,
+                autofillHints: null,
+                maxLength: 6,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(6),
+                ],
+                placeholder: s.appleAccountTwoFactorCodePlaceholder,
+                placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
+                  fontSize: 16,
                 ),
+                style: const TextStyle(
+                  color: IosColors.label,
+                  fontSize: 20,
+                  letterSpacing: 6,
+                  fontWeight: FontWeight.w600,
+                ),
+                decoration: iosTextFieldDecoration(
+                  hasError: errorMessage != null,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+                onSubmitted: (_) => unawaited(_submit()),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              onSubmitted: (_) => unawaited(_submit()),
             ),
             if (verifying) ...[
               const SizedBox(height: 10),
@@ -251,29 +258,36 @@ class _AppleAccountTwoFactorDialogState
               ),
             ],
             if (phones.isNotEmpty) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 4),
               CupertinoButton(
                 key: const ValueKey('apple_account_2fa_sms_button'),
-                padding: const EdgeInsets.symmetric(vertical: 4),
-                minimumSize: const Size(0, 32),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: const Size(44, 44),
                 onPressed: verifying ? null : () => _pickSmsPhone(phones),
                 child: Text(
                   s.appleAccountTwoFactorUseSms,
-                  style: const TextStyle(fontSize: 13.5),
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    color: verifying
+                        ? IosColors.systemGray2
+                        : IosColors.systemBlue,
+                  ),
                 ),
               ),
             ],
             if (_selectedSmsPhone == null)
               CupertinoButton(
                 key: const ValueKey('apple_account_2fa_resend_button'),
-                padding: const EdgeInsets.symmetric(vertical: 2),
-                minimumSize: const Size(0, 30),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                minimumSize: const Size(44, 44),
                 onPressed: verifying ? null : _resendTrustedDevice,
                 child: Text(
                   s.appleAccountTwoFactorResendPush,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13,
-                    color: IosColors.secondaryLabel,
+                    color: verifying
+                        ? IosColors.systemGray2
+                        : IosColors.secondaryLabel,
                   ),
                 ),
               ),
@@ -386,6 +400,8 @@ class _OneTimeSecretDialogState extends State<_OneTimeSecretDialog> {
             CupertinoTextField(
               key: widget.fieldKey,
               controller: _controller,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
               obscureText: true,
               autocorrect: false,
               enableSuggestions: false,
@@ -393,17 +409,13 @@ class _OneTimeSecretDialogState extends State<_OneTimeSecretDialog> {
               placeholder: widget.isRawPasswordFallback
                   ? s.appleAccountPasswordPlaceholder
                   : s.appleAccountPromptCredentialPlaceholder,
-              placeholderStyle: const TextStyle(
-                color: IosColors.secondaryLabel,
+              placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
                 fontSize: 15,
               ),
               style: const TextStyle(color: IosColors.label, fontSize: 15),
-              decoration: BoxDecoration(
-                color: IosColors.searchFieldBackground,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: IosColors.separator, width: 0.5),
-              ),
+              decoration: iosTextFieldDecoration(),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              onChanged: (_) => setState(() {}),
               onSubmitted: (_) => _submit(),
             ),
           ],
@@ -421,7 +433,7 @@ class _OneTimeSecretDialogState extends State<_OneTimeSecretDialog> {
         CupertinoDialogAction(
           key: widget.submitKey,
           isDefaultAction: true,
-          onPressed: _submit,
+          onPressed: _controller.text.isEmpty ? null : _submit,
           child: Text(
             widget.isRawPasswordFallback
                 ? s.appleAccountSyncAction

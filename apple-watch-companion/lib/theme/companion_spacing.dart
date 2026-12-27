@@ -20,6 +20,10 @@ abstract final class CompanionSpacing {
   static const double floatingTabBarBottomGap = 14;
   static const double floatingTabBarClearance = 106;
 
+  /// Measured iOS 26.2 translucent navigation bar height and scroll top offset.
+  static const double navBarHeight = 54;
+  static const double navBarTopOffset = 66;
+
   static const sectionMargin = EdgeInsets.symmetric(
     horizontal: pageInset,
     vertical: sectionGap / 2,

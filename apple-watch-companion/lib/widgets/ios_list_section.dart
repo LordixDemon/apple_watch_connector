@@ -4,6 +4,10 @@ import '../theme/ios_colors.dart';
 import '../theme/companion_spacing.dart';
 import 'ios_list_tile.dart';
 
+/// Marker interface for custom grouped-card rows with a leading icon badge so
+/// [IosListSection] automatically applies the `60 pt` leading-aligned divider.
+abstract interface class IosLeadingAlignedRow {}
+
 /// iOS 26.2 Inset Grouped card container (`20 pt` horizontal margin, `26 pt`
 /// corner radius, sentence-case section header, and `x = 80` inset separators).
 class IosListSection extends StatelessWidget {
@@ -87,10 +91,11 @@ class IosListSection extends StatelessWidget {
       list.add(child);
       if (i < children.length - 1) {
         final hasLeading =
-            child is IosListTile &&
-            (child.icon != null ||
-                child.leading != null ||
-                child.reserveLeadingCheckmarkSlot);
+            child is IosLeadingAlignedRow ||
+            (child is IosListTile &&
+                (child.icon != null ||
+                    child.leading != null ||
+                    child.reserveLeadingCheckmarkSlot));
         list.add(
           Padding(
             padding: EdgeInsets.only(left: hasLeading ? 60 : 16),

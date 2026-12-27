@@ -3,8 +3,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_app_catalog.dart';
-import '../../models/watch_device.dart';
-import '../../models/watch_features.dart';
 import '../../models/watch_storage.dart';
 import '../../models/watch_telemetry.dart';
 import '../../providers/watch_provider.dart';
@@ -12,16 +10,22 @@ import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import '../../widgets/watch_telemetry_panel.dart';
 import 'storage_breakdown_card.dart';
 import 'watch_app_storage_detail_screen.dart';
 import 'watch_app_ui_helpers.dart';
 
 typedef _StorageScreenSlice = ({
-  WatchDevice device,
-  WatchFeatures features,
+  bool connected,
+  String watchName,
+  bool appStorageFeature,
+  WatchTelemetry? fallbackTelemetry,
+  bool hasTelemetryObserved,
+  int? numberOfApps,
+  int? numberOfSongs,
+  int? numberOfPhotos,
   WatchStorageSnapshot? snapshot,
   WatchStorageMetadata metadata,
   bool loading,
@@ -38,19 +42,11 @@ class StorageScreen extends StatefulWidget {
 }
 
 class _StorageScreenState extends State<StorageScreen> {
-  StreamSubscription<Map<String, dynamic>>? _opSub;
+  late final WatchOperationTracker _refreshTracker;
   WatchProvider? _watchProvider;
   bool _wasConnected = false;
   bool _initialLoadTriggered = false;
   bool _initialLoadInFlight = false;
-  bool _refreshing = false;
-  String? _refreshRequestId;
-  bool _refreshSilentReceipt = false;
-  String? _statusMessage;
-  bool _statusIsError = false;
-
-  bool get _hasVisiblePendingRefresh =>
-      (_refreshRequestId != null || _refreshing) && !_refreshSilentReceipt;
 
   @override
   void initState() {
@@ -58,8 +54,17 @@ class _StorageScreenState extends State<StorageScreen> {
     final provider = context.read<WatchProvider>();
     _watchProvider = provider;
     _wasConnected = provider.device.isConnected;
+    _refreshTracker = WatchOperationTracker(
+      stream: provider.operationStatusStream,
+      completeOnAppAck: false,
+      handleUnknownAsFailure: false,
+      onConfirmed: () {
+        if (mounted) {
+          unawaited(context.read<WatchProvider>().getWatchStorage(force: true));
+        }
+      },
+    )..addListener(_onTrackerChanged);
     provider.addListener(_handleProviderChanged);
-    _opSub = provider.operationStatusStream.listen(_handleOperationStatus);
     if (provider.features.appStorage) {
       _initialLoadTriggered = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -69,12 +74,15 @@ class _StorageScreenState extends State<StorageScreen> {
     }
   }
 
+  void _onTrackerChanged() {
+    if (mounted) setState(() {});
+  }
+
   void _handleProviderChanged() {
     if (!mounted) return;
     final provider = _watchProvider;
     if (provider == null) return;
     final connected = provider.device.isConnected;
-    final dropped = _wasConnected && !connected;
     final reconnected = !_wasConnected && connected;
     _wasConnected = connected;
 
@@ -87,7 +95,7 @@ class _StorageScreenState extends State<StorageScreen> {
     } else if (reconnected &&
         provider.features.appStorage &&
         !_initialLoadInFlight &&
-        !_refreshing &&
+        !_refreshTracker.isBusy &&
         !provider.watchStorageMetadata.observed &&
         provider.watchStorageSnapshot?.live != true) {
       scheduleMicrotask(() {
@@ -97,7 +105,7 @@ class _StorageScreenState extends State<StorageScreen> {
             !current.device.isConnected ||
             !current.features.appStorage ||
             _initialLoadInFlight ||
-            _refreshing ||
+            _refreshTracker.isBusy ||
             current.watchStorageMetadata.observed ||
             current.watchStorageSnapshot?.live == true) {
           return;
@@ -107,22 +115,7 @@ class _StorageScreenState extends State<StorageScreen> {
     }
 
     if (!connected || !provider.features.appStorage) {
-      final hadPending =
-          _refreshing || _refreshRequestId != null || _refreshSilentReceipt;
-      if (dropped || hadPending) {
-        final hadVisiblePending = _hasVisiblePendingRefresh;
-        if (hadPending) {
-          setState(() {
-            _refreshing = false;
-            _refreshRequestId = null;
-            _refreshSilentReceipt = false;
-            if (hadVisiblePending) {
-              _statusMessage = null;
-              _statusIsError = false;
-            }
-          });
-        }
-      }
+      _refreshTracker.reset(clearStatus: false);
     }
   }
 
@@ -151,113 +144,31 @@ class _StorageScreenState extends State<StorageScreen> {
     }
   }
 
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted || _refreshRequestId == null) return;
-    if (event['requestId'] != _refreshRequestId) return;
-    final status = event['status'];
-    if (status is! String) return;
-    final s = Strings.of(context);
-    final silent = _refreshSilentReceipt;
-
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-      case 'APP_ACK_RECEIVED':
-        if (!silent) {
-          setState(() {
-            _statusMessage = s.watchStorageStatusQueued;
-            _statusIsError = false;
-          });
-        }
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          _refreshRequestId = null;
-          _refreshing = false;
-          _refreshSilentReceipt = false;
-          if (!silent) {
-            _statusMessage = s.watchStorageStatusConfirmed;
-            _statusIsError = false;
-          }
-        });
-        unawaited(context.read<WatchProvider>().getWatchStorage(force: true));
-      case 'REJECTED':
-        setState(() {
-          _refreshRequestId = null;
-          _refreshing = false;
-          _refreshSilentReceipt = false;
-          if (!silent) {
-            _statusMessage = s.watchStorageStatusRejected;
-            _statusIsError = true;
-          }
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-        setState(() {
-          _refreshRequestId = null;
-          _refreshing = false;
-          _refreshSilentReceipt = false;
-          if (!silent) {
-            _statusMessage = s.watchStorageStatusFailed;
-            _statusIsError = true;
-          }
-        });
-    }
-  }
-
   Future<void> _triggerRefresh({bool silentReceipt = false}) async {
-    if (_refreshing) return;
+    if (_refreshTracker.isBusy) return;
     final provider = _watchProvider;
     if (provider == null || !provider.features.appStorage) return;
-    final s = Strings.of(context);
-    setState(() {
-      _refreshing = true;
-      _refreshRequestId = null;
-      _refreshSilentReceipt = silentReceipt;
-      if (!silentReceipt) {
-        _statusMessage = null;
-        _statusIsError = false;
-      }
-    });
+    _refreshTracker.beginSubmit(silent: silentReceipt);
     if (!silentReceipt && provider.features.telemetry) {
       unawaited(provider.refreshDeviceInfo());
     }
     final receipt = await provider.refreshWatchStorage();
     if (!mounted) return;
     if (!provider.device.isConnected || !provider.features.appStorage) {
-      setState(() {
-        _refreshing = false;
-        _refreshRequestId = null;
-        _refreshSilentReceipt = false;
-      });
+      _refreshTracker.reset(clearStatus: true);
       return;
     }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _refreshRequestId = receipt.requestId;
-        if (!silentReceipt) {
-          _statusMessage = s.watchStorageStatusQueued;
-          _statusIsError = false;
-        }
-      });
-      return;
-    }
-    setState(() {
-      _refreshing = false;
-      _refreshRequestId = null;
-      _refreshSilentReceipt = false;
-      if (!silentReceipt) {
-        _statusIsError = true;
-        _statusMessage = receipt.status == 'REJECTED'
-            ? s.watchStorageStatusRejected
-            : s.watchStorageStatusUnavailable;
-      }
-    });
+    _refreshTracker.attachReceipt((
+      status: receipt.status,
+      requestId: receipt.requestId,
+    ));
   }
 
   @override
   void dispose() {
     _watchProvider?.removeListener(_handleProviderChanged);
-    unawaited(_opSub?.cancel());
+    _refreshTracker.removeListener(_onTrackerChanged);
+    _refreshTracker.dispose();
     super.dispose();
   }
 
@@ -298,18 +209,29 @@ class _StorageScreenState extends State<StorageScreen> {
   void _openAppDetail(WatchStorageAppEntry app) {
     Navigator.of(context).push(
       CupertinoPageRoute<void>(
-        builder: (_) =>
-            WatchAppStorageDetailScreen(bundleId: app.bundleId, initialApp: app),
+        builder: (_) => WatchAppStorageDetailScreen(
+          bundleId: app.bundleId,
+          initialApp: app,
+        ),
       ),
     );
   }
 
+  WatchOperationMessages _messages(AppLocalizations s) =>
+      WatchOperationMessages(
+        queued: s.watchStorageStatusQueued,
+        confirmed: s.watchStorageStatusConfirmed,
+        rejected: s.watchStorageStatusRejected,
+        failed: s.watchStorageStatusFailed,
+        unavailable: s.watchStorageStatusUnavailable,
+      );
+
   List<Widget> _buildTelemetryFallback({
     required AppLocalizations s,
-    required WatchDevice watch,
+    required WatchTelemetry data,
+    required bool connected,
     required Future<String> Function() refreshDeviceInfo,
   }) {
-    final data = watch.telemetry;
     return [
       Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -320,7 +242,7 @@ class _StorageScreenState extends State<StorageScreen> {
         ),
         child: WatchTelemetryPanel(
           telemetry: data,
-          connected: watch.isConnected,
+          connected: connected,
           refresh: refreshDeviceInfo,
         ),
       ),
@@ -373,40 +295,32 @@ class _StorageScreenState extends State<StorageScreen> {
 
   List<Widget> _buildFallbackSections({
     required AppLocalizations s,
-    required WatchDevice watch,
+    required WatchTelemetry data,
     required bool appStorageEnabled,
     required bool connected,
     required bool isCalculating,
+    required String? statusMessage,
     required Future<String> Function() refreshDeviceInfo,
   }) {
     return [
-      if (appStorageEnabled && _statusMessage != null)
-        WatchStatusBanner(
-          icon: _statusIsError
-              ? CupertinoIcons.exclamationmark_triangle_fill
-              : CupertinoIcons.checkmark_circle_fill,
-          tint: _statusIsError ? IosColors.systemRed : IosColors.systemGreen,
-          text: _statusMessage!,
-          leading: _hasVisiblePendingRefresh
-              ? const CupertinoActivityIndicator(radius: 8)
-              : null,
+      if (appStorageEnabled && statusMessage != null)
+        WatchStatusBanner.feedback(
+          text: statusMessage,
+          isError: _refreshTracker.isError,
+          pending: _refreshTracker.isPending,
         ),
       if (isCalculating)
-        WatchStatusBanner(
-          icon: CupertinoIcons.arrow_2_circlepath,
-          tint: IosColors.systemBlue,
+        WatchStatusBanner.feedback(
           text: s.watchStorageCalculatingBanner,
-          leading: const CupertinoActivityIndicator(radius: 8),
+          isError: false,
+          pending: true,
         )
       else if (appStorageEnabled && !connected)
-        WatchStatusBanner(
-          icon: CupertinoIcons.wifi_slash,
-          tint: IosColors.systemOrange,
-          text: s.watchStorageConnectToLoad,
-        ),
+        WatchStatusBanner.offline(text: s.watchStorageConnectToLoad),
       ..._buildTelemetryFallback(
         s: s,
-        watch: watch,
+        data: data,
+        connected: connected,
         refreshDeviceInfo: refreshDeviceInfo,
       ),
     ];
@@ -415,50 +329,38 @@ class _StorageScreenState extends State<StorageScreen> {
   List<Widget> _buildSnapshotSections({
     required AppLocalizations s,
     required Locale locale,
-    required WatchDevice watch,
+    required _StorageScreenSlice slice,
     required WatchStorageSnapshot snapshot,
-    required WatchAppCatalog? appCatalog,
-    required bool connected,
     required bool isCalculating,
+    required String? statusMessage,
   }) {
     return [
-      if (_statusMessage != null)
-        WatchStatusBanner(
-          icon: _statusIsError
-              ? CupertinoIcons.exclamationmark_triangle_fill
-              : CupertinoIcons.checkmark_circle_fill,
-          tint: _statusIsError ? IosColors.systemRed : IosColors.systemGreen,
-          text: _statusMessage!,
-          leading: _hasVisiblePendingRefresh
-              ? const CupertinoActivityIndicator(radius: 8)
-              : null,
+      if (statusMessage != null)
+        WatchStatusBanner.feedback(
+          text: statusMessage,
+          isError: _refreshTracker.isError,
+          pending: _refreshTracker.isPending,
         ),
-      if (!connected || (!snapshot.live && !isCalculating))
-        WatchStatusBanner(
-          icon: CupertinoIcons.wifi_slash,
-          tint: IosColors.systemOrange,
-          text: s.watchStorageOfflineBanner,
-        ),
+      if (!slice.connected || (!snapshot.live && !isCalculating))
+        WatchStatusBanner.offline(text: s.watchStorageOfflineBanner),
       if (isCalculating)
-        WatchStatusBanner(
-          icon: CupertinoIcons.arrow_2_circlepath,
-          tint: IosColors.systemBlue,
+        WatchStatusBanner.feedback(
           text: s.watchStorageCalculatingBanner,
-          leading: const CupertinoActivityIndicator(radius: 8),
+          isError: false,
+          pending: true,
         ),
-      if (snapshot.lastPurgeError != null && _statusMessage == null)
-        WatchStatusBanner(
-          icon: CupertinoIcons.exclamationmark_triangle_fill,
-          tint: IosColors.systemRed,
+      if (snapshot.lastPurgeError != null && statusMessage == null)
+        WatchStatusBanner.feedback(
           text: s.watchStoragePurgeErrorBanner(
             _resolveBundleLabel(
               snapshot.lastPurgeError!.bundleId,
               snapshot,
-              appCatalog,
+              slice.appCatalog,
               locale,
             ),
             '${snapshot.lastPurgeError!.code}',
           ),
+          isError: true,
         ),
       Padding(
         padding: const EdgeInsets.fromLTRB(
@@ -469,8 +371,8 @@ class _StorageScreenState extends State<StorageScreen> {
         ),
         child: StorageBreakdownCard(
           snapshot: snapshot,
-          watchName: watch.name.isNotEmpty && watch.name != '—'
-              ? watch.name
+          watchName: slice.watchName.isNotEmpty && slice.watchName != '—'
+              ? slice.watchName
               : s.storage,
         ),
       ),
@@ -484,7 +386,7 @@ class _StorageScreenState extends State<StorageScreen> {
                 iconBackgroundColor: app.supportsManualPurge
                     ? IosColors.systemTeal
                     : IosColors.systemBlue,
-                title: _resolveAppDisplayName(app, appCatalog, locale),
+                title: _resolveAppDisplayName(app, slice.appCatalog, locale),
                 subtitle: _appSubtitle(app),
                 trailingText: WatchTelemetry.formatBytes(app.totalBytes),
                 onTap: () => _openAppDetail(app),
@@ -503,23 +405,23 @@ class _StorageScreenState extends State<StorageScreen> {
             ),
           ),
         ),
-      if (watch.telemetry.observedAt != null)
+      if (slice.hasTelemetryObserved)
         IosListSection(
           header: s.watchContent,
           children: [
             IosListTile(
               title: s.userApps,
-              trailingText: watch.telemetry.numberOfApps?.toString() ?? '—',
+              trailingText: slice.numberOfApps?.toString() ?? '—',
               showChevron: false,
             ),
             IosListTile(
               title: s.songs,
-              trailingText: watch.telemetry.numberOfSongs?.toString() ?? '—',
+              trailingText: slice.numberOfSongs?.toString() ?? '—',
               showChevron: false,
             ),
             IosListTile(
               title: s.photos,
-              trailingText: watch.telemetry.numberOfPhotos?.toString() ?? '—',
+              trailingText: slice.numberOfPhotos?.toString() ?? '—',
               showChevron: false,
             ),
           ],
@@ -531,72 +433,72 @@ class _StorageScreenState extends State<StorageScreen> {
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final locale = Localizations.localeOf(context);
-    final slice = context.select<WatchProvider, _StorageScreenSlice>(
-      (p) => (
-        device: p.device,
-        features: p.features,
+    final slice = context.select<WatchProvider, _StorageScreenSlice>((p) {
+      final hasLiveView =
+          p.features.appStorage && p.watchStorageSnapshot != null;
+      return (
+        connected: p.device.isConnected,
+        watchName: p.device.name,
+        appStorageFeature: p.features.appStorage,
+        fallbackTelemetry: hasLiveView ? null : p.device.telemetry,
+        hasTelemetryObserved: p.device.telemetry.observedAt != null,
+        numberOfApps: p.device.telemetry.numberOfApps,
+        numberOfSongs: p.device.telemetry.numberOfSongs,
+        numberOfPhotos: p.device.telemetry.numberOfPhotos,
         snapshot: p.watchStorageSnapshot,
         metadata: p.watchStorageMetadata,
         loading: p.watchStorageLoading,
         appCatalog: p.watchAppCatalog,
-      ),
-    );
+      );
+    });
     final refreshDeviceInfo = context.read<WatchProvider>().refreshDeviceInfo;
-    final watch = slice.device;
-    final features = slice.features;
     final snapshot = slice.snapshot;
-    final connected = watch.isConnected;
-    final appStorageEnabled = features.appStorage;
-    final canRefresh = appStorageEnabled && connected && !_refreshing;
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
-
+    final connected = slice.connected;
+    final appStorageEnabled = slice.appStorageFeature;
+    final refreshing = _refreshTracker.isBusy;
+    final canRefresh = appStorageEnabled && connected && !refreshing;
     final isCalculating =
-        appStorageEnabled && connected && (_refreshing || slice.loading);
+        appStorageEnabled && connected && (refreshing || slice.loading);
+    final statusMessage = _refreshTracker.showBanner
+        ? _messages(s).textFor(_refreshTracker.phase)
+        : null;
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.storage,
-        previousPageTitle: widget.previousPageTitle ?? s.general,
-        trailing: appStorageEnabled
-            ? (_refreshing || slice.loading
-                  ? const CupertinoActivityIndicator()
-                  : CupertinoButton(
-                      padding: EdgeInsets.zero,
-                      onPressed: canRefresh ? () => _triggerRefresh() : null,
-                      child: Icon(
-                        CupertinoIcons.refresh,
-                        color: canRefresh
-                            ? IosColors.systemOrange
-                            : IosColors.systemGray2,
-                      ),
-                    ))
-            : null,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
-        ),
-        children: !appStorageEnabled || snapshot == null
-            ? _buildFallbackSections(
-                s: s,
-                watch: watch,
-                appStorageEnabled: appStorageEnabled,
-                connected: connected,
-                isCalculating: isCalculating,
-                refreshDeviceInfo: refreshDeviceInfo,
-              )
-            : _buildSnapshotSections(
-                s: s,
-                locale: locale,
-                watch: watch,
-                snapshot: snapshot,
-                appCatalog: slice.appCatalog,
-                connected: connected,
-                isCalculating: isCalculating,
-              ),
-      ),
+    return IosSubpageScaffold(
+      title: s.storage,
+      previousPageTitle: widget.previousPageTitle ?? s.general,
+      trailing: appStorageEnabled
+          ? (refreshing || slice.loading
+                ? const CupertinoActivityIndicator()
+                : CupertinoButton(
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size.square(44),
+                    onPressed: canRefresh ? () => _triggerRefresh() : null,
+                    child: Icon(
+                      CupertinoIcons.refresh,
+                      color: canRefresh
+                          ? IosColors.systemOrange
+                          : IosColors.systemGray2,
+                    ),
+                  ))
+          : null,
+      children: !appStorageEnabled || snapshot == null
+          ? _buildFallbackSections(
+              s: s,
+              data: slice.fallbackTelemetry ?? const WatchTelemetry(),
+              appStorageEnabled: appStorageEnabled,
+              connected: connected,
+              isCalculating: isCalculating,
+              statusMessage: statusMessage,
+              refreshDeviceInfo: refreshDeviceInfo,
+            )
+          : _buildSnapshotSections(
+              s: s,
+              locale: locale,
+              slice: slice,
+              snapshot: snapshot,
+              isCalculating: isCalculating,
+              statusMessage: statusMessage,
+            ),
     );
   }
 

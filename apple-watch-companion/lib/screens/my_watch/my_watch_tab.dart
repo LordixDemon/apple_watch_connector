@@ -5,6 +5,7 @@ import '../../l10n/strings.dart';
 import '../../models/native_face_collection.dart';
 import '../../models/phone_find_state.dart';
 import '../../models/watch_connection_state.dart';
+import '../../models/watch_features.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/native_face_options.dart';
@@ -33,6 +34,23 @@ typedef _MyWatchSlice = ({
   String? selectedFaceId,
   NativeWatchFace? selectedFace,
   bool updateBadge,
+});
+
+typedef _MyWatchConnectionSlice = ({
+  bool connected,
+  bool hasPair,
+  bool bridgeAvailable,
+  String pairId,
+  String modelName,
+  String productType,
+  WatchFeatures features,
+  bool setupRunning,
+  bool pinRequired,
+  bool needsWatchConfirmation,
+  int installedAppCount,
+  bool appleAccountSignedIn,
+  bool appleAccountHasPendingPrompt,
+  int walletPassCount,
 });
 
 class MyWatchTab extends StatefulWidget {
@@ -137,16 +155,35 @@ class _MyWatchTabState extends State<MyWatchTab> {
             (phase == 'AVAILABLE' || phase == 'PREPARED'),
       );
     });
-    final connection = context
-        .select<WatchConnectionProvider, WatchConnectionState>((c) => c.state);
+    final conn = context
+        .select<WatchConnectionProvider, _MyWatchConnectionSlice>(
+          (c) => (
+            connected: c.state.connected,
+            hasPair: c.state.hasPair,
+            bridgeAvailable: c.state.bridgeAvailable,
+            pairId: c.state.pairId,
+            modelName: c.state.modelName,
+            productType: c.state.productType,
+            features: c.state.features,
+            setupRunning: c.state.setupRunning,
+            pinRequired: c.state.pinRequired,
+            needsWatchConfirmation: c.state.needsWatchConfirmation,
+            installedAppCount: c.state.watchApps.installedCount,
+            appleAccountSignedIn:
+                c.state.watchAppleAccount.appleAccountSignedIn,
+            appleAccountHasPendingPrompt:
+                c.state.watchAppleAccount.appleAccountHasPendingPrompt,
+            walletPassCount: c.state.watchWallet.passCount,
+          ),
+        );
+    final connection = context.read<WatchConnectionProvider>().state;
 
     final cachedFaces = slice.cachedFaceCollection;
     final allowCachedFaces =
         cachedFaces != null &&
-        (!connection.bridgeAvailable ||
-            (connection.hasPair &&
-                (connection.pairId.isEmpty ||
-                    connection.pairId == cachedFaces.pair)));
+        (!conn.bridgeAvailable ||
+            (conn.hasPair &&
+                (conn.pairId.isEmpty || conn.pairId == cachedFaces.pair)));
     final visibleCachedFaces = allowCachedFaces ? cachedFaces : null;
     final activeFacePreview = _buildActiveFacePreview(
       context,
@@ -155,23 +192,21 @@ class _MyWatchTabState extends State<MyWatchTab> {
     );
 
     final showPhoneFindBanner =
-        connection.features.phoneFind &&
+        conn.features.phoneFind &&
         (slice.phoneFind.active ||
             (slice.phoneFind.available && !slice.phoneFind.flashPermission));
 
     final showConnectionCard =
-        !connection.connected ||
-        !connection.hasPair ||
-        !connection.bridgeAvailable ||
-        connection.setupRunning ||
-        connection.pinRequired ||
-        connection.needsWatchConfirmation;
+        !conn.connected ||
+        !conn.hasPair ||
+        !conn.bridgeAvailable ||
+        conn.setupRunning ||
+        conn.pinRequired ||
+        conn.needsWatchConfirmation;
 
     final headerTitle =
-        connection.connected &&
-            connection.hasPair &&
-            connection.modelName.isNotEmpty
-        ? connection.modelName
+        conn.connected && conn.hasPair && conn.modelName.isNotEmpty
+        ? conn.modelName
         : s.myWatch;
 
     final validBattery =
@@ -198,7 +233,7 @@ class _MyWatchTabState extends State<MyWatchTab> {
               label: s.allWatches,
               onPressed: () => _openConnection(context),
             ),
-            trailing: connection.connected && validBattery
+            trailing: conn.connected && validBattery
                 ? MyWatchHeaderBatteryBadge(
                     level: slice.batteryLevel!,
                     charging: slice.isCharging == true,
@@ -206,7 +241,7 @@ class _MyWatchTabState extends State<MyWatchTab> {
                   )
                 : null,
           ),
-          if (slice.isConnected && connection.features.telemetry)
+          if (slice.isConnected && conn.features.telemetry)
             CupertinoSliverRefreshControl(
               onRefresh: () async {
                 final watch = context.read<WatchProvider>();
@@ -228,14 +263,19 @@ class _MyWatchTabState extends State<MyWatchTab> {
                     padding: const EdgeInsets.symmetric(
                       horizontal: CompanionSpacing.pageInset,
                     ),
-                    child: WatchConnectionCard(
-                      state: connection,
-                      showChevron: true,
-                      activeFacePreview: activeFacePreview,
-                      batteryLevel: slice.batteryLevel,
-                      isCharging: slice.isCharging,
-                      onTap: () => _openConnection(context),
-                    ),
+                    child:
+                        Selector<WatchConnectionProvider, WatchConnectionState>(
+                          selector: (_, c) => c.state,
+                          builder: (context, cardState, _) =>
+                              WatchConnectionCard(
+                                state: cardState,
+                                showChevron: true,
+                                activeFacePreview: activeFacePreview,
+                                batteryLevel: slice.batteryLevel,
+                                isCharging: slice.isCharging,
+                                onTap: () => _openConnection(context),
+                              ),
+                        ),
                   ),
                 ],
                 // iOS 26.2 inline "Search Settings" rounded pill (`44 pt` height).
@@ -270,13 +310,13 @@ class _MyWatchTabState extends State<MyWatchTab> {
                           .read<WatchProvider>()
                           .requestPhoneFlashPermission(),
                     ),
-                  if (connection.features.nativeFaces)
+                  if (conn.features.nativeFaces)
                     NativeFaceCollectionPanel(
                       faceTitle: nativeFaceTitle,
                       openFace: (face) => _openFace(context, face),
                       controller: slice.nativeFaces,
                       cachedCollection: visibleCachedFaces,
-                      productType: connection.productType,
+                      productType: conn.productType,
                       monogramText: context
                           .read<WatchProvider>()
                           .monogramSync

@@ -8402,7 +8402,7 @@ abstract class AppLocalizations {
   /// No description provided for @appleAccountCompanionSection.
   ///
   /// In en, this message translates to:
-  /// **'COMPANION APPLE ACCOUNT'**
+  /// **'Companion Apple Account'**
   String get appleAccountCompanionSection;
 
   /// No description provided for @appleAccountCompanionFooter.
@@ -8510,19 +8510,19 @@ abstract class AppLocalizations {
   /// No description provided for @appleAccountTokenReadinessSection.
   ///
   /// In en, this message translates to:
-  /// **'VAULT TOKEN READINESS'**
+  /// **'Vault Token Readiness'**
   String get appleAccountTokenReadinessSection;
 
   /// No description provided for @appleAccountTokenMediaPurchases.
   ///
   /// In en, this message translates to:
-  /// **'Media & Purchases (PET)'**
+  /// **'Media & Purchases'**
   String get appleAccountTokenMediaPurchases;
 
   /// No description provided for @appleAccountTokenICloud.
   ///
   /// In en, this message translates to:
-  /// **'iCloud (PLT + idmsdata)'**
+  /// **'iCloud'**
   String get appleAccountTokenICloud;
 
   /// No description provided for @appleAccountTokenPassbook.
@@ -8636,7 +8636,7 @@ abstract class AppLocalizations {
   /// No description provided for @appleAccountWatchSection.
   ///
   /// In en, this message translates to:
-  /// **'APPLE WATCH ACCOUNTS'**
+  /// **'Apple Watch Accounts'**
   String get appleAccountWatchSection;
 
   /// No description provided for @appleAccountWatchConnectHint.
@@ -8672,13 +8672,13 @@ abstract class AppLocalizations {
   /// No description provided for @appleAccountWatchHardwareSection.
   ///
   /// In en, this message translates to:
-  /// **'WATCH HARDWARE READINESS'**
+  /// **'Watch Hardware Readiness'**
   String get appleAccountWatchHardwareSection;
 
   /// No description provided for @appleAccountWatchAkDeviceRow.
   ///
   /// In en, this message translates to:
-  /// **'Watch Identity (AKDevice)'**
+  /// **'Watch Identity'**
   String get appleAccountWatchAkDeviceRow;
 
   /// No description provided for @appleAccountWatchHardwareAnisetteRow.
@@ -8834,7 +8834,7 @@ abstract class AppLocalizations {
   /// No description provided for @walletPassesSectionTitle.
   ///
   /// In en, this message translates to:
-  /// **'WALLET PASSES (.PKPASS)'**
+  /// **'Wallet Passes (.pkpass)'**
   String get walletPassesSectionTitle;
 
   /// No description provided for @walletPassesSectionFooter.
@@ -9020,7 +9020,7 @@ abstract class AppLocalizations {
   /// No description provided for @walletReadinessSectionTitle.
   ///
   /// In en, this message translates to:
-  /// **'AUTONOMOUS APPLE PAY READINESS'**
+  /// **'Autonomous Apple Pay Readiness'**
   String get walletReadinessSectionTitle;
 
   /// No description provided for @walletReadinessSectionFooter.
@@ -9164,7 +9164,7 @@ abstract class AppLocalizations {
   /// No description provided for @walletAddCardGuideTitle.
   ///
   /// In en, this message translates to:
-  /// **'ADD A PAYMENT CARD ON APPLE WATCH'**
+  /// **'Add a Payment Card on Apple Watch'**
   String get walletAddCardGuideTitle;
 
   /// No description provided for @walletAddCardGuideSteps.
@@ -9176,7 +9176,7 @@ abstract class AppLocalizations {
   /// No description provided for @appStoreReadinessSectionTitle.
   ///
   /// In en, this message translates to:
-  /// **'ON-WATCH APP STORE READINESS'**
+  /// **'On-Watch App Store Readiness'**
   String get appStoreReadinessSectionTitle;
 
   /// No description provided for @appStoreReadinessSectionFooter.
@@ -9202,6 +9202,132 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Sign in required'**
   String get appStoreReadinessAccountMissing;
+
+  /// No description provided for @watchReadinessCommandQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Readiness check started.'**
+  String get watchReadinessCommandQueued;
+
+  /// No description provided for @watchReadinessCommandUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Readiness service is unavailable.'**
+  String get watchReadinessCommandUnavailable;
+
+  /// No description provided for @watchReadinessCommandRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'Readiness check failed ({code}).'**
+  String watchReadinessCommandRejected(String code);
+
+  /// No description provided for @appleAccountEmailRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your Apple Account email.'**
+  String get appleAccountEmailRequired;
+
+  /// No description provided for @appleAccountPasswordRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter your Apple Account password.'**
+  String get appleAccountPasswordRequired;
+
+  /// No description provided for @walletPassFileTooLarge.
+  ///
+  /// In en, this message translates to:
+  /// **'This pass file is too large (maximum 8 MiB).'**
+  String get walletPassFileTooLarge;
+
+  /// No description provided for @walletPassFileEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected pass file is empty.'**
+  String get walletPassFileEmpty;
+
+  /// No description provided for @walletPassFileInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'The selected file is not a valid Apple Wallet pass (.pkpass).'**
+  String get walletPassFileInvalid;
+
+  /// No description provided for @appleErrorWatchNotConnected.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch is not connected.'**
+  String get appleErrorWatchNotConnected;
+
+  /// No description provided for @appleErrorSessionMismatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch session changed. Please try again.'**
+  String get appleErrorSessionMismatch;
+
+  /// No description provided for @appleErrorInvalidAnisetteUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid HTTPS Anisette server URL.'**
+  String get appleErrorInvalidAnisetteUrl;
+
+  /// No description provided for @appleErrorRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'Too many requests. Wait a moment and try again.'**
+  String get appleErrorRateLimited;
+
+  /// No description provided for @appleErrorBusy.
+  ///
+  /// In en, this message translates to:
+  /// **'Another operation is already in progress. Please wait.'**
+  String get appleErrorBusy;
+
+  /// No description provided for @appleErrorWalletSyncTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Wallet sync with Apple Watch timed out.'**
+  String get appleErrorWalletSyncTimeout;
+
+  /// No description provided for @appleErrorInvalidCredentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Incorrect Apple Account email or password.'**
+  String get appleErrorInvalidCredentials;
+
+  /// No description provided for @appleErrorNetworkFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Network request failed. Check your connection and try again.'**
+  String get appleErrorNetworkFailed;
+
+  /// No description provided for @appStoreReadinessVaultOnly.
+  ///
+  /// In en, this message translates to:
+  /// **'Ready to sync to Watch'**
+  String get appStoreReadinessVaultOnly;
+
+  /// No description provided for @appleAccountAuthTypeHsa2.
+  ///
+  /// In en, this message translates to:
+  /// **'Two-Factor Authentication'**
+  String get appleAccountAuthTypeHsa2;
+
+  /// No description provided for @appleAccountAuthTypeHsa1.
+  ///
+  /// In en, this message translates to:
+  /// **'Two-Step Verification'**
+  String get appleAccountAuthTypeHsa1;
+
+  /// No description provided for @appleAccountAuthTypeSa.
+  ///
+  /// In en, this message translates to:
+  /// **'Standard Password'**
+  String get appleAccountAuthTypeSa;
+
+  /// No description provided for @appleAccountAuthTypeManaged.
+  ///
+  /// In en, this message translates to:
+  /// **'Managed Apple Account'**
+  String get appleAccountAuthTypeManaged;
 }
 
 class _AppLocalizationsDelegate

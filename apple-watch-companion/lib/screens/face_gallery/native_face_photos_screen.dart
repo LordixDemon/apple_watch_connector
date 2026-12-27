@@ -11,6 +11,7 @@ import '../../services/native_face_photos.dart';
 import '../../services/native_photo_crop.dart';
 import '../../services/watch_face_files.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_filled_button.dart';
 import '../../widgets/ios_nav_bar.dart';
 import 'native_face_editor_screen.dart';
 import 'native_face_presentation.dart';
@@ -419,7 +420,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
                 ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: CupertinoButton.filled(
+                child: IosFilledButton(
                   borderRadius: BorderRadius.circular(14),
                   padding: const EdgeInsets.symmetric(
                     vertical: 14,
@@ -494,7 +495,7 @@ class _NativeFacePhotosScreenState extends State<NativeFacePhotosScreen> {
                 ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: CupertinoButton.filled(
+                child: IosFilledButton(
                   borderRadius: BorderRadius.circular(14),
                   padding: const EdgeInsets.symmetric(
                     vertical: 15,

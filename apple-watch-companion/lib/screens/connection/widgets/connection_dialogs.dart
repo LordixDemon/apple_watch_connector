@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import '../../../l10n/strings.dart';
 import '../../../models/watch_connection_state.dart';
 import '../../../theme/ios_colors.dart';
+import '../../../widgets/ios_form_controls.dart';
 
 /// Shared confirmation and feedback dialogs for WatchConnectionScreen.
 Future<bool?> showOpticalRecognitionDialog(
@@ -249,6 +250,12 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
             key: const ValueKey('wifi-ssid-field'),
             controller: _ssidController,
             placeholder: s.wifiSsidPlaceholder,
+            placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
+              fontSize: 15,
+            ),
+            style: const TextStyle(color: IosColors.label, fontSize: 15),
+            decoration: iosTextFieldDecoration(),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             autocorrect: false,
             enableSuggestions: false,
             textInputAction: TextInputAction.next,
@@ -259,6 +266,12 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
             key: const ValueKey('wifi-password-field'),
             controller: _passwordController,
             placeholder: s.wifiPasswordPlaceholder,
+            placeholderStyle: iosTextFieldPlaceholderStyle.copyWith(
+              fontSize: 15,
+            ),
+            style: const TextStyle(color: IosColors.label, fontSize: 15),
+            decoration: iosTextFieldDecoration(),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             obscureText: _obscurePassword,
             autocorrect: false,
             enableSuggestions: false,
@@ -267,7 +280,7 @@ class _WifiCredentialsDialogState extends State<_WifiCredentialsDialog> {
             onChanged: (_) => _clearError(),
             suffix: CupertinoButton(
               padding: const EdgeInsets.symmetric(horizontal: 8),
-              minimumSize: const Size(28, 28),
+              minimumSize: const Size.square(44),
               onPressed: () =>
                   setState(() => _obscurePassword = !_obscurePassword),
               child: Icon(

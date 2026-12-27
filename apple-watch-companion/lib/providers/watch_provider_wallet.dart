@@ -39,14 +39,9 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
   void _abortActiveWalletUpload({required bool resetSessionRefs}) {
     if (_watchWalletLocalUpload.isBusy ||
         _watchWalletLocalUpload.stage == WatchWalletLocalUploadStage.queued) {
-      _walletUploadGeneration++;
-      _walletUploadCancelled = true;
-      final staleUploadId = _activeWalletUploadId;
-      _activeWalletUploadId = null;
-      if (resetSessionRefs) {
-        _walletUploadPair = null;
-        _walletUploadEpoch = null;
-      }
+      final staleUploadId = _walletUploadGuard.abort(
+        resetSessionRefs: resetSessionRefs,
+      );
       if (staleUploadId != null) {
         unawaited(_bridge.cancelWatchWalletPassUpload(staleUploadId));
       }
@@ -55,12 +50,7 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
   }
 
   void _clearWatchWalletCache() {
-    _walletUploadGeneration++;
-    _walletUploadCancelled = true;
-    final staleUploadId = _activeWalletUploadId;
-    _activeWalletUploadId = null;
-    _walletUploadPair = null;
-    _walletUploadEpoch = null;
+    final staleUploadId = _walletUploadGuard.abort(resetSessionRefs: true);
     if (staleUploadId != null) {
       unawaited(_bridge.cancelWatchWalletPassUpload(staleUploadId));
     }
@@ -82,20 +72,16 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
       onClear: _clearWatchWalletCache,
       hasExtraStateToClear: () =>
           _watchWalletLocalUpload.stage != WatchWalletLocalUploadStage.idle ||
-          _walletUploadPair != null,
-      hasExtraPairMismatch: (currentPair) =>
-          _walletUploadPair != null && currentPair != _walletUploadPair,
+          _walletUploadGuard.hasSession,
+      hasExtraPairMismatch: _walletUploadGuard.hasPairMismatch,
       onDisconnected: () {
         _abortActiveWalletUpload(resetSessionRefs: true);
       },
       onConnectedPreCheck: () {
         final activeEpoch = _activeWalletSession()?.epoch;
-        if (activeEpoch != null &&
-            _walletUploadEpoch != null &&
-            activeEpoch != _walletUploadEpoch) {
+        if (_walletUploadGuard.hasEpochMismatch(activeEpoch)) {
           _abortActiveWalletUpload(resetSessionRefs: false);
-          _walletUploadPair = null;
-          _walletUploadEpoch = null;
+          _walletUploadGuard.clearSessionRefs();
         }
       },
       extraAutoFetchTrigger: () =>
@@ -170,8 +156,7 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
                     WatchWalletLocalUploadStage.queued &&
                 !effective.syncPhase.isActive) {
               _watchWalletLocalUpload = const WatchWalletLocalUploadState();
-              _walletUploadPair = null;
-              _walletUploadEpoch = null;
+              _walletUploadGuard.clearSessionRefs();
             }
           },
         ),
@@ -235,15 +220,14 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
     return (pair: pair, epoch: epoch);
   }
 
-  bool _isWalletUploadActive(int uploadGen, String pairId, String epoch) {
-    if (_disposed ||
-        _walletUploadCancelled ||
-        uploadGen != _walletUploadGeneration) {
-      return false;
-    }
-    final active = _activeWalletSession();
-    return active != null && active.pair == pairId && active.epoch == epoch;
-  }
+  bool _isWalletUploadActive(int uploadGen, String pairId, String epoch) =>
+      _walletUploadGuard.isActive(
+        disposed: _disposed,
+        uploadGen: uploadGen,
+        activeSession: _activeWalletSession(),
+        pairId: pairId,
+        epoch: epoch,
+      );
 
   void _setWalletLocalUploadState(WatchWalletLocalUploadState next) {
     if (_disposed || _watchWalletLocalUpload == next) return;
@@ -613,10 +597,7 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
       );
     }
 
-    final uploadGen = ++_walletUploadGeneration;
-    _walletUploadCancelled = false;
-    _walletUploadPair = session.pair;
-    _walletUploadEpoch = session.epoch;
+    final uploadGen = _walletUploadGuard.begin(session);
     _watchWalletCache.requested = true;
 
     String? uploadId;
@@ -697,7 +678,7 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
               actualLength: actualLength,
               onUploadStarted: (startedId) {
                 uploadId = startedId;
-                _activeWalletUploadId = startedId;
+                _walletUploadGuard.setActiveUploadId(startedId);
               },
             );
       queued = result.queued;
@@ -743,12 +724,9 @@ mixin _WatchProviderWalletMixin on _WatchProviderBase {
         errorCode: 'UNAVAILABLE',
       );
     } finally {
-      if (_activeWalletUploadId == uploadId) {
-        _activeWalletUploadId = null;
-      }
-      if (!queued && uploadGen == _walletUploadGeneration) {
-        _walletUploadPair = null;
-        _walletUploadEpoch = null;
+      _walletUploadGuard.clearActiveUploadIdIf(uploadId);
+      if (!queued && uploadGen == _walletUploadGuard.generation) {
+        _walletUploadGuard.clearSessionRefs();
         if (_watchWalletLocalUpload.isBusy) {
           _setWalletLocalUploadState(
             WatchWalletLocalUploadState(

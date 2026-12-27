@@ -3,7 +3,6 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_app_install.dart';
-import '../../models/watch_connection_state.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/watch_face_files.dart';
@@ -11,8 +10,7 @@ import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
 import 'provisioning_profiles_screen.dart';
 import 'watch_app_ui_helpers.dart';
 
@@ -22,6 +20,8 @@ typedef _InstallSlice = ({
   bool loading,
   WatchAppInstallMetadata metadata,
 });
+
+typedef _InstallConnectionSlice = ({bool connected, bool appInstaller});
 
 class WatchAppInstallerScreen extends StatefulWidget {
   final String? previousPageTitle;
@@ -349,9 +349,13 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
               if ((live?.errorCode ?? local.errorCode) != null) ...[
                 const SizedBox(height: 4),
                 Text(
-                  s.watchAppInstallerErrorCode(
-                    live?.errorCode ?? local.errorCode!,
-                  ),
+                  localizeWatchAccountOrWalletError(
+                        live?.errorCode ?? local.errorCode,
+                        s,
+                      ) ??
+                      s.watchAppInstallerErrorCode(
+                        live?.errorCode ?? local.errorCode!,
+                      ),
                   style: const TextStyle(
                     color: IosColors.secondaryLabel,
                     fontSize: 12.5,
@@ -376,6 +380,7 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
                 child: CupertinoButton(
                   key: const ValueKey('watch_app_installer_cancel_button'),
                   padding: const EdgeInsets.symmetric(vertical: 10),
+                  minimumSize: const Size(44, 44),
                   color: IosColors.systemRed.withValues(alpha: 0.16),
                   borderRadius: BorderRadius.circular(12),
                   onPressed: _cancelInstall,
@@ -403,6 +408,7 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
     required String? version,
     required WatchAppProfileUdidStatus? udid,
   }) {
+    final udidBadge = udid != null ? _udidBadge(s, udid) : null;
     return IosListSection(
       header: s.watchAppInstallerSummaryHeader,
       children: [
@@ -424,23 +430,12 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
             trailingText: version,
             showChevron: false,
           ),
-        if (udid != null)
-          Builder(
-            builder: (_) {
-              final (label, color) = _udidBadge(s, udid);
-              return IosListTile(
-                title: s.watchAppInstallerUdidStatusLabel,
-                showChevron: false,
-                trailing: Text(
-                  label,
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              );
-            },
+        if (udidBadge != null)
+          IosListTile(
+            title: s.watchAppInstallerUdidStatusLabel,
+            showChevron: false,
+            trailingText: udidBadge.$1,
+            trailingTextColor: udidBadge.$2,
           ),
       ],
     );
@@ -449,8 +444,13 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
-    final connection = context
-        .select<WatchConnectionProvider, WatchConnectionState>((c) => c.state);
+    final conn = context
+        .select<WatchConnectionProvider, _InstallConnectionSlice>(
+          (c) => (
+            connected: c.state.connected,
+            appInstaller: c.state.features.appInstaller,
+          ),
+        );
     final slice = context.select<WatchProvider, _InstallSlice>(
       (p) => (
         state: p.watchAppInstallState,
@@ -460,7 +460,7 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
       ),
     );
 
-    final connected = connection.connected;
+    final connected = conn.connected;
     final live = slice.state;
     final local = slice.localUpload;
     final watchActive = live != null && live.live && live.phase.isActive;
@@ -469,7 +469,7 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
     final localActive = localBusy || localQueued;
     final canPick =
         connected &&
-        connection.features.appInstaller &&
+        conn.appInstaller &&
         !_picking &&
         !localActive &&
         !watchActive;
@@ -521,101 +521,82 @@ class _WatchAppInstallerScreenState extends State<WatchAppInstallerScreen> {
     final isSuccess =
         !localActive && live?.phase == WatchAppInstallPhase.completed;
 
-    final int bytesSent = localActive ? local.bytesSent : (live?.bytesSent ?? 0);
+    final int bytesSent = localActive
+        ? local.bytesSent
+        : (live?.bytesSent ?? 0);
     final int totalBytes = localActive
         ? local.totalBytes
         : (live?.totalBytes ?? local.totalBytes);
 
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
-
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.watchAppInstallerTitle,
-        previousPageTitle: widget.previousPageTitle ?? s.installedAppsTitle,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
+    return IosSubpageScaffold(
+      title: s.watchAppInstallerTitle,
+      previousPageTitle: widget.previousPageTitle ?? s.installedAppsTitle,
+      children: [
+        if (!connected)
+          WatchStatusBanner.offline(text: s.watchAppInstallerConnectRequired),
+        if (_pickerError != null)
+          WatchStatusBanner.feedback(text: _pickerError!, isError: true),
+        IosListSection(
+          footer: s.watchAppInstallerPickFooter,
+          children: [
+            IosListTile(
+              key: const ValueKey('watch_app_installer_pick_button'),
+              icon: CupertinoIcons.arrow_down_doc_fill,
+              iconBackgroundColor: IosColors.systemOrange,
+              title: s.watchAppInstallerPickButton,
+              showChevron: false,
+              enabled: canPick,
+              trailing: _picking
+                  ? const CupertinoActivityIndicator(radius: 9)
+                  : null,
+              onTap: canPick ? _pickAndInstall : null,
+            ),
+          ],
         ),
-        children: [
-          if (!connected)
-            WatchStatusBanner(
-              icon: CupertinoIcons.wifi_slash,
-              tint: IosColors.systemOrange,
-              text: s.watchAppInstallerConnectRequired,
-            ),
-          if (_pickerError != null)
-            WatchStatusBanner(
-              icon: CupertinoIcons.exclamationmark_triangle_fill,
-              tint: IosColors.systemRed,
-              text: _pickerError!,
-              borderColor: IosColors.systemRed.withValues(alpha: 0.45),
-              textColor: IosColors.systemRed,
-            ),
-          IosListSection(
-            footer: s.watchAppInstallerPickFooter,
-            children: [
-              IosListTile(
-                key: const ValueKey('watch_app_installer_pick_button'),
-                icon: CupertinoIcons.arrow_down_doc_fill,
-                iconBackgroundColor: IosColors.systemOrange,
-                title: s.watchAppInstallerPickButton,
-                showChevron: false,
-                enabled: canPick,
-                trailing: _picking
-                    ? const CupertinoActivityIndicator(radius: 9)
-                    : null,
-                onTap: canPick ? _pickAndInstall : null,
-              ),
-            ],
+        if (showProgressCard)
+          _buildProgressCard(
+            s,
+            local: local,
+            live: live,
+            localBusy: localBusy,
+            localActive: localActive,
+            watchActive: watchActive,
+            canCancel: canCancel,
+            stageText: stageText,
+            progressValue: progressValue,
+            isIndeterminate: isIndeterminate,
+            isFailure: isFailure,
+            isSuccess: isSuccess,
+            bytesSent: bytesSent,
+            totalBytes: totalBytes,
           ),
-          if (showProgressCard)
-            _buildProgressCard(
-              s,
-              local: local,
-              live: live,
-              localBusy: localBusy,
-              localActive: localActive,
-              watchActive: watchActive,
-              canCancel: canCancel,
-              stageText: stageText,
-              progressValue: progressValue,
-              isIndeterminate: isIndeterminate,
-              isFailure: isFailure,
-              isSuccess: isSuccess,
-              bytesSent: bytesSent,
-              totalBytes: totalBytes,
-            ),
-          if (showSummary)
-            _buildSummarySection(
-              s,
-              bundleId: summaryBundleId,
-              displayName: summaryDisplayName,
-              version: summaryVersion,
-              udid: summaryUdid,
-            ),
-          IosListSection(
-            children: [
-              IosListTile(
-                key: const ValueKey('watch_app_installer_profiles_link'),
-                icon: CupertinoIcons.doc_checkmark_fill,
-                iconBackgroundColor: IosColors.systemIndigo,
-                title: s.watchProfilesTitle,
-                onTap: () => Navigator.of(context).push(
-                  CupertinoPageRoute<void>(
-                    builder: (_) => ProvisioningProfilesScreen(
-                      previousPageTitle: s.watchAppInstallerTitle,
-                      files: _files,
-                    ),
+        if (showSummary)
+          _buildSummarySection(
+            s,
+            bundleId: summaryBundleId,
+            displayName: summaryDisplayName,
+            version: summaryVersion,
+            udid: summaryUdid,
+          ),
+        IosListSection(
+          children: [
+            IosListTile(
+              key: const ValueKey('watch_app_installer_profiles_link'),
+              icon: CupertinoIcons.doc_checkmark_fill,
+              iconBackgroundColor: IosColors.systemIndigo,
+              title: s.watchProfilesTitle,
+              onTap: () => Navigator.of(context).push(
+                CupertinoPageRoute<void>(
+                  builder: (_) => ProvisioningProfilesScreen(
+                    previousPageTitle: s.watchAppInstallerTitle,
+                    files: _files,
                   ),
                 ),
               ),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

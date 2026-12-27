@@ -175,7 +175,7 @@ class MyWatchSettingsGroups extends StatelessWidget {
                 IosListTile(
                   key: const ValueKey('my_watch_wallet_row'),
                   icon: CupertinoIcons.creditcard_fill,
-                  iconBackgroundColor: const Color(0xFF3A3A3C),
+                  iconBackgroundColor: IosColors.systemGray4,
                   title: s.walletAndApplePayTitle,
                   trailingText: connection.watchWallet.passCount > 0
                       ? '${connection.watchWallet.passCount}'
@@ -191,7 +191,9 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   icon: CupertinoIcons.gear_alt_fill,
                   iconBackgroundColor: IosColors.systemGray,
                   title: s.general,
-                  trailing: updateBadge ? const MyWatchUpdateCountBadge() : null,
+                  trailing: updateBadge
+                      ? const MyWatchUpdateCountBadge()
+                      : null,
                   onTap: () => onPushScreen(const GeneralSettingsScreen()),
                 ),
               if (connection.features.watchSettings)
@@ -291,7 +293,10 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
       (
         title: s.allWatches,
         keywords:
-            'watch pair bluetooth wifi connect disconnect unpair часы пара',
+            'watch pair bluetooth wifi connect disconnect unpair '
+            'часы пара подключение отключить разорвать '
+            '워치 페어링 블루투스 와이파이 연결 해제 '
+            '手表 配对 蓝牙 无线局域网 连接 断开 取消配对',
         icon: CupertinoIcons.link,
         color: IosColors.systemOrange,
         onTap: onOpenConnection,
@@ -308,7 +313,9 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
       if (connection.features.nativeFaces)
         (
           title: s.myFaces,
-          keywords: 'faces циферблаты edit reorder delete',
+          keywords:
+              'faces edit reorder delete циферблаты редактировать порядок удалить '
+              '워치 페이스 시계 편집 순서 삭제 表盘 编辑 排序 删除',
           icon: CupertinoIcons.square_grid_2x2_fill,
           color: IosColors.systemOrange,
           onTap: onOpenFaceLibrary,
@@ -317,7 +324,9 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           !connection.features.nativeFaces)
         (
           title: s.myFaces,
-          keywords: 'faces циферблаты select add switch',
+          keywords:
+              'faces select add switch циферблаты выбрать добавить переключить '
+              '워치 페이스 시계 선택 추가 전환 表盘 选择 添加 切换',
           icon: CupertinoIcons.square_grid_2x2_fill,
           color: IosColors.systemOrange,
           onTap: () => onPushScreen(const DesktopFacesScreen()),
@@ -346,7 +355,11 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
       if (connection.features.phoneServices)
         (
           title: s.phoneServices,
-          keywords: 'phone calls sms messages contacts recents',
+          keywords:
+              'phone calls sms messages contacts recents '
+              'телефон звонки вызовы смс сообщения контакты недавние '
+              '전화 통화 문자 메시지 연락처 최근 통화 '
+              '电话 通话 短信 信息 联系人 最近通话',
           icon: CupertinoIcons.phone_fill,
           color: IosColors.systemGreen,
           onTap: () => onPushScreen(const PhoneServicesScreen()),
@@ -355,7 +368,10 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
         (
           title: s.activityHealth,
           keywords:
-              'health fitness rings heart sleep ecg workouts здоровье фитнес пульс сон',
+              'health fitness rings heart sleep ecg workouts '
+              'здоровье фитнес кольца пульс сон экг тренировки '
+              '건강 피트니스 활동 링 심박수 수면 심전도 운동 '
+              '健康 健身 活动圆环 心率 睡眠 心电图 体能训练',
           icon: CupertinoIcons.heart_fill,
           color: IosColors.activityRed,
           onTap: () => onPushScreen(const HealthActivityScreen()),
@@ -454,7 +470,7 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
               '지갑 애플 페이 패스 카드 탑승권 티켓 결제 준비 '
               '钱包 苹果支付 卡包 凭证 登机牌 门票 卡片 支付 就绪',
           icon: CupertinoIcons.creditcard_fill,
-          color: const Color(0xFF3A3A3C),
+          color: IosColors.systemGray4,
           onTap: () => onPushScreen(const WalletAndApplePayScreen()),
         ),
       if (connection.features.watchSettings ||
@@ -478,7 +494,11 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
         ),
         (
           title: s.about,
-          keywords: 'about model serial mac wifi seid об устройстве о часах',
+          keywords:
+              'about model serial mac wifi seid '
+              'об устройстве о часах модель серийный номер '
+              '정보 모델 일련번호 맥 와이파이 '
+              '关于本机 关于手表 型号 序列号',
           icon: CupertinoIcons.info_circle_fill,
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const AboutDeviceScreen()),
@@ -558,10 +578,10 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
         (
           title: s.appStoreTitle,
           keywords:
-              'app store automatic downloads updates '
-              'автоматические загрузки обновления приложения '
-              '앱 스토어 자동 다운로드 업데이트 '
-              '应用商店 自动下载 自动更新',
+              'app store automatic downloads updates readiness account relay endpoints '
+              'автоматические загрузки обновления приложения готовность аккаунт ретранслятор '
+              '앱 스토어 자동 다운로드 업데이트 준비 계정 릴레이 '
+              '应用商店 自动下载 自动更新 就绪 账户 中继',
           icon: CupertinoIcons.bag_fill,
           color: IosColors.systemBlue,
           onTap: () => onPushScreen(const AppStoreScreen()),
@@ -569,7 +589,9 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
       if (connection.features.softwareUpdates)
         (
           title: s.softwareUpdate,
-          keywords: 'software update watchos ota обновление по',
+          keywords:
+              'software update watchos ota обновление по прошивка '
+              '소프트웨어 업데이트 워치os 软件更新 系统更新',
           icon: CupertinoIcons.arrow_down_circle_fill,
           color: IosColors.systemIndigo,
           onTap: () => onPushScreen(const SoftwareUpdateScreen()),
@@ -586,7 +608,9 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
         ),
       (
         title: s.watchDiagnostics,
-        keywords: 'diagnostics logs bridge hal диагностика журнал',
+        keywords:
+            'diagnostics logs bridge hal диагностика журнал логи мост '
+            '진단 로그 브리지 诊断 日志 桥接',
         icon: CupertinoIcons.waveform_path_ecg,
         color: IosColors.systemGreen,
         onTap: () => onPushScreen(const WatchDiagnosticsScreen()),

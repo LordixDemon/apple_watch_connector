@@ -3,15 +3,15 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_app_catalog.dart';
-import '../../models/watch_connection_state.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_filled_button.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import 'provisioning_profiles_screen.dart';
 import 'watch_app_detail_screen.dart';
 import 'watch_app_installer_screen.dart';
@@ -22,6 +22,15 @@ typedef _WatchAppsSlice = ({
   WatchAppCatalog? catalog,
   bool loading,
   WatchAppsMetadata metadata,
+});
+
+typedef _InstalledAppsConnectionSlice = ({
+  bool connected,
+  bool appInstaller,
+  bool watchConnectivity,
+  int profilesCount,
+  int wcPendingCount,
+  int wcBindingCount,
 });
 
 class InstalledAppsScreen extends StatefulWidget {
@@ -35,73 +44,74 @@ class InstalledAppsScreen extends StatefulWidget {
 
 class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
   final TextEditingController _searchController = TextEditingController();
-  StreamSubscription<Map<String, dynamic>>? _opSub;
+  late final WatchOperationTracker _refreshTracker;
+  late final WatchOperationTracker _installTracker;
   WatchConnectionProvider? _connectionProvider;
-  bool _wasConnected = false;
   String _query = '';
-  bool _refreshing = false;
-  String? _refreshRequestId;
-  bool _refreshSilentReceipt = false;
   String? _installingBundleId;
-  String? _installRequestId;
-  String? _statusMessage;
-  bool _statusIsError = false;
-
-  bool get _hasVisiblePendingRequest =>
-      _installRequestId != null ||
-      (_refreshRequestId != null && !_refreshSilentReceipt);
+  bool _installBannerPrimary = false;
 
   @override
   void initState() {
     super.initState();
     final provider = context.read<WatchProvider>();
     _connectionProvider = context.read<WatchConnectionProvider>();
-    _wasConnected = _connectionProvider!.state.connected;
+    _refreshTracker = WatchOperationTracker(
+      stream: provider.operationStatusStream,
+      completeOnAppAck: false,
+      handleUnknownAsFailure: false,
+      onConfirmed: () {
+        if (mounted) {
+          unawaited(context.read<WatchProvider>().getWatchApps(force: true));
+        }
+      },
+    )..addListener(_onRefreshTrackerChanged);
+    _installTracker = WatchOperationTracker(
+      stream: provider.operationStatusStream,
+      completeOnAppAck: false,
+      handleUnknownAsFailure: false,
+      onConfirmed: () {
+        if (mounted) {
+          unawaited(context.read<WatchProvider>().getWatchApps(force: true));
+        }
+      },
+    )..addListener(_onInstallTrackerChanged);
     _connectionProvider!.addListener(_handleConnectionChanged);
-    _opSub = provider.operationStatusStream.listen(_handleOperationStatus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_initialLoad());
     });
   }
 
+  void _onRefreshTrackerChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onInstallTrackerChanged() {
+    if (!_installTracker.isBusy && _installingBundleId != null) {
+      _installingBundleId = null;
+    }
+    if (mounted) setState(() {});
+  }
+
   void _handleConnectionChanged() {
     if (!mounted) return;
     final connected = _connectionProvider?.state.connected ?? false;
-    final dropped = _wasConnected && !connected;
-    _wasConnected = connected;
     if (!connected) {
-      final hadPending =
-          _refreshing ||
-          _refreshRequestId != null ||
-          _refreshSilentReceipt ||
-          _installingBundleId != null ||
-          _installRequestId != null;
-      if (dropped || hadPending) {
-        final hadVisiblePending =
-            _hasVisiblePendingRequest ||
-            _installingBundleId != null ||
-            (_refreshing && !_refreshSilentReceipt);
-        if (hadPending) {
-          setState(() {
-            _refreshing = false;
-            _refreshRequestId = null;
-            _refreshSilentReceipt = false;
-            _installingBundleId = null;
-            _installRequestId = null;
-            if (hadVisiblePending) {
-              _statusMessage = null;
-              _statusIsError = false;
-            }
-          });
-        }
+      _refreshTracker.reset(clearStatus: false);
+      _installTracker.reset(clearStatus: false);
+      if (_installingBundleId != null) {
+        setState(() => _installingBundleId = null);
       }
     }
   }
 
   Future<void> _initialLoad() async {
     final provider = context.read<WatchProvider>();
-    final wasConnected = context.read<WatchConnectionProvider>().state.connected;
+    final wasConnected = context
+        .read<WatchConnectionProvider>()
+        .state
+        .connected;
     await provider.getWatchApps(force: true);
     if (!mounted) return;
     final connected = context.read<WatchConnectionProvider>().state.connected;
@@ -115,171 +125,50 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
     }
   }
 
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted) return;
-    final requestId = event['requestId'];
-    if (requestId is! String) return;
-    final isRefresh =
-        _refreshRequestId != null && requestId == _refreshRequestId;
-    final isInstall =
-        _installRequestId != null && requestId == _installRequestId;
-    if (!isRefresh && !isInstall) return;
-    final status = event['status'];
-    if (status is! String) return;
-    final s = Strings.of(context);
-    final silent = isRefresh && _refreshSilentReceipt;
-
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-      case 'APP_ACK_RECEIVED':
-        if (!silent) {
-          setState(() {
-            _statusMessage = s.watchAppsStatusQueued;
-            _statusIsError = false;
-          });
-        }
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          if (isRefresh) {
-            _refreshRequestId = null;
-            _refreshing = false;
-            _refreshSilentReceipt = false;
-          }
-          if (isInstall) {
-            _installRequestId = null;
-            _installingBundleId = null;
-          }
-          if (!silent) {
-            _statusMessage = s.watchAppsStatusConfirmed;
-            _statusIsError = false;
-          }
-        });
-        unawaited(context.read<WatchProvider>().getWatchApps(force: true));
-      case 'REJECTED':
-        setState(() {
-          if (isRefresh) {
-            _refreshRequestId = null;
-            _refreshing = false;
-            _refreshSilentReceipt = false;
-          }
-          if (isInstall) {
-            _installRequestId = null;
-            _installingBundleId = null;
-          }
-          if (!silent) {
-            _statusMessage = s.watchAppsStatusRejected;
-            _statusIsError = true;
-          }
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-        setState(() {
-          if (isRefresh) {
-            _refreshRequestId = null;
-            _refreshing = false;
-            _refreshSilentReceipt = false;
-          }
-          if (isInstall) {
-            _installRequestId = null;
-            _installingBundleId = null;
-          }
-          if (!silent) {
-            _statusMessage = s.watchAppsStatusFailed;
-            _statusIsError = true;
-          }
-        });
-    }
-  }
-
   Future<void> _triggerRefresh({bool silentReceipt = false}) async {
-    if (_refreshing) return;
+    if (_refreshTracker.isBusy) return;
     final provider = context.read<WatchProvider>();
-    final s = Strings.of(context);
-    setState(() {
-      _refreshing = true;
-      _refreshRequestId = null;
-      _refreshSilentReceipt = silentReceipt;
-      if (!silentReceipt) {
-        _statusMessage = null;
-        _statusIsError = false;
-      }
-    });
+    if (!silentReceipt) {
+      _installBannerPrimary = false;
+    }
+    _refreshTracker.beginSubmit(silent: silentReceipt);
     final receipt = await provider.refreshWatchApps();
     if (!mounted) return;
     if (!context.read<WatchConnectionProvider>().state.connected) {
-      setState(() {
-        _refreshing = false;
-        _refreshRequestId = null;
-        _refreshSilentReceipt = false;
-      });
+      _refreshTracker.reset(clearStatus: true);
       return;
     }
+    _refreshTracker.attachReceipt((
+      status: receipt.status,
+      requestId: receipt.requestId,
+    ));
     if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _refreshRequestId = receipt.requestId;
-        if (!silentReceipt) {
-          _statusMessage = s.watchAppsStatusQueued;
-          _statusIsError = false;
-        }
-      });
       await provider.getWatchApps(force: true);
-      if (mounted && _refreshRequestId == null) {
-        setState(() {
-          _refreshing = false;
-          _refreshSilentReceipt = false;
-        });
-      }
-      return;
     }
-    setState(() {
-      _refreshing = false;
-      _refreshRequestId = null;
-      _refreshSilentReceipt = false;
-      if (!silentReceipt) {
-        _statusIsError = true;
-        _statusMessage = receipt.status == 'REJECTED'
-            ? s.watchAppsStatusRejected
-            : s.watchAppsStatusUnavailable;
-      }
-    });
   }
 
   Future<void> _installSystemApp(WatchAppInfo app) async {
-    if (_installingBundleId != null) return;
+    if (_installingBundleId != null || _installTracker.isBusy) return;
     final provider = context.read<WatchProvider>();
-    final s = Strings.of(context);
     setState(() {
       _installingBundleId = app.bundleId;
-      _installRequestId = null;
-      _statusMessage = null;
-      _statusIsError = false;
+      _installBannerPrimary = true;
     });
+    _installTracker.beginSubmit();
     final receipt = await provider.installSystemWatchApp(app.bundleId);
     if (!mounted) return;
     if (!context.read<WatchConnectionProvider>().state.connected) {
-      setState(() {
-        _installingBundleId = null;
-        _installRequestId = null;
-      });
-      return;
-    }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _installRequestId = receipt.requestId;
-        _statusMessage = s.watchAppsStatusQueued;
-        _statusIsError = false;
-      });
-      return;
-    }
-    setState(() {
       _installingBundleId = null;
-      _installRequestId = null;
-      _statusIsError = true;
-      _statusMessage = receipt.status == 'REJECTED'
-          ? s.watchAppsStatusRejected
-          : s.watchAppsStatusUnavailable;
-    });
+      _installTracker.reset(clearStatus: true);
+      return;
+    }
+    _installTracker.attachReceipt((
+      status: receipt.status,
+      requestId: receipt.requestId,
+    ));
+    if (!_installTracker.isBusy && _installingBundleId != null) {
+      setState(() => _installingBundleId = null);
+    }
   }
 
   void _openDetail(WatchAppInfo app) {
@@ -294,7 +183,10 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
   @override
   void dispose() {
     _connectionProvider?.removeListener(_handleConnectionChanged);
-    unawaited(_opSub?.cancel());
+    _refreshTracker.removeListener(_onRefreshTrackerChanged);
+    _installTracker.removeListener(_onInstallTrackerChanged);
+    _refreshTracker.dispose();
+    _installTracker.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -358,37 +250,28 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
     required bool connected,
     required WatchAppCatalog? catalog,
     required bool isHydrating,
+    required WatchOperationTracker? activeBannerTracker,
+    required String? statusMessage,
   }) {
     return [
-      if (_statusMessage != null)
-        WatchStatusBanner(
-          icon: _statusIsError
-              ? CupertinoIcons.exclamationmark_triangle_fill
-              : CupertinoIcons.checkmark_circle_fill,
-          tint: _statusIsError ? IosColors.systemRed : IosColors.systemGreen,
-          text: _statusMessage!,
-          leading: _hasVisiblePendingRequest
-              ? const CupertinoActivityIndicator(radius: 8)
-              : null,
+      if (statusMessage != null && activeBannerTracker != null)
+        WatchStatusBanner.feedback(
+          text: statusMessage,
+          isError: activeBannerTracker.isError,
+          pending: activeBannerTracker.isPending,
         ),
       if (!connected && catalog != null)
-        WatchStatusBanner(
-          icon: CupertinoIcons.wifi_slash,
-          tint: IosColors.systemOrange,
-          text: s.watchAppsOfflineBanner,
-        ),
+        WatchStatusBanner.offline(text: s.watchAppsOfflineBanner),
       if (isHydrating)
-        WatchStatusBanner(
-          icon: CupertinoIcons.arrow_2_circlepath,
-          tint: IosColors.systemBlue,
+        WatchStatusBanner.feedback(
           text: s.watchAppsHydratingBanner,
-          leading: const CupertinoActivityIndicator(radius: 8),
+          isError: false,
+          pending: true,
         ),
-      if (catalog?.lastError != null && _statusMessage == null)
-        WatchStatusBanner(
-          icon: CupertinoIcons.exclamationmark_triangle_fill,
-          tint: IosColors.systemRed,
+      if (catalog?.lastError != null && statusMessage == null)
+        WatchStatusBanner.feedback(
           text: s.watchAppsStatusFailedCode('${catalog!.lastError!.code}'),
+          isError: true,
         ),
     ];
   }
@@ -396,10 +279,10 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
   List<Widget> _buildEcosystemShortcuts(
     BuildContext context,
     AppLocalizations s,
-    WatchConnectionState connection,
+    _InstalledAppsConnectionSlice conn,
   ) {
     return [
-      if (connection.features.appInstaller)
+      if (conn.appInstaller)
         IosListSection(
           header: s.watchAppInstallerSectionHeader,
           children: [
@@ -421,8 +304,8 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
               icon: CupertinoIcons.doc_checkmark_fill,
               iconBackgroundColor: IosColors.systemIndigo,
               title: s.watchProfilesTitle,
-              trailingText: connection.watchProfiles.count > 0
-                  ? '${connection.watchProfiles.count}'
+              trailingText: conn.profilesCount > 0
+                  ? '${conn.profilesCount}'
                   : null,
               onTap: () => Navigator.of(context).push(
                 CupertinoPageRoute<void>(
@@ -434,7 +317,7 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
             ),
           ],
         ),
-      if (connection.features.watchConnectivity)
+      if (conn.watchConnectivity)
         IosListSection(
           header: s.watchConnectivitySectionHeader,
           children: [
@@ -443,12 +326,9 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
               icon: CupertinoIcons.antenna_radiowaves_left_right,
               iconBackgroundColor: IosColors.systemTeal,
               title: s.watchConnectivityTitle,
-              trailingText:
-                  connection.watchConnectivity.pendingApprovalCount > 0
-                  ? '${connection.watchConnectivity.pendingApprovalCount}'
-                  : (connection.watchConnectivity.bindingCount > 0
-                        ? '${connection.watchConnectivity.bindingCount}'
-                        : null),
+              trailingText: conn.wcPendingCount > 0
+                  ? '${conn.wcPendingCount}'
+                  : (conn.wcBindingCount > 0 ? '${conn.wcBindingCount}' : null),
               onTap: () => Navigator.of(context).push(
                 CupertinoPageRoute<void>(
                   builder: (_) => WatchConnectivityScreen(
@@ -506,7 +386,7 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
               ),
               if (connected) ...[
                 const SizedBox(height: 16),
-                CupertinoButton.filled(
+                IosFilledButton(
                   onPressed: canRefresh ? () => _triggerRefresh() : null,
                   child: Text(s.watchAppsRefreshButton),
                 ),
@@ -593,8 +473,17 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final locale = Localizations.localeOf(context);
-    final connection = context
-        .select<WatchConnectionProvider, WatchConnectionState>((c) => c.state);
+    final conn = context
+        .select<WatchConnectionProvider, _InstalledAppsConnectionSlice>(
+          (c) => (
+            connected: c.state.connected,
+            appInstaller: c.state.features.appInstaller,
+            watchConnectivity: c.state.features.watchConnectivity,
+            profilesCount: c.state.watchProfiles.count,
+            wcPendingCount: c.state.watchConnectivity.pendingApprovalCount,
+            wcBindingCount: c.state.watchConnectivity.bindingCount,
+          ),
+        );
     final slice = context.select<WatchProvider, _WatchAppsSlice>(
       (p) => (
         catalog: p.watchAppCatalog,
@@ -604,14 +493,15 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
     );
 
     final catalog = slice.catalog;
-    final connected = connection.connected;
+    final connected = conn.connected;
+    final refreshing = _refreshTracker.isBusy;
     final isHydrating =
         connected &&
         (slice.loading ||
             catalog == null ||
             !catalog.live ||
             !catalog.complete ||
-            (_refreshing && !catalog.removabilityObserved));
+            (refreshing && !catalog.removabilityObserved));
     final normalizedQuery = _query.trim().toLowerCase();
     final hasAnyApps =
         catalog != null &&
@@ -646,57 +536,68 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
             locale,
           );
 
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
-    final canRefresh = connected && !_refreshing;
+    final messages = WatchOperationMessages(
+      queued: s.watchAppsStatusQueued,
+      confirmed: s.watchAppsStatusConfirmed,
+      rejected: s.watchAppsStatusRejected,
+      failed: s.watchAppsStatusFailed,
+      unavailable: s.watchAppsStatusUnavailable,
+    );
+    final primaryTracker = _installBannerPrimary
+        ? (_installTracker.showBanner
+              ? _installTracker
+              : (_refreshTracker.showBanner ? _refreshTracker : null))
+        : (_refreshTracker.showBanner
+              ? _refreshTracker
+              : (_installTracker.showBanner ? _installTracker : null));
+    final statusMessage = primaryTracker != null
+        ? messages.textFor(primaryTracker.phase)
+        : null;
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.installedAppsTitle,
-        previousPageTitle: widget.previousPageTitle ?? s.myWatch,
-        trailing: _refreshing || slice.loading
-            ? const CupertinoActivityIndicator()
-            : CupertinoButton(
-                padding: EdgeInsets.zero,
-                onPressed: canRefresh ? () => _triggerRefresh() : null,
-                child: Icon(
-                  CupertinoIcons.refresh,
-                  color: canRefresh
-                      ? IosColors.systemOrange
-                      : IosColors.systemGray2,
-                ),
+    final canRefresh = connected && !refreshing;
+
+    return IosSubpageScaffold(
+      title: s.installedAppsTitle,
+      previousPageTitle: widget.previousPageTitle ?? s.myWatch,
+      trailing: refreshing || slice.loading
+          ? const CupertinoActivityIndicator()
+          : CupertinoButton(
+              padding: EdgeInsets.zero,
+              minimumSize: const Size.square(44),
+              onPressed: canRefresh ? () => _triggerRefresh() : null,
+              child: Icon(
+                CupertinoIcons.refresh,
+                color: canRefresh
+                    ? IosColors.systemOrange
+                    : IosColors.systemGray2,
               ),
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
+            ),
+      children: [
+        if (hasAnyApps) _buildSearchField(s),
+        ..._buildStatusBanners(
+          s,
+          connected: connected,
+          catalog: catalog,
+          isHydrating: isHydrating,
+          activeBannerTracker: primaryTracker,
+          statusMessage: statusMessage,
         ),
-        children: [
-          if (hasAnyApps) _buildSearchField(s),
-          ..._buildStatusBanners(
-            s,
-            connected: connected,
-            catalog: catalog,
-            isHydrating: isHydrating,
-          ),
-          if (normalizedQuery.isEmpty)
-            ..._buildEcosystemShortcuts(context, s, connection),
-          ..._buildAppSections(
-            context,
-            s,
-            locale,
-            connected: connected,
-            canRefresh: canRefresh,
-            isHydrating: isHydrating,
-            hasAnyApps: hasAnyApps,
-            catalog: catalog,
-            userApps: userApps,
-            builtInApps: builtInApps,
-            availableSystemApps: availableSystemApps,
-          ),
-        ],
-      ),
+        if (normalizedQuery.isEmpty)
+          ..._buildEcosystemShortcuts(context, s, conn),
+        ..._buildAppSections(
+          context,
+          s,
+          locale,
+          connected: connected,
+          canRefresh: canRefresh,
+          isHydrating: isHydrating,
+          hasAnyApps: hasAnyApps,
+          catalog: catalog,
+          userApps: userApps,
+          builtInApps: builtInApps,
+          availableSystemApps: availableSystemApps,
+        ),
+      ],
     );
   }
 
@@ -717,8 +618,8 @@ class _InstalledAppsScreenState extends State<InstalledAppsScreen> {
         _installingBundleId == null;
     if (!canInstall) return null;
     return CupertinoButton(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-      minimumSize: const Size(64, 30),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      minimumSize: const Size(64, 44),
       color: IosColors.systemOrange.withValues(alpha: 0.18),
       borderRadius: BorderRadius.circular(15),
       onPressed: () => _installSystemApp(app),

@@ -99,7 +99,7 @@ mixin BridgeAccountCommands on BridgeCommands {
     final mode = normalizeAppleAccountAnisetteMode(anisetteMode);
     if (trimmedId.isEmpty ||
         password.isEmpty ||
-        BridgeCommands._controlCharsPattern.hasMatch(trimmedId) ||
+        kWatchControlCharsPattern.hasMatch(trimmedId) ||
         mode == null) {
       return const AppleAccountCommandReceipt(
         status: 'REJECTED',
@@ -274,8 +274,7 @@ mixin BridgeAccountCommands on BridgeCommands {
     String? pairId,
     String? epoch,
   }) async {
-    if (!BridgeCommands._uuidPattern.hasMatch(promptIdn) ||
-        credential.isEmpty) {
+    if (!kWatchLowerUuidPattern.hasMatch(promptIdn) || credential.isEmpty) {
       return const AppleAccountCommandReceipt(
         status: 'REJECTED',
         accepted: false,
@@ -301,7 +300,7 @@ mixin BridgeAccountCommands on BridgeCommands {
     String? pairId,
     String? epoch,
   }) {
-    if (!BridgeCommands._uuidPattern.hasMatch(promptIdn)) {
+    if (!kWatchLowerUuidPattern.hasMatch(promptIdn)) {
       return Future.value(
         const AppleAccountCommandReceipt(
           status: 'REJECTED',

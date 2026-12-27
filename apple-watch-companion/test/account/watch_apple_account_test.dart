@@ -174,20 +174,26 @@ void main() {
 
   group('Models, validators, and WatchFeatures', () {
     test('validators enforce strict https URLs and 6-digit codes', () {
-      expect(isValidCompanionAnisetteUrl('https://anisette.example.com'), isTrue);
+      expect(
+        isValidCompanionAnisetteUrl('https://anisette.example.com'),
+        isTrue,
+      );
       expect(
         isValidCompanionAnisetteUrl('https://anisette.example.com:8443/v3'),
         isTrue,
       );
-      expect(isValidCompanionAnisetteUrl('http://anisette.example.com'), isFalse);
-      expect(isValidCompanionAnisetteUrl('https://user:pass@example.com'), isFalse);
+      expect(
+        isValidCompanionAnisetteUrl('http://anisette.example.com'),
+        isFalse,
+      );
+      expect(
+        isValidCompanionAnisetteUrl('https://user:pass@example.com'),
+        isFalse,
+      );
       expect(isValidCompanionAnisetteUrl('https://example.com/#frag'), isFalse);
       expect(isValidCompanionAnisetteUrl('https://example.com/\nfoo'), isFalse);
       expect(isValidCompanionAnisetteUrl('https://'), isFalse);
-      expect(
-        isValidCompanionAnisetteUrl('https://${'a' * 250}.com'),
-        isFalse,
-      );
+      expect(isValidCompanionAnisetteUrl('https://${'a' * 250}.com'), isFalse);
 
       expect(isValidSixDigitCode('012345'), isTrue);
       expect(isValidSixDigitCode('12345'), isFalse);
@@ -390,7 +396,10 @@ void main() {
         final sent = api.commands.lastWhere(
           (c) => c['method'] == 'appleAccountBeginSignIn',
         );
-        expect(sent['appleIdB64'], base64Encode(utf8.encode('user@example.com')));
+        expect(
+          sent['appleIdB64'],
+          base64Encode(utf8.encode('user@example.com')),
+        );
         expect(sent['passwordB64'], base64Encode(utf8.encode('hunter2')));
         expect(sent.containsKey('appleIdUtf8'), isFalse);
         expect(sent.containsKey('passwordUtf8'), isFalse);
@@ -426,10 +435,7 @@ void main() {
             if (method == 'appleAccountBeginSignIn') {
               capturedAppleIdRef = args?['appleIdUtf8'] as Uint8List?;
               capturedPasswordRef = args?['passwordUtf8'] as Uint8List?;
-              expect(
-                utf8.decode(capturedAppleIdRef!),
-                'alice@example.com',
-              );
+              expect(utf8.decode(capturedAppleIdRef!), 'alice@example.com');
               expect(utf8.decode(capturedPasswordRef!), 's3cr3t!');
               return {'status': 'QUEUED', 'accepted': true};
             }
@@ -528,7 +534,10 @@ void main() {
         obs.disconnectLocally();
         expect(obs.watchAppleAccount.appleAccountSignedIn, isTrue);
         expect(obs.watchAppleAccount.appleAccountRevision, 2);
-        expect(obs.watchAppleAccount.appleAccountPhase, AppleAccountAuthPhase.signedIn);
+        expect(
+          obs.watchAppleAccount.appleAccountPhase,
+          AppleAccountAuthPhase.signedIn,
+        );
         expect(obs.watchAppleAccount.appleAccountHasPendingPrompt, isFalse);
         expect(obs.watchAppleAccount.watchAccountsObserved, isFalse);
         expect(obs.watchAppleAccount.watchAccountSyncObserved, isFalse);
@@ -803,10 +812,7 @@ void main() {
               args: args != null ? Map<String, dynamic>.from(args) : null,
             ));
             if (method == 'getAppleAccountState') {
-              return {
-                'status': 'OK',
-                'appleAccount': companionStatus,
-              };
+              return {'status': 'OK', 'appleAccount': companionStatus};
             }
             if (method == 'getWatchAccounts') {
               return {
@@ -879,11 +885,25 @@ void main() {
         }
 
         // Active Watch prompt respond & cancel.
-        await tapScrolled(const ValueKey('apple_account_prompt_respond_button'));
+        await tapScrolled(
+          const ValueKey('apple_account_prompt_respond_button'),
+        );
+        // M8: Submit stays disabled while one-time secret field is empty.
+        expect(
+          tester
+              .widget<CupertinoDialogAction>(
+                find.byKey(
+                  const ValueKey('apple_account_prompt_credential_submit'),
+                ),
+              )
+              .onPressed,
+          isNull,
+        );
         await tester.enterText(
           find.byKey(const ValueKey('apple_account_prompt_credential_field')),
           'prompt-pass',
         );
+        await tester.pump();
         await tester.tap(
           find.byKey(const ValueKey('apple_account_prompt_credential_submit')),
         );
@@ -952,10 +972,19 @@ void main() {
           find.byKey(const ValueKey('apple_account_raw_password_field')),
           findsOneWidget,
         );
+        expect(
+          tester
+              .widget<CupertinoDialogAction>(
+                find.byKey(const ValueKey('apple_account_raw_password_submit')),
+              )
+              .onPressed,
+          isNull,
+        );
         await tester.enterText(
           find.byKey(const ValueKey('apple_account_raw_password_field')),
           'one-time-icloud-pw',
         );
+        await tester.pump();
         await tester.tap(
           find.byKey(const ValueKey('apple_account_raw_password_submit')),
         );
@@ -1283,10 +1312,7 @@ void main() {
         await tester.testTextInput.receiveAction(TextInputAction.done);
         await tester.pumpAndSettle();
 
-        expect(
-          invoked.where((m) => m == 'appleAccountBeginSignIn'),
-          isEmpty,
-        );
+        expect(invoked.where((m) => m == 'appleAccountBeginSignIn'), isEmpty);
         final emailField = tester.widget<CupertinoTextField>(
           find.byKey(const ValueKey('apple_account_email_field')),
         );

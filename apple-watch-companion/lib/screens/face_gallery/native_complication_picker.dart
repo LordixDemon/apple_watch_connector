@@ -320,7 +320,7 @@ class _OffThumbnail extends StatelessWidget {
       width: 30,
       height: 30,
       decoration: BoxDecoration(
-        color: const Color(0xFF1C1C1E),
+        color: IosColors.secondarySystemBackground,
         shape: BoxShape.circle,
         border: Border.all(color: IosColors.separator, width: 0.5),
       ),
@@ -376,7 +376,7 @@ class _ComplicationThumbnail extends StatelessWidget {
       width: 30,
       height: 30,
       decoration: BoxDecoration(
-        color: const Color(0xFF2C2C2E),
+        color: IosColors.tertiarySystemBackground,
         shape: BoxShape.circle,
         border: Border.all(color: const Color(0x33FFFFFF), width: 0.5),
       ),

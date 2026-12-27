@@ -1,6 +1,7 @@
 import 'package:flutter/cupertino.dart';
 import '../../l10n/strings.dart';
 import '../../theme/ios_colors.dart';
+import '../ios_filled_button.dart';
 import 'health_primitives.dart';
 
 /// Empty state displayed when no Watch Health dashboard, legacy metrics, or sleep data exist yet.
@@ -45,7 +46,7 @@ class HealthEmptyState extends StatelessWidget {
             ),
             if (connected) ...[
               const SizedBox(height: 18),
-              CupertinoButton.filled(
+              IosFilledButton(
                 padding: const EdgeInsets.symmetric(
                   horizontal: 20,
                   vertical: 10,

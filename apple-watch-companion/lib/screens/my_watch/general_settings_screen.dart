@@ -8,18 +8,18 @@ import '../../models/watch_app_catalog.dart';
 import '../../models/watch_app_preferences.dart';
 import '../../models/watch_features.dart';
 import '../../providers/watch_provider.dart';
-import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import '../../widgets/watch_settings_controls.dart';
 import '../connection/watch_diagnostics_screen.dart';
 import 'about_device_screen.dart';
 import 'orientation_screen.dart';
 import 'software_update_screen.dart';
 import 'storage_screen.dart';
+import 'watch_app_ui_helpers.dart';
 
 typedef _GeneralSlice = ({
   NativeWatchSettings settings,
@@ -41,20 +41,14 @@ class GeneralSettingsScreen extends StatefulWidget {
 
 class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
     with WatchSettingsScreenControllerMixin<GeneralSettingsScreen> {
-  WatchProvider? _provider;
-  StreamSubscription<Map<String, dynamic>>? _opSub;
-  bool _prefSubmitting = false;
-  String? _prefRequestId;
-  ({String pair, String epoch})? _submittedPrefSession;
-  String? _prefStatusMessage;
-  bool _prefStatusIsError = false;
+  late final WatchAppPrefsCommandController _prefsController;
 
   @override
   void initState() {
     super.initState();
-    _provider = context.read<WatchProvider>();
-    _provider!.addListener(_handleSessionChanged);
-    _opSub = _provider!.operationStatusStream.listen(_handleOperationStatus);
+    _prefsController = WatchAppPrefsCommandController(
+      provider: context.read<WatchProvider>(),
+    )..addListener(_onPrefsControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final provider = context.read<WatchProvider>();
@@ -68,130 +62,12 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
     });
   }
 
-  bool _isActivePrefSession(
-    WatchProvider provider,
-    ({String pair, String epoch})? expected,
-  ) {
-    if (!provider.device.isConnected) return false;
-    final snap = provider.watchAppPrefsSnapshot;
-    if (snap == null || !snap.live) return false;
-    if (expected == null) return true;
-    final current = provider.activeWatchAppPrefsSession;
-    if (current != expected) return false;
-    return snap.pair == expected.pair && snap.epoch == expected.epoch;
+  void _onPrefsControllerChanged() {
+    if (mounted) setState(() {});
   }
 
-  void _handleSessionChanged() {
-    if (!mounted) return;
-    final provider = _provider;
-    if (provider == null) return;
-    if ((_prefSubmitting || _prefRequestId != null) &&
-        !_isActivePrefSession(provider, _submittedPrefSession)) {
-      setState(() {
-        _prefSubmitting = false;
-        _prefRequestId = null;
-        _submittedPrefSession = null;
-        _prefStatusMessage = null;
-        _prefStatusIsError = false;
-      });
-    }
-  }
-
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted || _prefRequestId == null) return;
-    if (event['requestId'] != _prefRequestId) return;
-    final status = event['status'];
-    if (status is! String) return;
-    final s = Strings.of(context);
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-        setState(() {
-          _prefStatusMessage = s.appPrefsStatusQueued;
-          _prefStatusIsError = false;
-        });
-      case 'APP_ACK_RECEIVED':
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          _prefRequestId = null;
-          _prefSubmitting = false;
-          _submittedPrefSession = null;
-          _prefStatusMessage = s.appPrefsStatusConfirmed;
-          _prefStatusIsError = false;
-        });
-        unawaited(
-          context.read<WatchProvider>().getWatchAppPreferences(force: true),
-        );
-      case 'REJECTED':
-        setState(() {
-          _prefRequestId = null;
-          _prefSubmitting = false;
-          _submittedPrefSession = null;
-          _prefStatusMessage = s.appPrefsStatusRejected;
-          _prefStatusIsError = true;
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-      case 'UNKNOWN':
-        setState(() {
-          _prefRequestId = null;
-          _prefSubmitting = false;
-          _submittedPrefSession = null;
-          _prefStatusMessage = s.appPrefsStatusFailed;
-          _prefStatusIsError = true;
-        });
-    }
-  }
-
-  Future<void> _submitPrefDelta(String? payloadJson) async {
-    if (_prefSubmitting || payloadJson == null) return;
-    final s = Strings.of(context);
-    final provider = context.read<WatchProvider>();
-    final snap = provider.watchAppPrefsSnapshot;
-    final submittedSession = provider.activeWatchAppPrefsSession;
-    if (snap == null ||
-        !snap.live ||
-        !snap.canEdit ||
-        submittedSession == null ||
-        !_isActivePrefSession(provider, submittedSession)) {
-      return;
-    }
-    setState(() {
-      _prefSubmitting = true;
-      _prefRequestId = null;
-      _submittedPrefSession = submittedSession;
-      _prefStatusMessage = null;
-      _prefStatusIsError = false;
-    });
-    final receipt = await provider.updateWatchAppPreferences(payloadJson);
-    if (!mounted) return;
-    if (!_isActivePrefSession(provider, submittedSession)) {
-      setState(() {
-        _prefSubmitting = false;
-        _prefRequestId = null;
-        _submittedPrefSession = null;
-        _prefStatusMessage = null;
-        _prefStatusIsError = false;
-      });
-      return;
-    }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _prefRequestId = receipt.requestId;
-        _prefStatusMessage = s.appPrefsStatusQueued;
-        _prefStatusIsError = false;
-      });
-      return;
-    }
-    setState(() {
-      _prefSubmitting = false;
-      _prefRequestId = null;
-      _submittedPrefSession = null;
-      _prefStatusIsError = true;
-      _prefStatusMessage = receipt.status == 'REJECTED'
-          ? s.appPrefsStatusRejected
-          : s.appPrefsStatusUnavailable;
-    });
+  Future<void> _submitPrefDelta(String? payloadJson) {
+    return _prefsController.submitDelta(payloadJson);
   }
 
   String _depthBehaviorLabel(AppLocalizations s, int behavior) =>
@@ -309,7 +185,9 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
           for (final bid in candidates.take(40))
             CupertinoActionSheetAction(
               onPressed: () => Navigator.of(sheetCtx).pop(bid),
-              child: Text(catalog?.findInstalled(bid)?.resolvedName(locale) ?? bid),
+              child: Text(
+                catalog?.findInstalled(bid)?.resolvedName(locale) ?? bid,
+              ),
             ),
         ],
         cancelButton: CupertinoActionSheetAction(
@@ -330,8 +208,8 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
 
   @override
   void dispose() {
-    _provider?.removeListener(_handleSessionChanged);
-    unawaited(_opSub?.cancel());
+    _prefsController.removeListener(_onPrefsControllerChanged);
+    _prefsController.dispose();
     super.dispose();
   }
 
@@ -363,7 +241,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
         prefs != null &&
         prefs.live &&
         prefs.canEdit &&
-        !_prefSubmitting;
+        !_prefsController.isBusy;
     final depth =
         prefs?.depthAutoLaunch ?? const WatchDepthAutoLaunchPreferences();
     final sting =
@@ -376,416 +254,369 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen>
         slice.notifications.available &&
         (slice.notifications.nowPlayingEnabled != null ||
             slice.notifications.weatherMapsCompass != null);
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
+    final prefMessages = WatchOperationMessages(
+      queued: s.appPrefsStatusQueued,
+      confirmed: s.appPrefsStatusConfirmed,
+      rejected: s.appPrefsStatusRejected,
+      failed: s.appPrefsStatusFailed,
+      unavailable: s.appPrefsStatusUnavailable,
+    );
+    final prefStatusMessage = _prefsController.showBanner
+        ? prefMessages.textFor(_prefsController.phase)
+        : null;
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.general,
-        previousPageTitle: s.myWatch,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
-        ),
-        children: [
-          IosListSection(
-            children: [
-              IosListTile(
-                title: s.about,
-                onTap: () {
-                  Navigator.of(context).push(
-                    CupertinoPageRoute(
-                      builder: (_) => const AboutDeviceScreen(),
-                    ),
-                  );
-                },
-              ),
-              if (softwareUpdatesAvailable)
-                IosListTile(
-                  title: s.softwareUpdate,
-                  trailing: slice.updateAvailable
-                      ? Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 22,
-                              height: 22,
-                              alignment: Alignment.center,
-                              decoration: const BoxDecoration(
-                                color: IosColors.systemRed,
-                                shape: BoxShape.circle,
-                              ),
-                              child: const Text(
-                                '1',
-                                style: TextStyle(
-                                  color: CupertinoColors.white,
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            const Icon(
-                              CupertinoIcons.chevron_forward,
-                              color: IosColors.systemGray2,
-                              size: 14,
-                            ),
-                          ],
-                        )
-                      : null,
-                  onTap: () {
-                    Navigator.of(context).push(
-                      CupertinoPageRoute(
-                        builder: (_) => const SoftwareUpdateScreen(),
-                      ),
-                    );
-                  },
-                ),
-              if (telemetryAvailable || features.appStorage || !features.known)
-                IosListTile(
-                  title: s.storage,
-                  onTap: () {
-                    Navigator.of(context).push(
-                      CupertinoPageRoute(builder: (_) => const StorageScreen()),
-                    );
-                  },
-                ),
-            ],
-          ),
-          if (watchSettingsAvailable)
-            WatchSettingStatusBanner(
-              controller: watchSettingsController,
-              hasPair: slice.hasPair,
-              supported: watchSettingsAvailable,
-            ),
-          if (watchSettingsAvailable)
-            ListenableBuilder(
-              listenable: watchSettingsController,
-              builder: (context, _) {
-                final rightWrist = watchSettingsController.effectiveBool(
-                  NativeWatchSetting.rightWrist,
-                  slice.settings,
-                );
-                return IosListSection(
-                  children: [
-                    IosListTile(
-                      title: s.watchOrientationTitle,
-                      trailingText: switch (rightWrist) {
-                        true => s.rightWrist,
-                        false => s.leftWrist,
-                        null => s.notReceived,
-                      },
-                      onTap: () {
-                        Navigator.of(context).push(
-                          CupertinoPageRoute(
-                            builder: (_) => const OrientationScreen(),
-                          ),
-                        );
-                      },
-                    ),
-                  ],
+    return IosSubpageScaffold(
+      title: s.general,
+      previousPageTitle: s.myWatch,
+      children: [
+        IosListSection(
+          children: [
+            IosListTile(
+              title: s.about,
+              onTap: () {
+                Navigator.of(context).push(
+                  CupertinoPageRoute(builder: (_) => const AboutDeviceScreen()),
                 );
               },
             ),
-          if (showCompanionServices)
-            CompanionServicesSection(
-              nowPlayingEnabled: slice.notifications.nowPlayingEnabled,
-              weatherMapsCompass: slice.notifications.weatherMapsCompass,
-              setFeature: (mode, enabled) => context
-                  .read<WatchProvider>()
-                  .setNotificationRelay(enabled, mode: mode),
-            ),
-          if (watchSettingsAvailable) ...[
-            IosListSection(
-              footer: s.returnToClockFooter,
-              children: [
-                WatchSettingPickerRow<int>(
-                  setting: NativeWatchSetting.returnToClock,
-                  title: s.returnToClockTitle,
-                  sheetFooter: s.returnToClockFooter,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                  options: [
-                    WatchSettingOption(value: 5, title: s.returnToClockAlways),
-                    WatchSettingOption(
-                      value: 120,
-                      title: s.returnToClockAfter2Minutes,
-                    ),
-                    WatchSettingOption(
-                      value: 3600,
-                      title: s.returnToClockAfter1Hour,
-                    ),
-                    WatchSettingOption(
-                      value: -1,
-                      title: s.returnToClockPressCrown,
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            IosListSection(
-              header: s.generalAutoLaunchSection,
-              children: [
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.autoLaunchAudioApps,
-                  title: s.generalAutoLaunchAudioApps,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.autoLaunchPhone,
-                  title: s.generalAutoLaunchPhone,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-              ],
-            ),
-          ],
-          if (features.appLayout) ...[
-              if (_prefStatusMessage != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(
-                    CompanionSpacing.pageInset,
-                    8,
-                    CompanionSpacing.pageInset,
-                    8,
-                  ),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 12,
-                    ),
-                    decoration: BoxDecoration(
-                      color: IosColors.secondaryGroupedBackground,
-                      borderRadius: BorderRadius.circular(18),
-                      border: Border.all(
-                        color: IosColors.cardSpecularBorder,
-                        width: 0.5,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        if (_prefRequestId != null)
-                          const CupertinoActivityIndicator(radius: 8)
-                        else
-                          Icon(
-                            _prefStatusIsError
-                                ? CupertinoIcons.exclamationmark_triangle_fill
-                                : CupertinoIcons.checkmark_circle_fill,
-                            size: 18,
-                            color: _prefStatusIsError
-                                ? IosColors.systemRed
-                                : IosColors.systemGreen,
-                          ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            _prefStatusMessage!,
-                            style: const TextStyle(
-                              color: IosColors.secondaryLabel,
-                              fontSize: 13.5,
+            if (softwareUpdatesAvailable)
+              IosListTile(
+                title: s.softwareUpdate,
+                trailing: slice.updateAvailable
+                    ? Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 22,
+                            height: 22,
+                            alignment: Alignment.center,
+                            decoration: const BoxDecoration(
+                              color: IosColors.systemRed,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Text(
+                              '1',
+                              style: TextStyle(
+                                color: CupertinoColors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              IosListSection(
-                header: s.generalDepthAutoLaunchHeader,
-                children: [
-                  IosListTile(
-                    key: const ValueKey('general_depth_behavior'),
-                    title: s.generalDepthAutoLaunchBehavior,
-                    trailingText: _depthBehaviorLabel(s, depth.behavior),
-                    enabled: canEditPrefs,
-                    onTap: canEditPrefs
-                        ? () => unawaited(_pickDepthBehavior(depth))
-                        : null,
-                  ),
-                  if (depth.behavior == 1)
-                    IosListTile(
-                      key: const ValueKey('general_depth_app'),
-                      title: s.generalDepthSelectedApp,
-                      trailingText:
-                          slice.appCatalog
-                              ?.findInstalled(
-                                depth.bundleId ?? 'com.apple.Depth',
-                              )
-                              ?.resolvedName(locale) ??
-                          (depth.bundleId ?? 'com.apple.Depth'),
-                      enabled: canEditPrefs,
-                      onTap: canEditPrefs
-                          ? () => unawaited(
-                              _pickDepthApp(depth, slice.appCatalog, locale),
-                            )
-                          : null,
-                    ),
-                  IosListTile(
-                    key: const ValueKey('general_depth_threshold'),
-                    title: s.generalDepthThreshold,
-                    trailingText: _depthThresholdLabel(s, depth.threshold),
-                    enabled: canEditPrefs,
-                    onTap: canEditPrefs
-                        ? () => unawaited(_pickDepthThreshold(depth))
-                        : null,
-                  ),
-                ],
-              ),
-              IosListSection(
-                header: s.generalQuickSwitchHeader,
-                footer: s.generalQuickSwitchFooter,
-                children: [
-                  IosListTile(
-                    key: const ValueKey('general_sting_enabled'),
-                    title: s.generalQuickSwitchEnabled,
-                    showChevron: false,
-                    trailing: CupertinoSwitch(
-                      value: sting.enabled,
-                      activeTrackColor: IosColors.systemGreen,
-                      onChanged: canEditPrefs
-                          ? (v) => unawaited(
-                              _submitPrefDelta(
-                                WatchAppPreferencesSnapshot
-                                    .encodeStingQuickSwitchDelta(enabled: v),
-                              ),
-                            )
-                          : null,
-                    ),
-                  ),
-                  for (final actionKey in stingKeys)
-                    IosListTile(
-                      key: ValueKey('general_sting_action_$actionKey'),
-                      title: actionKey,
-                      showChevron: false,
-                      trailing: CupertinoSwitch(
-                        value: sting.actionAvailability[actionKey] == true,
-                        activeTrackColor: IosColors.systemGreen,
-                        onChanged: canEditPrefs && sting.enabled
-                            ? (v) => unawaited(
-                                _submitPrefDelta(
-                                  WatchAppPreferencesSnapshot
-                                      .encodeStingQuickSwitchDelta(
-                                        actionAvailability: {actionKey: v},
-                                      ),
-                                ),
-                              )
-                            : null,
-                      ),
-                    ),
-                ],
-              ),
-            ],
-          if (watchSettingsAvailable) ...[
-            IosListSection(
-              header: s.generalFeaturesSection,
-              children: [
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.nightstandMode,
-                  title: s.generalNightstandMode,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.enableScreenshots,
-                  title: s.generalEnableScreenshots,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.backgroundAppRefresh,
-                  title: s.generalBackgroundAppRefresh,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.handoffEnabled,
-                  title: s.generalHandoff,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-              ],
-            ),
-            IosListSection(
-              header: s.generalFocusSection,
-              children: [
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.mirrorDnd,
-                  title: s.generalMirrorDnd,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-                WatchSettingSwitchRow(
-                  setting: NativeWatchSetting.workoutDnd,
-                  title: s.generalWorkoutDnd,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                ),
-              ],
-            ),
-            IosListSection(
-              header: s.generalUnitsSection,
-              children: [
-                WatchSettingPickerRow<String>(
-                  setting: NativeWatchSetting.temperatureUnit,
-                  title: s.generalTemperatureUnit,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                  options: [
-                    WatchSettingOption(value: 'Celsius', title: s.unitCelsius),
-                    WatchSettingOption(
-                      value: 'Fahrenheit',
-                      title: s.unitFahrenheit,
-                    ),
-                  ],
-                ),
-                WatchSettingPickerRow<String>(
-                  setting: NativeWatchSetting.measurementSystem,
-                  title: s.generalMeasurementSystem,
-                  controller: watchSettingsController,
-                  settings: slice.settings,
-                  provider: provider,
-                  options: [
-                    WatchSettingOption(value: 'Metric', title: s.unitMetric),
-                    WatchSettingOption(value: 'US', title: s.unitUS),
-                    WatchSettingOption(value: 'UK', title: s.unitUK),
-                  ],
-                ),
-              ],
-            ),
-          ],
-          IosListSection(
-            children: [
-              _RestartWatchListTile(
-                connected: slice.connected,
-                onReboot: provider.rebootWatch,
-              ),
-              IosListTile(
-                title: s.watchDiagnostics,
+                          const SizedBox(width: 6),
+                          const Icon(
+                            CupertinoIcons.chevron_forward,
+                            color: IosColors.systemGray2,
+                            size: 14,
+                          ),
+                        ],
+                      )
+                    : null,
                 onTap: () {
                   Navigator.of(context).push(
                     CupertinoPageRoute(
-                      builder: (_) => const WatchDiagnosticsScreen(),
+                      builder: (_) => const SoftwareUpdateScreen(),
                     ),
                   );
                 },
+              ),
+            if (telemetryAvailable || features.appStorage || !features.known)
+              IosListTile(
+                title: s.storage,
+                onTap: () {
+                  Navigator.of(context).push(
+                    CupertinoPageRoute(builder: (_) => const StorageScreen()),
+                  );
+                },
+              ),
+          ],
+        ),
+        if (watchSettingsAvailable)
+          WatchSettingStatusBanner(
+            controller: watchSettingsController,
+            hasPair: slice.hasPair,
+            supported: watchSettingsAvailable,
+          ),
+        if (watchSettingsAvailable)
+          ListenableBuilder(
+            listenable: watchSettingsController,
+            builder: (context, _) {
+              final rightWrist = watchSettingsController.effectiveBool(
+                NativeWatchSetting.rightWrist,
+                slice.settings,
+              );
+              return IosListSection(
+                children: [
+                  IosListTile(
+                    title: s.watchOrientationTitle,
+                    trailingText: switch (rightWrist) {
+                      true => s.rightWrist,
+                      false => s.leftWrist,
+                      null => s.notReceived,
+                    },
+                    onTap: () {
+                      Navigator.of(context).push(
+                        CupertinoPageRoute(
+                          builder: (_) => const OrientationScreen(),
+                        ),
+                      );
+                    },
+                  ),
+                ],
+              );
+            },
+          ),
+        if (showCompanionServices)
+          CompanionServicesSection(
+            nowPlayingEnabled: slice.notifications.nowPlayingEnabled,
+            weatherMapsCompass: slice.notifications.weatherMapsCompass,
+            setFeature: (mode, enabled) => context
+                .read<WatchProvider>()
+                .setNotificationRelay(enabled, mode: mode),
+          ),
+        if (watchSettingsAvailable) ...[
+          IosListSection(
+            footer: s.returnToClockFooter,
+            children: [
+              WatchSettingPickerRow<int>(
+                setting: NativeWatchSetting.returnToClock,
+                title: s.returnToClockTitle,
+                sheetFooter: s.returnToClockFooter,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+                options: [
+                  WatchSettingOption(value: 5, title: s.returnToClockAlways),
+                  WatchSettingOption(
+                    value: 120,
+                    title: s.returnToClockAfter2Minutes,
+                  ),
+                  WatchSettingOption(
+                    value: 3600,
+                    title: s.returnToClockAfter1Hour,
+                  ),
+                  WatchSettingOption(
+                    value: -1,
+                    title: s.returnToClockPressCrown,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          IosListSection(
+            header: s.generalAutoLaunchSection,
+            children: [
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.autoLaunchAudioApps,
+                title: s.generalAutoLaunchAudioApps,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.autoLaunchPhone,
+                title: s.generalAutoLaunchPhone,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
               ),
             ],
           ),
         ],
-      ),
+        if (features.appLayout) ...[
+          if (prefStatusMessage != null)
+            WatchStatusBanner.feedback(
+              text: prefStatusMessage,
+              isError: _prefsController.isError,
+              pending: _prefsController.isPending,
+            ),
+          IosListSection(
+            header: s.generalDepthAutoLaunchHeader,
+            children: [
+              IosListTile(
+                key: const ValueKey('general_depth_behavior'),
+                title: s.generalDepthAutoLaunchBehavior,
+                trailingText: _depthBehaviorLabel(s, depth.behavior),
+                enabled: canEditPrefs,
+                onTap: canEditPrefs
+                    ? () => unawaited(_pickDepthBehavior(depth))
+                    : null,
+              ),
+              if (depth.behavior == 1)
+                IosListTile(
+                  key: const ValueKey('general_depth_app'),
+                  title: s.generalDepthSelectedApp,
+                  trailingText:
+                      slice.appCatalog
+                          ?.findInstalled(depth.bundleId ?? 'com.apple.Depth')
+                          ?.resolvedName(locale) ??
+                      (depth.bundleId ?? 'com.apple.Depth'),
+                  enabled: canEditPrefs,
+                  onTap: canEditPrefs
+                      ? () => unawaited(
+                          _pickDepthApp(depth, slice.appCatalog, locale),
+                        )
+                      : null,
+                ),
+              IosListTile(
+                key: const ValueKey('general_depth_threshold'),
+                title: s.generalDepthThreshold,
+                trailingText: _depthThresholdLabel(s, depth.threshold),
+                enabled: canEditPrefs,
+                onTap: canEditPrefs
+                    ? () => unawaited(_pickDepthThreshold(depth))
+                    : null,
+              ),
+            ],
+          ),
+          IosListSection(
+            header: s.generalQuickSwitchHeader,
+            footer: s.generalQuickSwitchFooter,
+            children: [
+              IosListTile(
+                key: const ValueKey('general_sting_enabled'),
+                title: s.generalQuickSwitchEnabled,
+                showChevron: false,
+                trailing: CupertinoSwitch(
+                  value: sting.enabled,
+                  activeTrackColor: IosColors.systemGreen,
+                  onChanged: canEditPrefs
+                      ? (v) => unawaited(
+                          _submitPrefDelta(
+                            WatchAppPreferencesSnapshot.encodeStingQuickSwitchDelta(
+                              enabled: v,
+                            ),
+                          ),
+                        )
+                      : null,
+                ),
+              ),
+              for (final actionKey in stingKeys)
+                IosListTile(
+                  key: ValueKey('general_sting_action_$actionKey'),
+                  title: actionKey,
+                  showChevron: false,
+                  trailing: CupertinoSwitch(
+                    value: sting.actionAvailability[actionKey] == true,
+                    activeTrackColor: IosColors.systemGreen,
+                    onChanged: canEditPrefs && sting.enabled
+                        ? (v) => unawaited(
+                            _submitPrefDelta(
+                              WatchAppPreferencesSnapshot.encodeStingQuickSwitchDelta(
+                                actionAvailability: {actionKey: v},
+                              ),
+                            ),
+                          )
+                        : null,
+                  ),
+                ),
+            ],
+          ),
+        ],
+        if (watchSettingsAvailable) ...[
+          IosListSection(
+            header: s.generalFeaturesSection,
+            children: [
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.nightstandMode,
+                title: s.generalNightstandMode,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.enableScreenshots,
+                title: s.generalEnableScreenshots,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.backgroundAppRefresh,
+                title: s.generalBackgroundAppRefresh,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.handoffEnabled,
+                title: s.generalHandoff,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+            ],
+          ),
+          IosListSection(
+            header: s.generalFocusSection,
+            children: [
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.mirrorDnd,
+                title: s.generalMirrorDnd,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+              WatchSettingSwitchRow(
+                setting: NativeWatchSetting.workoutDnd,
+                title: s.generalWorkoutDnd,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+              ),
+            ],
+          ),
+          IosListSection(
+            header: s.generalUnitsSection,
+            children: [
+              WatchSettingPickerRow<String>(
+                setting: NativeWatchSetting.temperatureUnit,
+                title: s.generalTemperatureUnit,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+                options: [
+                  WatchSettingOption(value: 'Celsius', title: s.unitCelsius),
+                  WatchSettingOption(
+                    value: 'Fahrenheit',
+                    title: s.unitFahrenheit,
+                  ),
+                ],
+              ),
+              WatchSettingPickerRow<String>(
+                setting: NativeWatchSetting.measurementSystem,
+                title: s.generalMeasurementSystem,
+                controller: watchSettingsController,
+                settings: slice.settings,
+                provider: provider,
+                options: [
+                  WatchSettingOption(value: 'Metric', title: s.unitMetric),
+                  WatchSettingOption(value: 'US', title: s.unitUS),
+                  WatchSettingOption(value: 'UK', title: s.unitUK),
+                ],
+              ),
+            ],
+          ),
+        ],
+        IosListSection(
+          children: [
+            _RestartWatchListTile(
+              connected: slice.connected,
+              onReboot: provider.rebootWatch,
+            ),
+            IosListTile(
+              title: s.watchDiagnostics,
+              onTap: () {
+                Navigator.of(context).push(
+                  CupertinoPageRoute(
+                    builder: (_) => const WatchDiagnosticsScreen(),
+                  ),
+                );
+              },
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

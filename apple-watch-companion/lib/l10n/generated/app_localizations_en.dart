@@ -4607,7 +4607,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appleAccountActionRequiredBadge => 'Action Required';
 
   @override
-  String get appleAccountCompanionSection => 'COMPANION APPLE ACCOUNT';
+  String get appleAccountCompanionSection => 'Companion Apple Account';
 
   @override
   String get appleAccountCompanionFooter =>
@@ -4665,13 +4665,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appleAccountVerifyingTwoFactor => 'Verifying Two-Factor Code…';
 
   @override
-  String get appleAccountTokenReadinessSection => 'VAULT TOKEN READINESS';
+  String get appleAccountTokenReadinessSection => 'Vault Token Readiness';
 
   @override
-  String get appleAccountTokenMediaPurchases => 'Media & Purchases (PET)';
+  String get appleAccountTokenMediaPurchases => 'Media & Purchases';
 
   @override
-  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+  String get appleAccountTokenICloud => 'iCloud';
 
   @override
   String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
@@ -4736,7 +4736,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appleAccountEnterTwoFactorCode => 'Enter Verification Code';
 
   @override
-  String get appleAccountWatchSection => 'APPLE WATCH ACCOUNTS';
+  String get appleAccountWatchSection => 'Apple Watch Accounts';
 
   @override
   String get appleAccountWatchConnectHint =>
@@ -4755,10 +4755,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appleAccountWatchNotSignedIn => 'Not Signed In';
 
   @override
-  String get appleAccountWatchHardwareSection => 'WATCH HARDWARE READINESS';
+  String get appleAccountWatchHardwareSection => 'Watch Hardware Readiness';
 
   @override
-  String get appleAccountWatchAkDeviceRow => 'Watch Identity (AKDevice)';
+  String get appleAccountWatchAkDeviceRow => 'Watch Identity';
 
   @override
   String get appleAccountWatchHardwareAnisetteRow => 'Hardware Anisette';
@@ -4851,7 +4851,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get walletAndApplePayTitle => 'Wallet & Apple Pay';
 
   @override
-  String get walletPassesSectionTitle => 'WALLET PASSES (.PKPASS)';
+  String get walletPassesSectionTitle => 'Wallet Passes (.pkpass)';
 
   @override
   String get walletPassesSectionFooter =>
@@ -4957,7 +4957,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'Please wait a few seconds before checking readiness again.';
 
   @override
-  String get walletReadinessSectionTitle => 'AUTONOMOUS APPLE PAY READINESS';
+  String get walletReadinessSectionTitle => 'Autonomous Apple Pay Readiness';
 
   @override
   String get walletReadinessSectionFooter =>
@@ -5035,14 +5035,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get walletReadinessViaSocks => 'Via SOCKS5 proxy';
 
   @override
-  String get walletAddCardGuideTitle => 'ADD A PAYMENT CARD ON APPLE WATCH';
+  String get walletAddCardGuideTitle => 'Add a Payment Card on Apple Watch';
 
   @override
   String get walletAddCardGuideSteps =>
       '1. Sign in to your Apple Account and sync iCloud to Apple Watch.\n2. Ensure a Watch passcode is set and the Watch is unlocked.\n3. Open Wallet on Apple Watch, tap Add Card (+), enter your card details, and complete bank verification directly on the Watch.\n\nCards are provisioned directly into the Watch\'s hardware Secure Element.';
 
   @override
-  String get appStoreReadinessSectionTitle => 'ON-WATCH APP STORE READINESS';
+  String get appStoreReadinessSectionTitle => 'On-Watch App Store Readiness';
 
   @override
   String get appStoreReadinessSectionFooter =>
@@ -5056,4 +5056,80 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appStoreReadinessAccountMissing => 'Sign in required';
+
+  @override
+  String get watchReadinessCommandQueued => 'Readiness check started.';
+
+  @override
+  String get watchReadinessCommandUnavailable =>
+      'Readiness service is unavailable.';
+
+  @override
+  String watchReadinessCommandRejected(String code) {
+    return 'Readiness check failed ($code).';
+  }
+
+  @override
+  String get appleAccountEmailRequired => 'Enter your Apple Account email.';
+
+  @override
+  String get appleAccountPasswordRequired =>
+      'Enter your Apple Account password.';
+
+  @override
+  String get walletPassFileTooLarge =>
+      'This pass file is too large (maximum 8 MiB).';
+
+  @override
+  String get walletPassFileEmpty => 'The selected pass file is empty.';
+
+  @override
+  String get walletPassFileInvalid =>
+      'The selected file is not a valid Apple Wallet pass (.pkpass).';
+
+  @override
+  String get appleErrorWatchNotConnected => 'Apple Watch is not connected.';
+
+  @override
+  String get appleErrorSessionMismatch =>
+      'Watch session changed. Please try again.';
+
+  @override
+  String get appleErrorInvalidAnisetteUrl =>
+      'Enter a valid HTTPS Anisette server URL.';
+
+  @override
+  String get appleErrorRateLimited =>
+      'Too many requests. Wait a moment and try again.';
+
+  @override
+  String get appleErrorBusy =>
+      'Another operation is already in progress. Please wait.';
+
+  @override
+  String get appleErrorWalletSyncTimeout =>
+      'Wallet sync with Apple Watch timed out.';
+
+  @override
+  String get appleErrorInvalidCredentials =>
+      'Incorrect Apple Account email or password.';
+
+  @override
+  String get appleErrorNetworkFailed =>
+      'Network request failed. Check your connection and try again.';
+
+  @override
+  String get appStoreReadinessVaultOnly => 'Ready to sync to Watch';
+
+  @override
+  String get appleAccountAuthTypeHsa2 => 'Two-Factor Authentication';
+
+  @override
+  String get appleAccountAuthTypeHsa1 => 'Two-Step Verification';
+
+  @override
+  String get appleAccountAuthTypeSa => 'Standard Password';
+
+  @override
+  String get appleAccountAuthTypeManaged => 'Managed Apple Account';
 }

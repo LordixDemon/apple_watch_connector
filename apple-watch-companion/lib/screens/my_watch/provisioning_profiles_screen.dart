@@ -4,15 +4,15 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_app_install.dart';
-import '../../models/watch_connection_state.dart';
 import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/watch_face_files.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_form_controls.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import 'watch_app_ui_helpers.dart';
 
 typedef _ProfilesSlice = ({
@@ -20,6 +20,10 @@ typedef _ProfilesSlice = ({
   bool loading,
   WatchProfilesMetadata metadata,
 });
+
+typedef _ProfilesConnectionSlice = ({bool connected, bool appInstaller});
+
+enum _ProfileOpKind { none, refresh, install, remove }
 
 class ProvisioningProfilesScreen extends StatefulWidget {
   final String? previousPageTitle;
@@ -39,30 +43,25 @@ class ProvisioningProfilesScreen extends StatefulWidget {
 class _ProvisioningProfilesScreenState
     extends State<ProvisioningProfilesScreen> {
   late final WatchFaceFiles _files;
-  StreamSubscription<Map<String, dynamic>>? _opSub;
+  late final WatchOperationTracker _opTracker;
   WatchConnectionProvider? _connectionProvider;
   bool _wasConnected = false;
   String _sessionPairId = '';
   String? _sessionEpoch;
-  bool _refreshing = false;
+  int _opGeneration = 0;
   bool _picking = false;
-  bool _installing = false;
   bool _confirmingRemoval = false;
+  _ProfileOpKind _activeOp = _ProfileOpKind.none;
   String? _removingUuid;
-  String? _pendingRequestId;
-  bool _pendingSilent = false;
-  String? _statusMessage;
-  bool _statusIsError = false;
+  String? _localErrorMessage;
 
-  bool get _isBusy =>
-      _refreshing ||
-      _picking ||
-      _installing ||
-      _confirmingRemoval ||
-      _removingUuid != null;
+  bool get _isBusy => _opTracker.isBusy || _picking || _confirmingRemoval;
 
-  bool get _hasVisiblePending =>
-      _pendingRequestId != null && !_pendingSilent;
+  bool get _refreshing =>
+      _opTracker.isBusy && _activeOp == _ProfileOpKind.refresh;
+
+  bool get _installing =>
+      _opTracker.isBusy && _activeOp == _ProfileOpKind.install;
 
   @override
   void initState() {
@@ -75,12 +74,31 @@ class _ProvisioningProfilesScreenState
     _sessionEpoch =
         _connectionProvider!.state.watchProfiles.epoch ??
         _connectionProvider!.sessionEpoch;
+    _opTracker = WatchOperationTracker(
+      stream: provider.operationStatusStream,
+      completeOnAppAck: false,
+      handleUnknownAsFailure: true,
+      onConfirmed: () {
+        if (mounted) {
+          unawaited(
+            context.read<WatchProvider>().getWatchProfiles(force: true),
+          );
+        }
+      },
+    )..addListener(_onTrackerChanged);
     _connectionProvider!.addListener(_handleConnectionChanged);
-    _opSub = provider.operationStatusStream.listen(_handleOperationStatus);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       unawaited(_initialLoad());
     });
+  }
+
+  void _onTrackerChanged() {
+    if (!_opTracker.isBusy) {
+      _activeOp = _ProfileOpKind.none;
+      _removingUuid = null;
+    }
+    if (mounted) setState(() {});
   }
 
   void _handleConnectionChanged() {
@@ -88,31 +106,26 @@ class _ProvisioningProfilesScreenState
     final state = _connectionProvider?.state;
     final connected = state?.connected ?? false;
     final pairId = state?.pairId ?? '';
-    final epoch = state?.watchProfiles.epoch ?? _connectionProvider?.sessionEpoch;
+    final epoch =
+        state?.watchProfiles.epoch ?? _connectionProvider?.sessionEpoch;
     final dropped = _wasConnected && !connected;
-    final pairChanged =
-        _sessionPairId.isNotEmpty && pairId != _sessionPairId;
+    final pairChanged = _sessionPairId.isNotEmpty && pairId != _sessionPairId;
     final epochChanged = _sessionEpoch != null && epoch != _sessionEpoch;
     _wasConnected = connected;
     _sessionPairId = pairId;
     _sessionEpoch = epoch;
     if (!connected || dropped || pairChanged || epochChanged) {
-      final hadState =
-          _refreshing ||
-          _installing ||
+      _opGeneration++;
+      final hadLocal =
+          _activeOp != _ProfileOpKind.none ||
           _removingUuid != null ||
-          _pendingRequestId != null ||
-          _statusMessage != null ||
-          _statusIsError;
-      if (hadState) {
+          _localErrorMessage != null;
+      _opTracker.reset(clearStatus: true);
+      if (hadLocal) {
         setState(() {
-          _refreshing = false;
-          _installing = false;
+          _activeOp = _ProfileOpKind.none;
           _removingUuid = null;
-          _pendingRequestId = null;
-          _pendingSilent = false;
-          _statusMessage = null;
-          _statusIsError = false;
+          _localErrorMessage = null;
         });
       }
     }
@@ -128,111 +141,33 @@ class _ProvisioningProfilesScreenState
     }
   }
 
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted) return;
-    final reqId = event['requestId'];
-    final status = event['status'];
-    if (reqId is! String || status is! String) return;
-    if (_pendingRequestId == null || reqId != _pendingRequestId) return;
-    final s = Strings.of(context);
-    final silent = _pendingSilent;
-
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-      case 'APP_ACK_RECEIVED':
-        if (!silent) {
-          setState(() {
-            _statusMessage = s.watchProfilesStatusQueued;
-            _statusIsError = false;
-          });
-        }
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          _pendingRequestId = null;
-          _pendingSilent = false;
-          _refreshing = false;
-          _installing = false;
-          _removingUuid = null;
-          if (!silent) {
-            _statusMessage = s.watchProfilesStatusConfirmed;
-            _statusIsError = false;
-          }
-        });
-        unawaited(context.read<WatchProvider>().getWatchProfiles(force: true));
-      case 'REJECTED':
-        setState(() {
-          _pendingRequestId = null;
-          _pendingSilent = false;
-          _refreshing = false;
-          _installing = false;
-          _removingUuid = null;
-          if (!silent) {
-            _statusMessage = s.watchProfilesStatusRejected;
-            _statusIsError = true;
-          }
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-      case 'UNKNOWN':
-        setState(() {
-          _pendingRequestId = null;
-          _pendingSilent = false;
-          _refreshing = false;
-          _installing = false;
-          _removingUuid = null;
-          if (!silent) {
-            _statusMessage = s.watchProfilesStatusFailed;
-            _statusIsError = true;
-          }
-        });
-    }
-  }
-
   Future<void> _triggerRefresh({bool silent = false}) async {
     if (_isBusy) return;
     final provider = context.read<WatchProvider>();
-    final s = Strings.of(context);
-    setState(() {
-      _refreshing = true;
-      _pendingRequestId = null;
-      _pendingSilent = silent;
-      if (!silent) {
-        _statusMessage = null;
-        _statusIsError = false;
-      }
-    });
+    final startPair = _sessionPairId;
+    final startEpoch = _sessionEpoch;
+    final opGen = ++_opGeneration;
+    _activeOp = _ProfileOpKind.refresh;
+    if (!silent) {
+      _localErrorMessage = null;
+    }
+    _opTracker.beginSubmit(silent: silent);
     final receipt = await provider.refreshWatchProfiles();
-    if (!mounted) return;
-    if (!context.read<WatchConnectionProvider>().state.connected) {
-      setState(() {
-        _refreshing = false;
-        _pendingRequestId = null;
-        _pendingSilent = false;
-      });
+    if (!mounted || opGen != _opGeneration) return;
+    final connected = context.read<WatchConnectionProvider>().state.connected;
+    if (!connected ||
+        _sessionPairId != startPair ||
+        _sessionEpoch != startEpoch) {
+      _activeOp = _ProfileOpKind.none;
+      _removingUuid = null;
+      _opTracker.reset(clearStatus: true);
+      setState(() {});
       return;
     }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _pendingRequestId = receipt.requestId;
-        if (!silent) {
-          _statusMessage = s.watchProfilesStatusQueued;
-          _statusIsError = false;
-        }
-      });
-      return;
-    }
-    setState(() {
-      _refreshing = false;
-      _pendingRequestId = null;
-      _pendingSilent = false;
-      if (!silent) {
-        _statusIsError = true;
-        _statusMessage = receipt.status == 'REJECTED'
-            ? s.watchProfilesStatusRejected
-            : s.watchProfilesStatusUnavailable;
-      }
-    });
+    _opTracker.attachReceipt((
+      status: receipt.status,
+      requestId: receipt.requestId,
+    ));
   }
 
   Future<void> _pickAndInstallProfile() async {
@@ -250,9 +185,9 @@ class _ProvisioningProfilesScreenState
         picked = await _files.pickProvisioningProfile();
       } on FormatException catch (e) {
         if (mounted) {
+          _opTracker.reset(clearStatus: true);
           setState(() {
-            _statusIsError = true;
-            _statusMessage = e.message.contains('128 KiB')
+            _localErrorMessage = e.message.contains('128 KiB')
                 ? s.watchProfilesFileTooLarge
                 : s.watchProfilesStatusRejected;
           });
@@ -260,9 +195,9 @@ class _ProvisioningProfilesScreenState
         return;
       } catch (_) {
         if (mounted) {
+          _opTracker.reset(clearStatus: true);
           setState(() {
-            _statusIsError = true;
-            _statusMessage = s.watchProfilesStatusFailed;
+            _localErrorMessage = s.watchProfilesStatusFailed;
           });
         }
         return;
@@ -281,41 +216,32 @@ class _ProvisioningProfilesScreenState
           _sessionEpoch != startEpoch) {
         return;
       }
-      setState(() {
-        _installing = true;
-        _pendingRequestId = null;
-        _pendingSilent = false;
-        _statusMessage = s.watchProfilesStatusQueued;
-        _statusIsError = false;
-      });
+      final opGen = ++_opGeneration;
+      _activeOp = _ProfileOpKind.install;
+      _localErrorMessage = null;
+      _opTracker.beginSubmit();
       final receipt = await provider.installWatchProfile(
         picked.bytes,
         picked.sha256,
       );
-      if (!mounted) return;
-      if (!context.read<WatchConnectionProvider>().state.connected) {
-        setState(() {
-          _installing = false;
-          _pendingRequestId = null;
-        });
+      if (!mounted || opGen != _opGeneration) return;
+      final stillConnected = context
+          .read<WatchConnectionProvider>()
+          .state
+          .connected;
+      if (!stillConnected ||
+          _sessionPairId != startPair ||
+          _sessionEpoch != startEpoch) {
+        _activeOp = _ProfileOpKind.none;
+        _removingUuid = null;
+        _opTracker.reset(clearStatus: true);
+        setState(() {});
         return;
       }
-      if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-        setState(() {
-          _pendingRequestId = receipt.requestId;
-          _statusMessage = s.watchProfilesStatusQueued;
-          _statusIsError = false;
-        });
-        return;
-      }
-      setState(() {
-        _installing = false;
-        _pendingRequestId = null;
-        _statusIsError = true;
-        _statusMessage = receipt.status == 'REJECTED'
-            ? s.watchProfilesStatusRejected
-            : s.watchProfilesStatusUnavailable;
-      });
+      _opTracker.attachReceipt((
+        status: receipt.status,
+        requestId: receipt.requestId,
+      ));
     } finally {
       final bytes = picked?.bytes;
       if (bytes != null) {
@@ -332,25 +258,14 @@ class _ProvisioningProfilesScreenState
     setState(() {
       _confirmingRemoval = true;
     });
-    bool? confirmed;
+    bool confirmed = false;
     try {
-      confirmed = await showCupertinoDialog<bool>(
-        context: context,
-        builder: (dialogContext) => CupertinoAlertDialog(
-          title: Text(s.watchProfilesRemoveTitle),
-          content: Text(s.watchProfilesRemoveMessage(profile.name)),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: Text(s.cancel),
-            ),
-            CupertinoDialogAction(
-              isDestructiveAction: true,
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: Text(s.watchProfilesRemoveButton),
-            ),
-          ],
-        ),
+      confirmed = await showIosConfirmDialog(
+        context,
+        title: s.watchProfilesRemoveTitle,
+        message: s.watchProfilesRemoveMessage(profile.name),
+        confirmLabel: s.watchProfilesRemoveButton,
+        cancelLabel: s.cancel,
       );
     } finally {
       if (mounted) {
@@ -359,7 +274,7 @@ class _ProvisioningProfilesScreenState
         _confirmingRemoval = false;
       }
     }
-    if (!mounted || confirmed != true) return;
+    if (!mounted || !confirmed) return;
     final connected = context.read<WatchConnectionProvider>().state.connected;
     if (!connected ||
         _isBusy ||
@@ -368,44 +283,37 @@ class _ProvisioningProfilesScreenState
       return;
     }
     final provider = context.read<WatchProvider>();
-    setState(() {
-      _removingUuid = profile.uuid;
-      _pendingRequestId = null;
-      _pendingSilent = false;
-      _statusMessage = s.watchProfilesStatusQueued;
-      _statusIsError = false;
-    });
+    final opGen = ++_opGeneration;
+    _activeOp = _ProfileOpKind.remove;
+    _removingUuid = profile.uuid;
+    _localErrorMessage = null;
+    _opTracker.beginSubmit();
     final receipt = await provider.removeWatchProfile(profile.uuid);
-    if (!mounted) return;
-    if (!context.read<WatchConnectionProvider>().state.connected) {
-      setState(() {
-        _removingUuid = null;
-        _pendingRequestId = null;
-      });
-      return;
-    }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _pendingRequestId = receipt.requestId;
-        _statusMessage = s.watchProfilesStatusQueued;
-        _statusIsError = false;
-      });
-      return;
-    }
-    setState(() {
+    if (!mounted || opGen != _opGeneration) return;
+    final stillConnected = context
+        .read<WatchConnectionProvider>()
+        .state
+        .connected;
+    if (!stillConnected ||
+        _sessionPairId != startPair ||
+        _sessionEpoch != startEpoch) {
+      _activeOp = _ProfileOpKind.none;
       _removingUuid = null;
-      _pendingRequestId = null;
-      _statusIsError = true;
-      _statusMessage = receipt.status == 'REJECTED'
-          ? s.watchProfilesStatusRejected
-          : s.watchProfilesStatusUnavailable;
-    });
+      _opTracker.reset(clearStatus: true);
+      setState(() {});
+      return;
+    }
+    _opTracker.attachReceipt((
+      status: receipt.status,
+      requestId: receipt.requestId,
+    ));
   }
 
   @override
   void dispose() {
     _connectionProvider?.removeListener(_handleConnectionChanged);
-    unawaited(_opSub?.cancel());
+    _opTracker.removeListener(_onTrackerChanged);
+    _opTracker.dispose();
     super.dispose();
   }
 
@@ -427,29 +335,21 @@ class _ProvisioningProfilesScreenState
     AppLocalizations s, {
     required bool connected,
     required WatchProfilesSnapshot? snapshot,
+    required String? statusMessage,
+    required bool statusIsError,
+    required bool statusPending,
   }) {
     return [
-      if (_statusMessage != null)
-        WatchStatusBanner(
-          icon: _statusIsError
-              ? CupertinoIcons.exclamationmark_triangle_fill
-              : CupertinoIcons.checkmark_circle_fill,
-          tint: _statusIsError ? IosColors.systemRed : IosColors.systemGreen,
-          text: _statusMessage!,
-          leading: _hasVisiblePending
-              ? const CupertinoActivityIndicator(radius: 8)
-              : null,
+      if (statusMessage != null)
+        WatchStatusBanner.feedback(
+          text: statusMessage,
+          isError: statusIsError,
+          pending: statusPending,
         ),
       if (!connected && snapshot != null)
-        WatchStatusBanner(
-          icon: CupertinoIcons.wifi_slash,
-          tint: IosColors.systemOrange,
-          text: s.watchProfilesOfflineBanner,
-        ),
-      if (snapshot?.lastError != null && _statusMessage == null)
-        WatchStatusBanner(
-          icon: CupertinoIcons.exclamationmark_triangle_fill,
-          tint: IosColors.systemRed,
+        WatchStatusBanner.offline(text: s.watchProfilesOfflineBanner),
+      if (snapshot?.lastError != null && statusMessage == null)
+        WatchStatusBanner.feedback(
           text: s.watchProfilesErrorDetail(
             _localizedErrorAction(s, snapshot!.lastError!.action),
             snapshot.lastError!.misErrorCode != null
@@ -459,6 +359,7 @@ class _ProvisioningProfilesScreenState
                   )
                 : snapshot.lastError!.code,
           ),
+          isError: true,
         ),
     ];
   }
@@ -467,8 +368,13 @@ class _ProvisioningProfilesScreenState
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final locale = Localizations.localeOf(context);
-    final connection = context
-        .select<WatchConnectionProvider, WatchConnectionState>((c) => c.state);
+    final conn = context
+        .select<WatchConnectionProvider, _ProfilesConnectionSlice>(
+          (c) => (
+            connected: c.state.connected,
+            appInstaller: c.state.features.appInstaller,
+          ),
+        );
     final slice = context.select<WatchProvider, _ProfilesSlice>(
       (p) => (
         snapshot: p.watchProfilesSnapshot,
@@ -477,100 +383,115 @@ class _ProvisioningProfilesScreenState
       ),
     );
 
-    final connected = connection.connected;
+    final connected = conn.connected;
     final snapshot = slice.snapshot;
     final busy = _isBusy;
     final canManage =
         connected &&
-        connection.features.appInstaller &&
+        conn.appInstaller &&
         !busy &&
         (snapshot == null || snapshot.canManage);
-    final canRefresh = connected && connection.features.appInstaller && !busy;
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
+    final canRefresh = connected && conn.appInstaller && !busy;
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.watchProfilesTitle,
-        previousPageTitle: widget.previousPageTitle ?? s.installedAppsTitle,
-        trailing: _refreshing || slice.loading
-            ? const CupertinoActivityIndicator()
-            : CupertinoButton(
-                key: const ValueKey('watch_profiles_refresh_button'),
-                padding: EdgeInsets.zero,
-                onPressed: canRefresh ? () => _triggerRefresh() : null,
-                child: Icon(
-                  CupertinoIcons.refresh,
-                  color: canRefresh
-                      ? IosColors.systemOrange
-                      : IosColors.systemGray2,
-                ),
+    final messages = WatchOperationMessages(
+      submitting: _activeOp == _ProfileOpKind.refresh
+          ? null
+          : s.watchProfilesStatusQueued,
+      queued: s.watchProfilesStatusQueued,
+      confirmed: s.watchProfilesStatusConfirmed,
+      rejected: s.watchProfilesStatusRejected,
+      failed: s.watchProfilesStatusFailed,
+      unavailable: s.watchProfilesStatusUnavailable,
+    );
+    final trackerText = _opTracker.showBanner
+        ? messages.textFor(_opTracker.phase)
+        : null;
+    final statusMessage = _localErrorMessage ?? trackerText;
+    final statusIsError = _localErrorMessage != null || _opTracker.isError;
+    final statusPending = _localErrorMessage == null && _opTracker.isPending;
+
+    return IosSubpageScaffold(
+      title: s.watchProfilesTitle,
+      previousPageTitle: widget.previousPageTitle ?? s.installedAppsTitle,
+      trailing: _refreshing || slice.loading
+          ? const CupertinoActivityIndicator()
+          : CupertinoButton(
+              key: const ValueKey('watch_profiles_refresh_button'),
+              padding: EdgeInsets.zero,
+              minimumSize: const Size.square(44),
+              onPressed: canRefresh ? () => _triggerRefresh() : null,
+              child: Icon(
+                CupertinoIcons.refresh,
+                color: canRefresh
+                    ? IosColors.systemOrange
+                    : IosColors.systemGray2,
               ),
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
+            ),
+      children: [
+        ..._buildStatusBanners(
+          s,
+          connected: connected,
+          snapshot: snapshot,
+          statusMessage: statusMessage,
+          statusIsError: statusIsError,
+          statusPending: statusPending,
         ),
-        children: [
-          ..._buildStatusBanners(s, connected: connected, snapshot: snapshot),
-          IosListSection(
-            footer: s.watchProfilesInstallFooter,
-            children: [
-              IosListTile(
-                key: const ValueKey('watch_profiles_install_button'),
-                icon: CupertinoIcons.plus_circle_fill,
-                iconBackgroundColor: IosColors.systemGreen,
-                title: s.watchProfilesInstallButton,
-                showChevron: false,
-                enabled: canManage,
-                trailing: _picking || _installing
-                    ? const CupertinoActivityIndicator(radius: 9)
-                    : null,
-                onTap: canManage ? _pickAndInstallProfile : null,
+        IosListSection(
+          footer: s.watchProfilesInstallFooter,
+          children: [
+            IosListTile(
+              key: const ValueKey('watch_profiles_install_button'),
+              icon: CupertinoIcons.plus_circle_fill,
+              iconBackgroundColor: IosColors.systemGreen,
+              title: s.watchProfilesInstallButton,
+              showChevron: false,
+              enabled: canManage,
+              trailing: _picking || _installing
+                  ? const CupertinoActivityIndicator(radius: 9)
+                  : null,
+              onTap: canManage ? _pickAndInstallProfile : null,
+            ),
+          ],
+        ),
+        if (!connected && snapshot == null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 40),
+            child: Text(
+              s.watchProfilesConnectRequired,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 15,
               ),
+            ),
+          )
+        else if (snapshot != null && snapshot.profiles.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 40),
+            child: Text(
+              s.watchProfilesEmpty,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 15,
+              ),
+            ),
+          )
+        else if (snapshot != null)
+          IosListSection(
+            header: s.watchProfilesCountLabel,
+            children: [
+              for (final profile in snapshot.profiles)
+                _buildProfileTile(
+                  context,
+                  s,
+                  locale,
+                  profile,
+                  canRemove: canManage && snapshot.live && snapshot.canManage,
+                ),
             ],
           ),
-          if (!connected && snapshot == null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 40),
-              child: Text(
-                s.watchProfilesConnectRequired,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
-                ),
-              ),
-            )
-          else if (snapshot != null && snapshot.profiles.isEmpty)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 40),
-              child: Text(
-                s.watchProfilesEmpty,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
-                ),
-              ),
-            )
-          else if (snapshot != null)
-            IosListSection(
-              header: s.watchProfilesCountLabel,
-              children: [
-                for (final profile in snapshot.profiles)
-                  _buildProfileTile(
-                    context,
-                    s,
-                    locale,
-                    profile,
-                    canRemove: canManage && snapshot.live && snapshot.canManage,
-                  ),
-              ],
-            ),
-        ],
-      ),
+      ],
     );
   }
 
@@ -612,8 +533,8 @@ class _ProvisioningProfilesScreenState
           : canRemove
           ? CupertinoButton(
               key: ValueKey('watch_profile_remove_${profile.uuid}'),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              minimumSize: const Size(56, 28),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              minimumSize: const Size(56, 44),
               color: IosColors.systemRed.withValues(alpha: 0.16),
               borderRadius: BorderRadius.circular(14),
               onPressed: () => _confirmAndRemove(profile),

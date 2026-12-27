@@ -10,8 +10,8 @@ import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import 'apple_account_screen.dart';
 import 'watch_app_ui_helpers.dart';
 import 'watch_readiness_ui_helpers.dart';
@@ -39,21 +39,17 @@ class AppStoreScreen extends StatefulWidget {
 }
 
 class _AppStoreScreenState extends State<AppStoreScreen> {
-  WatchProvider? _provider;
-  StreamSubscription<Map<String, dynamic>>? _opSub;
-  bool _submitting = false;
+  late final WatchAppPrefsCommandController _prefsController;
   bool _probingReadiness = false;
-  String? _pendingRequestId;
-  ({String pair, String epoch})? _submittedSession;
-  String? _statusMessage;
-  bool _statusIsError = false;
+  String? _readinessBannerMessage;
+  bool _readinessBannerIsError = false;
 
   @override
   void initState() {
     super.initState();
-    _provider = context.read<WatchProvider>();
-    _provider!.addListener(_handleSessionChanged);
-    _opSub = _provider!.operationStatusStream.listen(_handleOperationStatus);
+    _prefsController = WatchAppPrefsCommandController(
+      provider: context.read<WatchProvider>(),
+    )..addListener(_onPrefsControllerChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final provider = context.read<WatchProvider>();
@@ -72,27 +68,36 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
     });
   }
 
+  void _onPrefsControllerChanged() {
+    if (mounted) setState(() {});
+  }
+
   Future<void> _handleCheckReadiness() async {
     if (_probingReadiness) return;
     final s = Strings.of(context);
+    if (!_prefsController.isBusy) {
+      _prefsController.reset(clearStatus: true);
+    }
     setState(() {
       _probingReadiness = true;
+      _readinessBannerMessage = null;
+      _readinessBannerIsError = false;
     });
     try {
       final receipt = await context
           .read<WatchProvider>()
           .refreshWatchReadiness();
       if (!mounted) return;
-      final banner = formatWalletCommandReceiptBanner(receipt, s);
+      final banner = formatWatchReadinessReceiptBanner(receipt, s);
       setState(() {
-        _statusMessage = banner.message;
-        _statusIsError = banner.isError;
+        _readinessBannerMessage = banner.message;
+        _readinessBannerIsError = banner.isError;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _statusMessage = s.walletCommandUnavailable;
-        _statusIsError = true;
+        _readinessBannerMessage = s.watchReadinessCommandUnavailable;
+        _readinessBannerIsError = true;
       });
     } finally {
       if (mounted) {
@@ -101,136 +106,21 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
     }
   }
 
-  bool _isActiveSession(
-    WatchProvider provider,
-    ({String pair, String epoch})? expected,
-  ) {
-    if (!provider.device.isConnected) return false;
-    final snap = provider.watchAppPrefsSnapshot;
-    if (snap == null || !snap.live) return false;
-    if (expected == null) return true;
-    final current = provider.activeWatchAppPrefsSession;
-    if (current != expected) return false;
-    return snap.pair == expected.pair && snap.epoch == expected.epoch;
-  }
-
-  void _handleSessionChanged() {
-    if (!mounted) return;
-    final provider = _provider;
-    if (provider == null) return;
-    if ((_submitting || _pendingRequestId != null) &&
-        !_isActiveSession(provider, _submittedSession)) {
-      setState(() {
-        _submitting = false;
-        _pendingRequestId = null;
-        _submittedSession = null;
-        _statusMessage = null;
-        _statusIsError = false;
-      });
-    }
-  }
-
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted || _pendingRequestId == null) return;
-    if (event['requestId'] != _pendingRequestId) return;
-    final status = event['status'];
-    if (status is! String) return;
-    final s = Strings.of(context);
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-        setState(() {
-          _statusMessage = s.appPrefsStatusQueued;
-          _statusIsError = false;
-        });
-      case 'APP_ACK_RECEIVED':
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          _pendingRequestId = null;
-          _submitting = false;
-          _submittedSession = null;
-          _statusMessage = s.appPrefsStatusConfirmed;
-          _statusIsError = false;
-        });
-        unawaited(
-          context.read<WatchProvider>().getWatchAppPreferences(force: true),
-        );
-      case 'REJECTED':
-        setState(() {
-          _pendingRequestId = null;
-          _submitting = false;
-          _submittedSession = null;
-          _statusMessage = s.appPrefsStatusRejected;
-          _statusIsError = true;
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-      case 'UNKNOWN':
-        setState(() {
-          _pendingRequestId = null;
-          _submitting = false;
-          _submittedSession = null;
-          _statusMessage = s.appPrefsStatusFailed;
-          _statusIsError = true;
-        });
-    }
-  }
-
   Future<void> _submitDelta(String? payloadJson) async {
-    if (_submitting || payloadJson == null) return;
-    final s = Strings.of(context);
-    final provider = context.read<WatchProvider>();
-    final snap = provider.watchAppPrefsSnapshot;
-    final submittedSession = provider.activeWatchAppPrefsSession;
-    if (snap == null ||
-        !snap.live ||
-        !snap.canEdit ||
-        submittedSession == null ||
-        !_isActiveSession(provider, submittedSession)) {
-      return;
-    }
-    setState(() {
-      _submitting = true;
-      _pendingRequestId = null;
-      _submittedSession = submittedSession;
-      _statusMessage = null;
-      _statusIsError = false;
-    });
-    final receipt = await provider.updateWatchAppPreferences(payloadJson);
-    if (!mounted) return;
-    if (!_isActiveSession(provider, submittedSession)) {
+    if (payloadJson == null || _prefsController.isBusy) return;
+    if (_readinessBannerMessage != null) {
       setState(() {
-        _submitting = false;
-        _pendingRequestId = null;
-        _submittedSession = null;
-        _statusMessage = null;
-        _statusIsError = false;
+        _readinessBannerMessage = null;
+        _readinessBannerIsError = false;
       });
-      return;
     }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _pendingRequestId = receipt.requestId;
-        _statusMessage = s.appPrefsStatusQueued;
-        _statusIsError = false;
-      });
-      return;
-    }
-    setState(() {
-      _submitting = false;
-      _pendingRequestId = null;
-      _submittedSession = null;
-      _statusIsError = true;
-      _statusMessage = receipt.status == 'REJECTED'
-          ? s.appPrefsStatusRejected
-          : s.appPrefsStatusUnavailable;
-    });
+    await _prefsController.submitDelta(payloadJson);
   }
 
   @override
   void dispose() {
-    _provider?.removeListener(_handleSessionChanged);
-    unawaited(_opSub?.cancel());
+    _prefsController.removeListener(_onPrefsControllerChanged);
+    _prefsController.dispose();
     super.dispose();
   }
 
@@ -259,170 +149,176 @@ class _AppStoreScreenState extends State<AppStoreScreen> {
         snapshot.live &&
         snapshot.canEdit &&
         appStore.activeDsidPresent &&
-        !_submitting;
+        !_prefsController.isBusy;
     final showAccountNotice =
         slice.connected && (snapshot == null || !appStore.activeDsidPresent);
-    final bool hasMediaStoreAccount =
+    final bool watchMediaAccountActive =
         appStore.activeDsidPresent ||
         (slice.watchAccounts?.accounts.any(
-              (a) =>
-                  a.type == kAppleAccountTypeItunesStore && a.authenticated,
+              (a) => a.type == kAppleAccountTypeItunesStore && a.authenticated,
             ) ??
-            false) ||
+            false);
+    final bool vaultMediaAccountReady =
+        !watchMediaAccountActive &&
         (slice.appleAccount?.canSyncITunesStore ?? false);
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
+    final String mediaAccountSubtitle = watchMediaAccountActive
+        ? s.appStoreReadinessAccountReady
+        : (vaultMediaAccountReady
+              ? s.appStoreReadinessVaultOnly
+              : s.appStoreReadinessAccountMissing);
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.appStoreTitle,
-        previousPageTitle: widget.previousPageTitle ?? s.myWatch,
-        trailing: slice.loading || slice.readinessLoading || _submitting || _probingReadiness
-            ? const CupertinoActivityIndicator()
-            : null,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
-        ),
-        children: [
-          if (_statusMessage != null)
-            WatchStatusBanner(
-              icon: _statusIsError
-                  ? CupertinoIcons.exclamationmark_triangle_fill
-                  : CupertinoIcons.checkmark_circle_fill,
-              tint: _statusIsError
-                  ? IosColors.systemRed
-                  : IosColors.systemGreen,
-              text: _statusMessage!,
-              leading: _pendingRequestId != null
-                  ? const CupertinoActivityIndicator(radius: 8)
-                  : null,
-            ),
-          if (!slice.connected && snapshot != null)
-            WatchStatusBanner(
-              icon: CupertinoIcons.wifi_slash,
-              tint: IosColors.systemOrange,
-              text: s.appStoreOfflineBanner,
-            ),
-          if (showAccountNotice)
-            WatchStatusBanner(
-              key: const ValueKey('app_store_account_notice_banner'),
-              icon: CupertinoIcons.exclamationmark_circle_fill,
-              tint: IosColors.systemOrange,
-              text: s.appStoreAccountNotReadyBanner,
-              onTap: slice.features.appleAccount
-                  ? () => Navigator.of(context).push(
-                      CupertinoPageRoute<void>(
-                        builder: (_) =>
-                            AppleAccountScreen(previousPageTitle: s.appStoreTitle),
+    final prefsMessages = WatchOperationMessages(
+      queued: s.appPrefsStatusQueued,
+      confirmed: s.appPrefsStatusConfirmed,
+      rejected: s.appPrefsStatusRejected,
+      failed: s.appPrefsStatusFailed,
+      unavailable: s.appPrefsStatusUnavailable,
+    );
+    final prefsBannerText = _prefsController.showBanner
+        ? prefsMessages.textFor(_prefsController.phase)
+        : null;
+
+    return IosSubpageScaffold(
+      title: s.appStoreTitle,
+      previousPageTitle: widget.previousPageTitle ?? s.myWatch,
+      trailing:
+          slice.loading ||
+              slice.readinessLoading ||
+              _prefsController.isBusy ||
+              _probingReadiness
+          ? const CupertinoActivityIndicator()
+          : null,
+      children: [
+        if (prefsBannerText != null)
+          WatchStatusBanner.feedback(
+            text: prefsBannerText,
+            isError: _prefsController.isError,
+            pending: _prefsController.isPending,
+          ),
+        if (_readinessBannerMessage != null)
+          WatchStatusBanner.feedback(
+            text: _readinessBannerMessage!,
+            isError: _readinessBannerIsError,
+            pending: false,
+          ),
+        if (!slice.connected && snapshot != null)
+          WatchStatusBanner.offline(text: s.appStoreOfflineBanner),
+        if (showAccountNotice)
+          WatchStatusBanner(
+            key: const ValueKey('app_store_account_notice_banner'),
+            icon: CupertinoIcons.exclamationmark_circle_fill,
+            tint: IosColors.systemOrange,
+            text: s.appStoreAccountNotReadyBanner,
+            onTap: slice.features.appleAccount
+                ? () => Navigator.of(context).push(
+                    CupertinoPageRoute<void>(
+                      builder: (_) => AppleAccountScreen(
+                        previousPageTitle: s.appStoreTitle,
                       ),
-                    )
-                  : null,
-            ),
-          if (!slice.connected && snapshot == null)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
-              child: Text(
-                s.appStoreConnectToLoad,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  color: IosColors.secondaryLabel,
-                  fontSize: 15,
-                ),
+                    ),
+                  )
+                : null,
+          ),
+        if (!slice.connected && snapshot == null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 32),
+            child: Text(
+              s.appStoreConnectToLoad,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: IosColors.secondaryLabel,
+                fontSize: 15,
               ),
-            )
-          else
-            IosListSection(
-              header: s.appStoreAutomaticDownloadsSection,
-              footer: s.appStoreFooter,
-              children: [
-                IosListTile(
-                  key: const ValueKey('app_store_auto_downloads_row'),
-                  title: s.appStoreAutoDownloads,
-                  showChevron: false,
-                  trailing: CupertinoSwitch(
-                    value: appStore.autoDownloadsEnabled,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: canEdit
-                        ? (v) => unawaited(
-                            _submitDelta(
-                              WatchAppPreferencesSnapshot.encodeAppStoreDelta(
-                                autoDownloadsEnabled: v,
-                              ),
-                            ),
-                          )
-                        : null,
-                  ),
-                ),
-                IosListTile(
-                  key: const ValueKey('app_store_auto_updates_row'),
-                  title: s.appStoreAutoUpdates,
-                  showChevron: false,
-                  trailing: CupertinoSwitch(
-                    value: appStore.autoUpdatesEnabled,
-                    activeTrackColor: IosColors.systemGreen,
-                    onChanged: canEdit
-                        ? (v) => unawaited(
-                            _submitDelta(
-                              WatchAppPreferencesSnapshot.encodeAppStoreDelta(
-                                autoUpdatesEnabled: v,
-                              ),
-                            ),
-                          )
-                        : null,
-                  ),
-                ),
-              ],
             ),
-          if (slice.features.watchWallet)
-            IosListSection(
-              key: const ValueKey('app_store_readiness_section'),
-              header: s.appStoreReadinessSectionTitle,
-              footer: s.appStoreReadinessSectionFooter,
-              children: [
-                IosListTile(
-                  icon: CupertinoIcons.person_crop_circle_fill,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.appStoreReadinessAccountRow,
-                  subtitle: hasMediaStoreAccount
-                      ? s.appStoreReadinessAccountReady
-                      : s.appStoreReadinessAccountMissing,
-                  trailing: WatchReadinessStatusIcon(ok: hasMediaStoreAccount),
-                  showChevron: slice.features.appleAccount,
-                  onTap: slice.features.appleAccount
-                      ? () => Navigator.of(context).push(
-                          CupertinoPageRoute<void>(
-                            builder: (_) => AppleAccountScreen(
-                              previousPageTitle: s.appStoreTitle,
+          )
+        else
+          IosListSection(
+            header: s.appStoreAutomaticDownloadsSection,
+            footer: s.appStoreFooter,
+            children: [
+              IosListTile(
+                key: const ValueKey('app_store_auto_downloads_row'),
+                title: s.appStoreAutoDownloads,
+                showChevron: false,
+                trailing: CupertinoSwitch(
+                  value: appStore.autoDownloadsEnabled,
+                  activeTrackColor: IosColors.systemGreen,
+                  onChanged: canEdit
+                      ? (v) => unawaited(
+                          _submitDelta(
+                            WatchAppPreferencesSnapshot.encodeAppStoreDelta(
+                              autoDownloadsEnabled: v,
                             ),
                           ),
                         )
                       : null,
                 ),
-                buildWatchReadinessRelayTile(
-                  connected: slice.connected,
-                  readiness: readiness,
-                  strings: s,
+              ),
+              IosListTile(
+                key: const ValueKey('app_store_auto_updates_row'),
+                title: s.appStoreAutoUpdates,
+                showChevron: false,
+                trailing: CupertinoSwitch(
+                  value: appStore.autoUpdatesEnabled,
+                  activeTrackColor: IosColors.systemGreen,
+                  onChanged: canEdit
+                      ? (v) => unawaited(
+                          _submitDelta(
+                            WatchAppPreferencesSnapshot.encodeAppStoreDelta(
+                              autoUpdatesEnabled: v,
+                            ),
+                          ),
+                        )
+                      : null,
                 ),
-                buildWatchReadinessEndpointsTile(
-                  title: s.walletReadinessAppStoreEndpointsRow,
-                  readiness: readiness,
-                  primaryReachable: readiness?.appStoreBagReachable == true,
-                  secondaryReachable: readiness?.appStoreCdnReachable == true,
-                  strings: s,
-                ),
-                buildWatchReadinessCheckTile(
-                  key: const ValueKey('app_store_check_readiness_row'),
-                  probing: _probingReadiness,
-                  onTap: _handleCheckReadiness,
-                  strings: s,
-                ),
-              ],
-            ),
-        ],
-      ),
+              ),
+            ],
+          ),
+        if (slice.features.watchWallet)
+          IosListSection(
+            key: const ValueKey('app_store_readiness_section'),
+            header: s.appStoreReadinessSectionTitle,
+            footer: s.appStoreReadinessSectionFooter,
+            children: [
+              IosListTile(
+                icon: CupertinoIcons.person_crop_circle_fill,
+                iconBackgroundColor: IosColors.systemBlue,
+                title: s.appStoreReadinessAccountRow,
+                subtitle: mediaAccountSubtitle,
+                trailing: WatchReadinessStatusIcon(ok: watchMediaAccountActive),
+                showChevron: slice.features.appleAccount,
+                showChevronWithTrailing: slice.features.appleAccount,
+                onTap: slice.features.appleAccount
+                    ? () => Navigator.of(context).push(
+                        CupertinoPageRoute<void>(
+                          builder: (_) => AppleAccountScreen(
+                            previousPageTitle: s.appStoreTitle,
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+              buildWatchReadinessRelayTile(
+                connected: slice.connected,
+                readiness: readiness,
+                strings: s,
+              ),
+              buildWatchReadinessEndpointsTile(
+                title: s.walletReadinessAppStoreEndpointsRow,
+                readiness: readiness,
+                primaryReachable: readiness?.appStoreBagReachable == true,
+                secondaryReachable: readiness?.appStoreCdnReachable == true,
+                strings: s,
+              ),
+              buildWatchReadinessCheckTile(
+                key: const ValueKey('app_store_check_readiness_row'),
+                probing: _probingReadiness,
+                onTap: _handleCheckReadiness,
+                strings: s,
+              ),
+            ],
+          ),
+      ],
     );
   }
 }

@@ -7,6 +7,7 @@ import '../../services/native_face_gallery.dart';
 import '../../services/native_face_options.dart';
 import '../../services/native_watch_face_import.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_filled_button.dart';
 import '../../widgets/ios_nav_bar.dart';
 import '../../widgets/watch_face_border_frame.dart';
 import 'native_face_presentation.dart';
@@ -181,7 +182,7 @@ class _NativeFaceImportScreenState extends State<NativeFaceImportScreen> {
                 ),
               ),
               const SizedBox(height: 24),
-              CupertinoButton.filled(
+              IosFilledButton(
                 borderRadius: BorderRadius.circular(14),
                 padding: const EdgeInsets.symmetric(
                   vertical: 15,

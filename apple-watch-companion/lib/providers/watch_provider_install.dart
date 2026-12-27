@@ -7,7 +7,8 @@ typedef _InstallPackageReceipt = ({
   String? detail,
 });
 
-mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin {
+mixin _WatchProviderInstallMixin
+    on _WatchProviderBase, _WatchProviderAppsMixin {
   void _clearWatchAppInstallBaseline() {
     _watchAppInstallBaselineRevision = null;
     _watchAppInstallBaselineInstallId = null;
@@ -38,14 +39,9 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
   void _abortActiveLocalUpload({required bool resetSessionRefs}) {
     if (_watchAppLocalUpload.isBusy ||
         _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued) {
-      _localUploadGeneration++;
-      _localUploadCancelled = true;
-      final staleUploadId = _activeLocalUploadId;
-      _activeLocalUploadId = null;
-      if (resetSessionRefs) {
-        _localUploadPair = null;
-        _localUploadEpoch = null;
-      }
+      final staleUploadId = _appUploadGuard.abort(
+        resetSessionRefs: resetSessionRefs,
+      );
       if (staleUploadId != null) {
         unawaited(_bridge.cancelWatchAppUpload(staleUploadId));
       }
@@ -54,12 +50,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
   }
 
   void _clearWatchAppInstallCache() {
-    _localUploadGeneration++;
-    _localUploadCancelled = true;
-    final staleUploadId = _activeLocalUploadId;
-    _activeLocalUploadId = null;
-    _localUploadPair = null;
-    _localUploadEpoch = null;
+    final staleUploadId = _appUploadGuard.abort(resetSessionRefs: true);
     _clearWatchAppInstallBaseline();
     if (staleUploadId != null) {
       unawaited(_bridge.cancelWatchAppUpload(staleUploadId));
@@ -80,11 +71,10 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
     onClear: _clearWatchAppInstallCache,
     hasExtraStateToClear: () =>
         _watchAppLocalUpload.stage != WatchAppLocalUploadStage.idle ||
-        _localUploadPair != null ||
+        _appUploadGuard.hasSession ||
         _watchAppInstallBaselineRevision != null ||
         _watchAppInstallBaselineInstallId != null,
-    hasExtraPairMismatch: (currentPair) =>
-        _localUploadPair != null && currentPair != _localUploadPair,
+    hasExtraPairMismatch: _appUploadGuard.hasPairMismatch,
     onDisconnected: () {
       _clearWatchAppInstallBaseline();
       _abortActiveLocalUpload(resetSessionRefs: true);
@@ -92,13 +82,12 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
     onConnectedPreCheck: () {
       final activeEpoch = _activeAppInstallerSession()?.epoch;
       if (activeEpoch != null &&
-          ((_localUploadEpoch != null && activeEpoch != _localUploadEpoch) ||
+          (_appUploadGuard.hasEpochMismatch(activeEpoch) ||
               (_watchAppInstallBaselineEpoch != null &&
                   activeEpoch != _watchAppInstallBaselineEpoch))) {
         _clearWatchAppInstallBaseline();
         _abortActiveLocalUpload(resetSessionRefs: false);
-        _localUploadPair = null;
-        _localUploadEpoch = null;
+        _appUploadGuard.clearSessionRefs();
       }
     },
     extraAutoFetchTrigger: () =>
@@ -147,8 +136,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
             if (effective.live &&
                 _watchAppLocalUpload.stage == WatchAppLocalUploadStage.queued) {
               _watchAppLocalUpload = const WatchAppLocalUploadState();
-              _localUploadPair = null;
-              _localUploadEpoch = null;
+              _appUploadGuard.clearSessionRefs();
             }
             if (effective.live &&
                 effective.phase == WatchAppInstallPhase.completed &&
@@ -160,32 +148,14 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         ),
       );
 
-  ({String pair, String epoch})? _activeAppInstallerSession() {
-    if (!_observations.device.isConnected) return null;
-    final pair =
-        _observations.watchAppInstall.pair ??
-        _observations.watchProfiles.pair ??
-        _bridge.sessionPairId ??
-        (_observations.device.id.isNotEmpty ? _observations.device.id : null);
-    final epoch =
-        _observations.watchAppInstall.epoch ??
-        _observations.watchProfiles.epoch ??
-        _bridge.sessionEpoch;
-    if (pair == null || pair.isEmpty || epoch == null || epoch.isEmpty) {
-      return null;
-    }
-    return (pair: pair, epoch: epoch);
-  }
-
-  bool _isUploadActive(int uploadGen, String pairId, String epoch) {
-    if (_disposed ||
-        _localUploadCancelled ||
-        uploadGen != _localUploadGeneration) {
-      return false;
-    }
-    final active = _activeAppInstallerSession();
-    return active != null && active.pair == pairId && active.epoch == epoch;
-  }
+  bool _isUploadActive(int uploadGen, String pairId, String epoch) =>
+      _appUploadGuard.isActive(
+        disposed: _disposed,
+        uploadGen: uploadGen,
+        activeSession: _activeAppInstallerSession(),
+        pairId: pairId,
+        epoch: epoch,
+      );
 
   void _setLocalUploadState(WatchAppLocalUploadState next) {
     if (_disposed || _watchAppLocalUpload == next) return;
@@ -193,8 +163,10 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
     notifyListeners();
   }
 
-  void _cancelWatchInstallIfLocallyAborted(({String pair, String epoch}) session) {
-    if (!_disposed && _localUploadCancelled) {
+  void _cancelWatchInstallIfLocallyAborted(
+    ({String pair, String epoch}) session,
+  ) {
+    if (!_disposed && _appUploadGuard.cancelled) {
       final current = _activeAppInstallerSession();
       if (current != null &&
           current.pair == session.pair &&
@@ -412,7 +384,8 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         >(
           file,
           chunkSize: WatchProvider._uploadChunkBytes,
-          isActive: () => _isUploadActive(uploadGen, session.pair, session.epoch),
+          isActive: () =>
+              _isUploadActive(uploadGen, session.pair, session.epoch),
           onChunk: (offset, slice) async {
             final resp = await _bridge.appendWatchAppUpload(
               pairId: session.pair,
@@ -635,10 +608,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
       );
     }
 
-    final uploadGen = ++_localUploadGeneration;
-    _localUploadCancelled = false;
-    _localUploadPair = session.pair;
-    _localUploadEpoch = session.epoch;
+    final uploadGen = _appUploadGuard.begin(session);
     _watchAppInstallCache.requested = true;
     final priorState = _watchAppInstallCache.snapshot;
     final priorMeta = _observations.watchAppInstall;
@@ -729,7 +699,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         actualLength: actualLength,
         onUploadStarted: (startedId) {
           uploadId = startedId;
-          _activeLocalUploadId = startedId;
+          _appUploadGuard.setActiveUploadId(startedId);
         },
       );
       if (uploadResult.failure != null) {
@@ -771,9 +741,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
         detail: e.message,
       );
     } finally {
-      if (_activeLocalUploadId == uploadId) {
-        _activeLocalUploadId = null;
-      }
+      _appUploadGuard.clearActiveUploadIdIf(uploadId);
       if (uploadId != null && !queued) {
         await _bridge.cancelWatchAppUpload(uploadId!);
       }
@@ -784,10 +752,7 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
   Future<({String status, String? requestId})> cancelWatchAppInstall() async {
     if (_disposed) return (status: 'UNAVAILABLE', requestId: null);
     if (_watchAppLocalUpload.isBusy) {
-      _localUploadGeneration++;
-      _localUploadCancelled = true;
-      final activeId = _activeLocalUploadId;
-      _activeLocalUploadId = null;
+      final activeId = _appUploadGuard.abort(resetSessionRefs: false);
       if (activeId != null) {
         await _bridge.cancelWatchAppUpload(activeId);
       }
@@ -825,114 +790,6 @@ mixin _WatchProviderInstallMixin on _WatchProviderBase, _WatchProviderAppsMixin 
       );
     }
     return res;
-  }
-
-  void _clearWatchProfilesCache() => _watchProfilesCache.clear();
-
-  void _syncWatchProfilesState() => _syncDomainCache<WatchProfilesSnapshot>(
-    cache: _watchProfilesCache,
-    featureEnabled: _features.appInstaller,
-    isObserved: () => _observations.watchProfiles.observed,
-    metaRevision: () => _observations.watchProfiles.revision,
-    metaEpoch: () => _observations.watchProfiles.epoch,
-    asOfflineReadOnly: (s) => s.asOfflineReadOnly(),
-    isLive: (s) => s.live,
-    startFetch: _startWatchProfilesFetch,
-  );
-
-  WatchProfilesMetadata get watchProfilesMetadata =>
-      _observations.watchProfiles;
-  WatchProfilesSnapshot? get watchProfilesSnapshot =>
-      _watchProfilesCache.snapshot;
-  bool get watchProfilesLoading => _watchProfilesCache.loading;
-
-  Future<WatchProfilesSnapshot?> getWatchProfiles({bool force = false}) =>
-      _getDomainSnapshot<WatchProfilesSnapshot>(
-        cache: _watchProfilesCache,
-        force: force,
-        isObserved: () => _observations.watchProfiles.observed,
-        metaRevision: () => _observations.watchProfiles.revision,
-        metaEpoch: () => _observations.watchProfiles.epoch,
-        startFetch: _startWatchProfilesFetch,
-      );
-
-  Future<WatchProfilesSnapshot?> _startWatchProfilesFetch() =>
-      _startDomainFetch<WatchProfilesSnapshot>(
-        cache: _watchProfilesCache,
-        fetch: (generation) => _fetchDomainSnapshot<WatchProfilesSnapshot>(
-          cache: _watchProfilesCache,
-          generation: generation,
-          guardPairChange: true,
-          isObserved: () => _observations.watchProfiles.observed,
-          metaRevision: () => _observations.watchProfiles.revision,
-          metaEpoch: () => _observations.watchProfiles.epoch,
-          fetchFromBridge: _bridge.getWatchProfiles,
-          getPair: (s) => s.pair,
-          getEpoch: (s) => s.epoch,
-          getRevision: (s) => s.revision,
-          isLive: (s) => s.live,
-          asOfflineReadOnly: (s) => s.asOfflineReadOnly(),
-          startFetch: _startWatchProfilesFetch,
-        ),
-      );
-
-  Future<({String status, String? requestId})> refreshWatchProfiles() {
-    if (_disposed ||
-        !_features.appInstaller ||
-        !_observations.device.isConnected) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    final session = _activeAppInstallerSession();
-    if (session == null) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _bridge.refreshWatchProfiles(
-      pairId: session.pair,
-      epoch: session.epoch,
-    );
-  }
-
-  Future<({String status, String? requestId})> installWatchProfile(
-    Uint8List profileBytes,
-    String sha256,
-  ) {
-    if (_disposed ||
-        !_features.appInstaller ||
-        !_observations.device.isConnected) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    final session = _activeAppInstallerSession();
-    if (session == null) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _bridge.installWatchProfile(
-      profileBytes: profileBytes,
-      sha256: sha256,
-      pairId: session.pair,
-      epoch: session.epoch,
-    );
-  }
-
-  Future<({String status, String? requestId})> removeWatchProfile(
-    String profileUuid,
-  ) {
-    if (_disposed ||
-        !_features.appInstaller ||
-        !_observations.device.isConnected) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    if (!WatchProfilesSnapshot.isValidProfileUuid(profileUuid)) {
-      return Future.value((status: 'REJECTED', requestId: null));
-    }
-    final session = _activeAppInstallerSession();
-    if (session == null) {
-      return Future.value((status: 'UNAVAILABLE', requestId: null));
-    }
-    return _bridge.removeWatchProfile(
-      profileUuid,
-      pairId: session.pair,
-      epoch: session.epoch,
-    );
   }
 }
 

@@ -4617,7 +4617,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get appleAccountActionRequiredBadge => 'Требуется действие';
 
   @override
-  String get appleAccountCompanionSection => 'АККАУНТ APPLE НА КОМПАНЬОНЕ';
+  String get appleAccountCompanionSection => 'Аккаунт Apple на компаньоне';
 
   @override
   String get appleAccountCompanionFooter =>
@@ -4676,13 +4676,13 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get appleAccountTokenReadinessSection =>
-      'ГОТОВНОСТЬ ТОКЕНОВ ХРАНИЛИЩА';
+      'Готовность токенов хранилища';
 
   @override
-  String get appleAccountTokenMediaPurchases => 'Медиа и покупки (PET)';
+  String get appleAccountTokenMediaPurchases => 'Медиа и покупки';
 
   @override
-  String get appleAccountTokenICloud => 'iCloud (PLT + idmsdata)';
+  String get appleAccountTokenICloud => 'iCloud';
 
   @override
   String get appleAccountTokenPassbook => 'Apple Pay (Passbook)';
@@ -4748,7 +4748,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get appleAccountEnterTwoFactorCode => 'Ввести код подтверждения';
 
   @override
-  String get appleAccountWatchSection => 'АККАУНТЫ НА APPLE WATCH';
+  String get appleAccountWatchSection => 'Аккаунты на Apple Watch';
 
   @override
   String get appleAccountWatchConnectHint =>
@@ -4767,10 +4767,10 @@ class AppLocalizationsRu extends AppLocalizations {
   String get appleAccountWatchNotSignedIn => 'Нет входа';
 
   @override
-  String get appleAccountWatchHardwareSection => 'ГОТОВНОСТЬ АППАРАТУРЫ ЧАСОВ';
+  String get appleAccountWatchHardwareSection => 'Готовность аппаратуры часов';
 
   @override
-  String get appleAccountWatchAkDeviceRow => 'Идентификатор часов (AKDevice)';
+  String get appleAccountWatchAkDeviceRow => 'Идентификатор часов';
 
   @override
   String get appleAccountWatchHardwareAnisetteRow => 'Аппаратный Anisette';
@@ -4863,7 +4863,7 @@ class AppLocalizationsRu extends AppLocalizations {
   String get walletAndApplePayTitle => 'Wallet и Apple Pay';
 
   @override
-  String get walletPassesSectionTitle => 'КАРТЫ И БИЛЕТЫ WALLET (.PKPASS)';
+  String get walletPassesSectionTitle => 'Карты и билеты Wallet (.pkpass)';
 
   @override
   String get walletPassesSectionFooter =>
@@ -4970,7 +4970,7 @@ class AppLocalizationsRu extends AppLocalizations {
       'Подождите несколько секунд перед повторной проверкой готовности.';
 
   @override
-  String get walletReadinessSectionTitle => 'ГОТОВНОСТЬ АВТОНОМНОГО APPLE PAY';
+  String get walletReadinessSectionTitle => 'Готовность автономного Apple Pay';
 
   @override
   String get walletReadinessSectionFooter =>
@@ -5047,14 +5047,14 @@ class AppLocalizationsRu extends AppLocalizations {
   String get walletReadinessViaSocks => 'Через SOCKS5-прокси';
 
   @override
-  String get walletAddCardGuideTitle => 'КАК ДОБАВИТЬ КАРТУ НА APPLE WATCH';
+  String get walletAddCardGuideTitle => 'Как добавить карту на Apple Watch';
 
   @override
   String get walletAddCardGuideSteps =>
       '1. Войдите в аккаунт Apple и синхронизируйте iCloud с Apple Watch.\n2. Убедитесь, что на часах задан код-пароль и они разблокированы.\n3. Откройте Wallet на Apple Watch, нажмите «Добавить карту» (+), введите реквизиты карты и подтвердите её в банке прямо на часах.\n\nКарты записываются напрямую в аппаратный Secure Element часов.';
 
   @override
-  String get appStoreReadinessSectionTitle => 'ГОТОВНОСТЬ APP STORE НА ЧАСАХ';
+  String get appStoreReadinessSectionTitle => 'Готовность App Store на часах';
 
   @override
   String get appStoreReadinessSectionFooter =>
@@ -5068,4 +5068,80 @@ class AppLocalizationsRu extends AppLocalizations {
 
   @override
   String get appStoreReadinessAccountMissing => 'Требуется вход';
+
+  @override
+  String get watchReadinessCommandQueued => 'Проверка готовности запущена.';
+
+  @override
+  String get watchReadinessCommandUnavailable =>
+      'Служба проверки готовности недоступна.';
+
+  @override
+  String watchReadinessCommandRejected(String code) {
+    return 'Не удалось проверить готовность ($code).';
+  }
+
+  @override
+  String get appleAccountEmailRequired =>
+      'Введите адрес электронной почты аккаунта Apple.';
+
+  @override
+  String get appleAccountPasswordRequired =>
+      'Введите пароль от аккаунта Apple.';
+
+  @override
+  String get walletPassFileTooLarge =>
+      'Файл карты слишком большой (максимум 8 МиБ).';
+
+  @override
+  String get walletPassFileEmpty => 'Выбранный файл карты пуст.';
+
+  @override
+  String get walletPassFileInvalid =>
+      'Выбранный файл не является корректным файлом Apple Wallet (.pkpass).';
+
+  @override
+  String get appleErrorWatchNotConnected => 'Apple Watch не подключены.';
+
+  @override
+  String get appleErrorSessionMismatch =>
+      'Сессия с часами изменилась. Повторите попытку.';
+
+  @override
+  String get appleErrorInvalidAnisetteUrl =>
+      'Введите корректный HTTPS-адрес сервера Anisette.';
+
+  @override
+  String get appleErrorRateLimited =>
+      'Слишком много запросов. Подождите немного и повторите попытку.';
+
+  @override
+  String get appleErrorBusy => 'Другая операция уже выполняется. Подождите.';
+
+  @override
+  String get appleErrorWalletSyncTimeout =>
+      'Истекло время ожидания синхронизации Wallet с Apple Watch.';
+
+  @override
+  String get appleErrorInvalidCredentials =>
+      'Неверный адрес электронной почты или пароль аккаунта Apple.';
+
+  @override
+  String get appleErrorNetworkFailed =>
+      'Сетевой запрос не выполнен. Проверьте подключение и повторите попытку.';
+
+  @override
+  String get appStoreReadinessVaultOnly => 'Готово к отправке на часы';
+
+  @override
+  String get appleAccountAuthTypeHsa2 => 'Двухфакторная аутентификация';
+
+  @override
+  String get appleAccountAuthTypeHsa1 => 'Двухэтапная проверка';
+
+  @override
+  String get appleAccountAuthTypeSa => 'Стандартный пароль';
+
+  @override
+  String get appleAccountAuthTypeManaged => 'Управляемый аккаунт Apple';
 }

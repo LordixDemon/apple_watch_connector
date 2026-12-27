@@ -9,10 +9,11 @@ import '../../providers/watch_connection_provider.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_form_controls.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
+import '../../widgets/watch_operation_tracker.dart';
 import 'notifications_screen.dart';
 import 'watch_app_ui_helpers.dart';
 
@@ -38,27 +39,30 @@ class WatchAppDetailScreen extends StatefulWidget {
 }
 
 class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
-  StreamSubscription<Map<String, dynamic>>? _opSub;
+  late final WatchAppPrefsCommandController _prefsController;
+  late final WatchOperationTracker _uninstallTracker;
   WatchConnectionProvider? _connectionProvider;
   WatchProvider? _watchProvider;
-  bool _submitting = false;
-  String? _pendingRequestId;
-  bool _prefSubmitting = false;
-  String? _prefRequestId;
-  ({String pair, String epoch})? _submittedPrefSession;
-  String? _statusMessage;
-  bool _statusIsError = false;
 
   @override
   void initState() {
     super.initState();
     _watchProvider = context.read<WatchProvider>();
     _connectionProvider = context.read<WatchConnectionProvider>();
+    _prefsController = WatchAppPrefsCommandController(provider: _watchProvider!)
+      ..addListener(_onTrackerChanged);
+    _uninstallTracker = WatchOperationTracker(
+      stream: _watchProvider!.operationStatusStream,
+      completeOnAppAck: false,
+      handleUnknownAsFailure: false,
+      onConfirmed: () {
+        if (mounted) {
+          unawaited(context.read<WatchProvider>().getWatchApps(force: true));
+        }
+      },
+    )..addListener(_onTrackerChanged);
     _connectionProvider!.addListener(_handleSessionStateChanged);
     _watchProvider!.addListener(_handleSessionStateChanged);
-    _opSub = _watchProvider!.operationStatusStream.listen(
-      _handleOperationStatus,
-    );
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final provider = context.read<WatchProvider>();
@@ -68,17 +72,8 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
     });
   }
 
-  bool _isActivePrefSession(
-    WatchProvider provider,
-    ({String pair, String epoch})? expected,
-  ) {
-    if (!provider.device.isConnected) return false;
-    final snap = provider.watchAppPrefsSnapshot;
-    if (snap == null || !snap.live) return false;
-    if (expected == null) return true;
-    final current = provider.activeWatchAppPrefsSession;
-    if (current != expected) return false;
-    return snap.pair == expected.pair && snap.epoch == expected.epoch;
+  void _onTrackerChanged() {
+    if (mounted) setState(() {});
   }
 
   void _handleSessionStateChanged() {
@@ -89,164 +84,23 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
         (provider?.device.isConnected ?? false);
     final catalog = provider?.watchAppCatalog;
     final catalogLive = connected && catalog != null && catalog.live;
-    final clearUninstall =
-        !catalogLive && (_submitting || _pendingRequestId != null);
-    final prefsValid =
-        connected &&
-        provider != null &&
-        _isActivePrefSession(provider, _submittedPrefSession);
-    final clearPrefs =
-        !prefsValid && (_prefSubmitting || _prefRequestId != null);
-    if (clearUninstall || clearPrefs) {
-      setState(() {
-        if (clearUninstall) {
-          _submitting = false;
-          _pendingRequestId = null;
-        }
-        if (clearPrefs) {
-          _prefSubmitting = false;
-          _prefRequestId = null;
-          _submittedPrefSession = null;
-        }
-        _statusMessage = null;
-        _statusIsError = false;
-      });
+    if (!catalogLive && _uninstallTracker.isBusy) {
+      _uninstallTracker.reset(clearStatus: true);
     }
-  }
-
-  void _handleOperationStatus(Map<String, dynamic> event) {
-    if (!mounted) return;
-    final reqId = event['requestId'];
-    final status = event['status'];
-    if (reqId is! String || status is! String) return;
-    final s = Strings.of(context);
-    if (_prefRequestId != null && reqId == _prefRequestId) {
-      switch (status) {
-        case 'HAL_ACCEPTED':
-        case 'IDS_QUEUED':
-          setState(() {
-            _statusMessage = s.appPrefsStatusQueued;
-            _statusIsError = false;
-          });
-        case 'APP_ACK_RECEIVED':
-        case 'APP_RESPONSE_RECEIVED':
-          setState(() {
-            _prefRequestId = null;
-            _prefSubmitting = false;
-            _submittedPrefSession = null;
-            _statusMessage = s.appPrefsStatusConfirmed;
-            _statusIsError = false;
-          });
-          unawaited(
-            context.read<WatchProvider>().getWatchAppPreferences(force: true),
-          );
-        case 'REJECTED':
-          setState(() {
-            _prefRequestId = null;
-            _prefSubmitting = false;
-            _submittedPrefSession = null;
-            _statusMessage = s.appPrefsStatusRejected;
-            _statusIsError = true;
-          });
-        case 'FAILED':
-        case 'EXPIRED':
-        case 'UNKNOWN':
-          setState(() {
-            _prefRequestId = null;
-            _prefSubmitting = false;
-            _submittedPrefSession = null;
-            _statusMessage = s.appPrefsStatusFailed;
-            _statusIsError = true;
-          });
-      }
-      return;
-    }
-    if (_pendingRequestId == null || reqId != _pendingRequestId) return;
-    switch (status) {
-      case 'HAL_ACCEPTED':
-      case 'IDS_QUEUED':
-      case 'APP_ACK_RECEIVED':
-        setState(() {
-          _statusMessage = s.watchAppsStatusQueued;
-          _statusIsError = false;
-        });
-      case 'APP_RESPONSE_RECEIVED':
-        setState(() {
-          _pendingRequestId = null;
-          _submitting = false;
-          _statusMessage = s.watchAppsStatusConfirmed;
-          _statusIsError = false;
-        });
-        unawaited(context.read<WatchProvider>().getWatchApps(force: true));
-      case 'REJECTED':
-        setState(() {
-          _pendingRequestId = null;
-          _submitting = false;
-          _statusMessage = s.watchAppsStatusRejected;
-          _statusIsError = true;
-        });
-      case 'FAILED':
-      case 'EXPIRED':
-        setState(() {
-          _pendingRequestId = null;
-          _submitting = false;
-          _statusMessage = s.watchAppsStatusFailed;
-          _statusIsError = true;
-        });
+    if (!connected && _prefsController.isBusy) {
+      _prefsController.reset(clearStatus: true);
     }
   }
 
   Future<void> _submitPrefDelta(String? payloadJson) async {
-    if (_prefSubmitting || payloadJson == null) return;
-    final s = Strings.of(context);
-    final provider = context.read<WatchProvider>();
-    final snap = provider.watchAppPrefsSnapshot;
-    final submittedSession = provider.activeWatchAppPrefsSession;
-    if ((_connectionProvider?.state.connected != true) ||
-        snap == null ||
-        !snap.live ||
-        !snap.canEdit ||
-        submittedSession == null ||
-        !_isActivePrefSession(provider, submittedSession)) {
-      return;
-    }
-    setState(() {
-      _prefSubmitting = true;
-      _prefRequestId = null;
-      _submittedPrefSession = submittedSession;
-      _statusMessage = null;
-      _statusIsError = false;
-    });
-    final receipt = await provider.updateWatchAppPreferences(payloadJson);
+    if (_prefsController.isBusy || payloadJson == null) return;
+    if (_connectionProvider?.state.connected != true) return;
+    _uninstallTracker.reset(clearStatus: true);
+    await _prefsController.submitDelta(payloadJson);
     if (!mounted) return;
-    if ((_connectionProvider?.state.connected != true) ||
-        !_isActivePrefSession(provider, submittedSession)) {
-      setState(() {
-        _prefSubmitting = false;
-        _prefRequestId = null;
-        _submittedPrefSession = null;
-        _statusMessage = null;
-        _statusIsError = false;
-      });
-      return;
+    if (_connectionProvider?.state.connected != true) {
+      _prefsController.reset(clearStatus: true);
     }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _prefRequestId = receipt.requestId;
-        _statusMessage = s.appPrefsStatusQueued;
-        _statusIsError = false;
-      });
-      return;
-    }
-    setState(() {
-      _prefSubmitting = false;
-      _prefRequestId = null;
-      _submittedPrefSession = null;
-      _statusIsError = true;
-      _statusMessage = receipt.status == 'REJECTED'
-          ? s.appPrefsStatusRejected
-          : s.appPrefsStatusUnavailable;
-    });
   }
 
   String _returnTimeoutLabel(AppLocalizations s, int? seconds) =>
@@ -336,32 +190,18 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
   }
 
   Future<void> _confirmAndUninstall(WatchAppInfo app, String appName) async {
-    if (_submitting) return;
+    if (_uninstallTracker.isBusy) return;
     final s = Strings.of(context);
-    final confirmed = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (dialogContext) => CupertinoAlertDialog(
-        title: Text(s.watchAppsUninstallConfirmTitle(appName)),
-        content: Text(s.watchAppsUninstallConfirmMessage(appName)),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(s.cancel),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(s.watchAppsUninstallConfirmAction),
-          ),
-        ],
-      ),
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: s.watchAppsUninstallConfirmTitle(appName),
+      message: s.watchAppsUninstallConfirmMessage(appName),
+      confirmLabel: s.watchAppsUninstallConfirmAction,
+      cancelLabel: s.cancel,
     );
-    if (confirmed != true || !mounted) return;
-    setState(() {
-      _submitting = true;
-      _statusMessage = null;
-      _statusIsError = false;
-    });
+    if (!confirmed || !mounted) return;
+    _prefsController.reset(clearStatus: true);
+    _uninstallTracker.beginSubmit();
     final receipt = await context.read<WatchProvider>().uninstallWatchApp(
       app.bundleId,
     );
@@ -369,37 +209,23 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
     final connected = context.read<WatchConnectionProvider>().state.connected;
     final liveCatalog = context.read<WatchProvider>().watchAppCatalog;
     if (!connected || liveCatalog == null || !liveCatalog.live) {
-      setState(() {
-        _submitting = false;
-        _pendingRequestId = null;
-        _statusMessage = null;
-        _statusIsError = false;
-      });
+      _uninstallTracker.reset(clearStatus: true);
       return;
     }
-    if (receipt.status == 'QUEUED' && receipt.requestId != null) {
-      setState(() {
-        _pendingRequestId = receipt.requestId;
-        _statusMessage = s.watchAppsStatusQueued;
-        _statusIsError = false;
-      });
-      return;
-    }
-    setState(() {
-      _submitting = false;
-      _pendingRequestId = null;
-      _statusIsError = true;
-      _statusMessage = receipt.status == 'REJECTED'
-          ? s.watchAppsStatusRejected
-          : s.watchAppsStatusUnavailable;
-    });
+    _uninstallTracker.attachReceipt((
+      status: receipt.status,
+      requestId: receipt.requestId,
+    ));
   }
 
   @override
   void dispose() {
     _connectionProvider?.removeListener(_handleSessionStateChanged);
     _watchProvider?.removeListener(_handleSessionStateChanged);
-    unawaited(_opSub?.cancel());
+    _prefsController.removeListener(_onTrackerChanged);
+    _uninstallTracker.removeListener(_onTrackerChanged);
+    _prefsController.dispose();
+    _uninstallTracker.dispose();
     super.dispose();
   }
 
@@ -603,13 +429,12 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
               onChanged: canEditPrefs
                   ? (v) => unawaited(
                       _submitPrefDelta(
-                        WatchAppPreferencesSnapshot
-                            .encodeBacklightPrivacyAppDelta(
-                              bundleId: widget.bundleId,
-                              privateForApp: v,
-                              privateForNotification: bpHideNotif,
-                              privateForLiveActivities: bpHideLa,
-                            ),
+                        WatchAppPreferencesSnapshot.encodeBacklightPrivacyAppDelta(
+                          bundleId: widget.bundleId,
+                          privateForApp: v,
+                          privateForNotification: bpHideNotif,
+                          privateForLiveActivities: bpHideLa,
+                        ),
                       ),
                     )
                   : null,
@@ -625,13 +450,12 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
               onChanged: canEditPrefs
                   ? (v) => unawaited(
                       _submitPrefDelta(
-                        WatchAppPreferencesSnapshot
-                            .encodeBacklightPrivacyAppDelta(
-                              bundleId: widget.bundleId,
-                              privateForApp: bpHideApp,
-                              privateForNotification: v,
-                              privateForLiveActivities: bpHideLa,
-                            ),
+                        WatchAppPreferencesSnapshot.encodeBacklightPrivacyAppDelta(
+                          bundleId: widget.bundleId,
+                          privateForApp: bpHideApp,
+                          privateForNotification: v,
+                          privateForLiveActivities: bpHideLa,
+                        ),
                       ),
                     )
                   : null,
@@ -647,13 +471,12 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
               onChanged: canEditPrefs
                   ? (v) => unawaited(
                       _submitPrefDelta(
-                        WatchAppPreferencesSnapshot
-                            .encodeBacklightPrivacyAppDelta(
-                              bundleId: widget.bundleId,
-                              privateForApp: bpHideApp,
-                              privateForNotification: bpHideNotif,
-                              privateForLiveActivities: v,
-                            ),
+                        WatchAppPreferencesSnapshot.encodeBacklightPrivacyAppDelta(
+                          bundleId: widget.bundleId,
+                          privateForApp: bpHideApp,
+                          privateForNotification: bpHideNotif,
+                          privateForLiveActivities: v,
+                        ),
                       ),
                     )
                   : null,
@@ -668,11 +491,10 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
               onTap: canEditPrefs
                   ? () => unawaited(
                       _submitPrefDelta(
-                        WatchAppPreferencesSnapshot
-                            .encodeBacklightPrivacyAppDelta(
-                              bundleId: widget.bundleId,
-                              resetToDefault: true,
-                            ),
+                        WatchAppPreferencesSnapshot.encodeBacklightPrivacyAppDelta(
+                          bundleId: widget.bundleId,
+                          resetToDefault: true,
+                        ),
                       ),
                     )
                   : null,
@@ -692,12 +514,11 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
               onChanged: canEditPrefs
                   ? (v) => unawaited(
                       _submitPrefDelta(
-                        WatchAppPreferencesSnapshot
-                            .encodeLiveActivitiesAppDelta(
-                              bundleId: widget.bundleId,
-                              allow: v,
-                              autoLaunchBehavior: laBehavior,
-                            ),
+                        WatchAppPreferencesSnapshot.encodeLiveActivitiesAppDelta(
+                          bundleId: widget.bundleId,
+                          allow: v,
+                          autoLaunchBehavior: laBehavior,
+                        ),
                       ),
                     )
                   : null,
@@ -721,11 +542,10 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
               onTap: canEditPrefs
                   ? () => unawaited(
                       _submitPrefDelta(
-                        WatchAppPreferencesSnapshot
-                            .encodeLiveActivitiesAppDelta(
-                              bundleId: widget.bundleId,
-                              resetToDefault: true,
-                            ),
+                        WatchAppPreferencesSnapshot.encodeLiveActivitiesAppDelta(
+                          bundleId: widget.bundleId,
+                          resetToDefault: true,
+                        ),
                       ),
                     )
                   : null,
@@ -753,7 +573,7 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
             isDestructive: true,
             showChevron: false,
             enabled: canUninstall,
-            trailing: _submitting
+            trailing: _uninstallTracker.isBusy
                 ? const CupertinoActivityIndicator(radius: 9)
                 : null,
             onTap: canUninstall
@@ -805,54 +625,65 @@ class _WatchAppDetailScreenState extends State<WatchAppDetailScreen> {
         catalog.live &&
         catalog.removabilityObserved &&
         app.canUninstall &&
-        !_submitting;
+        !_uninstallTracker.isBusy;
     final canEditPrefs =
         detail.features.appLayout &&
         detail.connected &&
         appPrefs != null &&
         appPrefs.live &&
         appPrefs.canEdit &&
-        !_prefSubmitting;
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
+        !_prefsController.isBusy;
 
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: appName,
-        previousPageTitle: s.installedAppsTitle,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
-        ),
-        children: [
-          if (_statusMessage != null)
-            WatchStatusBanner(
-              icon: _statusIsError
-                  ? CupertinoIcons.exclamationmark_triangle_fill
-                  : CupertinoIcons.checkmark_circle_fill,
-              tint: _statusIsError
-                  ? IosColors.systemRed
-                  : IosColors.systemGreen,
-              text: _statusMessage!,
-              leading: _pendingRequestId != null || _prefRequestId != null
-                  ? const CupertinoActivityIndicator(radius: 8)
-                  : null,
-            ),
-          _buildInfoSection(s, catalog, app),
-          if (detail.features.appLayout && stillInstalled)
-            ..._buildPreferencesSections(context, s, detail, canEditPrefs),
-          if (stillInstalled)
-            _buildUninstallSection(
-              s,
-              catalog,
-              app,
-              appName,
-              canUninstall: canUninstall,
-            ),
-        ],
-      ),
+    final prefMessages = WatchOperationMessages(
+      queued: s.appPrefsStatusQueued,
+      confirmed: s.appPrefsStatusConfirmed,
+      rejected: s.appPrefsStatusRejected,
+      failed: s.appPrefsStatusFailed,
+      unavailable: s.appPrefsStatusUnavailable,
+    );
+    final uninstallMessages = WatchOperationMessages(
+      queued: s.watchAppsStatusQueued,
+      confirmed: s.watchAppsStatusConfirmed,
+      rejected: s.watchAppsStatusRejected,
+      failed: s.watchAppsStatusFailed,
+      unavailable: s.watchAppsStatusUnavailable,
+    );
+    final prefBannerText = _prefsController.showBanner
+        ? prefMessages.textFor(_prefsController.phase)
+        : null;
+    final uninstallBannerText = _uninstallTracker.showBanner
+        ? uninstallMessages.textFor(_uninstallTracker.phase)
+        : null;
+    final statusMessage = prefBannerText ?? uninstallBannerText;
+    final statusIsError = prefBannerText != null
+        ? _prefsController.isError
+        : _uninstallTracker.isError;
+    final statusPending = prefBannerText != null
+        ? _prefsController.isPending
+        : _uninstallTracker.isPending;
+
+    return IosSubpageScaffold(
+      title: appName,
+      previousPageTitle: s.installedAppsTitle,
+      children: [
+        if (statusMessage != null)
+          WatchStatusBanner.feedback(
+            text: statusMessage,
+            isError: statusIsError,
+            pending: statusPending,
+          ),
+        _buildInfoSection(s, catalog, app),
+        if (detail.features.appLayout && stillInstalled)
+          ..._buildPreferencesSections(context, s, detail, canEditPrefs),
+        if (stillInstalled)
+          _buildUninstallSection(
+            s,
+            catalog,
+            app,
+            appName,
+            canUninstall: canUninstall,
+          ),
+      ],
     );
   }
 }

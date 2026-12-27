@@ -89,13 +89,13 @@ extension _RustBridgeTransportWallet on RustBridgeTransport {
             'pairId': pairArg
           else if (isConnected &&
               currentPair is String &&
-              RustBridgeTransport._uuidPattern.hasMatch(currentPair))
+              kWatchLowerUuidPattern.hasMatch(currentPair))
             'pairId': currentPair,
           if (isConnected && epochArg is String)
             'epoch': epochArg
           else if (isConnected &&
               currentEpoch is String &&
-              RustBridgeTransport._uuidPattern.hasMatch(currentEpoch))
+              kWatchLowerUuidPattern.hasMatch(currentEpoch))
             'epoch': currentEpoch,
         });
       case 'getWatchWalletState':
@@ -114,8 +114,7 @@ extension _RustBridgeTransportWallet on RustBridgeTransport {
           return RustBridgeTransport._transportUnavailable();
         }
         final uploadId = arguments?['uploadId'];
-        if (uploadId is! String ||
-            !RustBridgeTransport._uuidPattern.hasMatch(uploadId)) {
+        if (uploadId is! String || !kWatchLowerUuidPattern.hasMatch(uploadId)) {
           return RustBridgeTransport._transportRejected(
             errorCode: 'INVALID_ARGUMENT',
           );
@@ -157,9 +156,9 @@ extension _RustBridgeTransportWallet on RustBridgeTransport {
             if (filePath is! String ||
                 filePath.isEmpty ||
                 filePath.length > 4096 ||
-                RustBridgeTransport._controlCharsPattern.hasMatch(filePath) ||
+                kWatchControlCharsPattern.hasMatch(filePath) ||
                 digest is! String ||
-                !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
+                !kWatchSha256Pattern.hasMatch(digest)) {
               return RustBridgeTransport._transportRejected(
                 errorCode: 'INVALID_ARGUMENT',
               );
@@ -178,7 +177,7 @@ extension _RustBridgeTransportWallet on RustBridgeTransport {
                 totalBytes < 1 ||
                 totalBytes > kWatchWalletMaxPassBytes ||
                 digest is! String ||
-                !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
+                !kWatchSha256Pattern.hasMatch(digest)) {
               return RustBridgeTransport._transportRejected(
                 errorCode: totalBytes is int && totalBytes == 0
                     ? 'EMPTY_FILE'
@@ -203,7 +202,7 @@ extension _RustBridgeTransportWallet on RustBridgeTransport {
               maxBytes: kWatchWalletChunkBytes,
             );
             if (uploadId is! String ||
-                !RustBridgeTransport._uuidPattern.hasMatch(uploadId) ||
+                !kWatchLowerUuidPattern.hasMatch(uploadId) ||
                 byteOffset is! int ||
                 byteOffset < 0 ||
                 chunkB64 == null) {
@@ -223,9 +222,9 @@ extension _RustBridgeTransportWallet on RustBridgeTransport {
             final uploadId = arguments?['uploadId'];
             final digest = arguments?['sha256'];
             if (uploadId is! String ||
-                !RustBridgeTransport._uuidPattern.hasMatch(uploadId) ||
+                !kWatchLowerUuidPattern.hasMatch(uploadId) ||
                 digest is! String ||
-                !RustBridgeTransport._sha256Pattern.hasMatch(digest)) {
+                !kWatchSha256Pattern.hasMatch(digest)) {
               return RustBridgeTransport._transportRejected(
                 errorCode: 'INVALID_ARGUMENT',
               );

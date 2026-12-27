@@ -6,6 +6,7 @@ import '../models/watch_connection_state.dart';
 import '../providers/watch_connection_provider.dart';
 import '../theme/ios_colors.dart';
 import '../theme/companion_spacing.dart';
+import 'ios_filled_button.dart';
 import 'setup_progress_label.dart';
 
 /// Forms remain local to this widget. Sensitive inputs are cleared after each request.
@@ -179,7 +180,7 @@ class _WatchSetupPanelState extends State<WatchSetupPanel> {
             for (final watch in state.discoveredWatches)
               Padding(
                 padding: const EdgeInsets.only(top: 12),
-                child: CupertinoButton.filled(
+                child: IosFilledButton(
                   borderRadius: BorderRadius.circular(12),
                   padding: const EdgeInsets.symmetric(
                     vertical: 12,
@@ -259,7 +260,7 @@ class _WatchSetupPanelState extends State<WatchSetupPanel> {
               },
             ),
             const SizedBox(height: 12),
-            CupertinoButton.filled(
+            IosFilledButton(
               borderRadius: BorderRadius.circular(12),
               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
               onPressed: _pin.text.length == 6 && !provider.sending
@@ -328,7 +329,7 @@ class _WatchSetupPanelState extends State<WatchSetupPanel> {
                 ),
             ],
             const SizedBox(height: 14),
-            CupertinoButton.filled(
+            IosFilledButton(
               borderRadius: BorderRadius.circular(12),
               padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 20),
               onPressed:

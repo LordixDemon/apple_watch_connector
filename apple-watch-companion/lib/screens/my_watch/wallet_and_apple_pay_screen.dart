@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_apple_account.dart';
@@ -7,12 +8,11 @@ import '../../models/watch_features.dart';
 import '../../models/watch_wallet.dart';
 import '../../providers/watch_provider.dart';
 import '../../services/watch_face_files.dart';
-import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
+import '../../widgets/ios_form_controls.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
-import '../../widgets/ios_nav_bar.dart';
-import '../../widgets/liquid_glass/liquid_glass_tab_bar.dart';
+import '../../widgets/ios_subpage_scaffold.dart';
 import 'apple_account_screen.dart';
 import 'watch_app_ui_helpers.dart';
 import 'watch_readiness_ui_helpers.dart';
@@ -27,6 +27,8 @@ typedef _WalletScreenSlice = ({
   bool connected,
   WatchFeatures features,
 });
+
+enum _WalletBannerSource { none, walletCommand, walletPicker, readinessCommand }
 
 /// Apple Wallet (`.pkpass`) sync and autonomous on-Watch Apple Pay readiness screen.
 class WalletAndApplePayScreen extends StatefulWidget {
@@ -46,35 +48,128 @@ class WalletAndApplePayScreen extends StatefulWidget {
 
 class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
   final WatchFaceFiles _files = WatchFaceFiles();
+  WatchProvider? _provider;
+  bool _initialLoadTriggered = false;
   bool _submitting = false;
   bool _probing = false;
   String? _bannerMessage;
   bool _bannerIsError = false;
+  _WalletBannerSource _bannerSource = _WalletBannerSource.none;
+  bool _hadWalletSnapshot = false;
+  int? _lastWalletRevision;
+  int? _lastWalletUpdatedAtMs;
+  bool _hadReadinessSnapshot = false;
+  int? _lastReadinessRevision;
+  int? _lastReadinessLastProbeAtMs;
 
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final provider = context.read<WatchProvider>();
-      if (provider.features.watchWallet) {
-        unawaited(provider.getWatchReadinessState(force: true));
-        if (provider.device.isConnected) {
-          unawaited(provider.getWatchWalletState(force: true));
-        }
-      }
-      if (provider.features.appleAccount) {
-        unawaited(provider.getAppleAccountState(force: true));
-      }
-    });
+  void _syncSnapshotMarkers(WatchProvider provider) {
+    final wallet = provider.watchWalletSnapshot;
+    _hadWalletSnapshot = wallet != null;
+    _lastWalletRevision = wallet?.revision;
+    _lastWalletUpdatedAtMs = wallet?.updatedAtMs;
+    final readiness = provider.watchReadinessSnapshot;
+    _hadReadinessSnapshot = readiness != null;
+    _lastReadinessRevision = readiness?.revision;
+    _lastReadinessLastProbeAtMs = readiness?.lastProbeAtMs;
   }
 
-  void _reportReceipt(WatchWalletCommandReceipt receipt, AppLocalizations s) {
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextProvider = context.read<WatchProvider>();
+    if (!identical(_provider, nextProvider)) {
+      _provider?.removeListener(_onProviderChanged);
+      _provider = nextProvider;
+      _syncSnapshotMarkers(nextProvider);
+      nextProvider.addListener(_onProviderChanged);
+    }
+    if (!_initialLoadTriggered) {
+      _initialLoadTriggered = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final provider = _provider ?? context.read<WatchProvider>();
+        if (provider.features.watchWallet) {
+          unawaited(provider.getWatchReadinessState(force: true));
+          if (provider.device.isConnected) {
+            unawaited(provider.getWatchWalletState(force: true));
+          }
+        }
+        if (provider.features.appleAccount) {
+          unawaited(provider.getAppleAccountState(force: true));
+        }
+      });
+    }
+  }
+
+  void _onProviderChanged() {
+    if (!mounted) return;
+    final wallet = _provider?.watchWalletSnapshot;
+    final readiness = _provider?.watchReadinessSnapshot;
+
+    final walletAdvanced =
+        _hadWalletSnapshot &&
+        wallet != null &&
+        (wallet.revision != _lastWalletRevision ||
+            wallet.updatedAtMs != _lastWalletUpdatedAtMs);
+    _hadWalletSnapshot = wallet != null;
+    _lastWalletRevision = wallet?.revision;
+    _lastWalletUpdatedAtMs = wallet?.updatedAtMs;
+
+    final readinessAdvanced =
+        _hadReadinessSnapshot &&
+        readiness != null &&
+        (readiness.revision != _lastReadinessRevision ||
+            readiness.lastProbeAtMs != _lastReadinessLastProbeAtMs);
+    _hadReadinessSnapshot = readiness != null;
+    _lastReadinessRevision = readiness?.revision;
+    _lastReadinessLastProbeAtMs = readiness?.lastProbeAtMs;
+
+    if (_bannerMessage == null || _bannerIsError) return;
+
+    final shouldClear =
+        (_bannerSource == _WalletBannerSource.walletCommand &&
+            walletAdvanced) ||
+        (_bannerSource == _WalletBannerSource.readinessCommand &&
+            readinessAdvanced);
+    if (shouldClear) {
+      setState(() {
+        _bannerMessage = null;
+        _bannerIsError = false;
+        _bannerSource = _WalletBannerSource.none;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _provider?.removeListener(_onProviderChanged);
+    _provider = null;
+    super.dispose();
+  }
+
+  void _reportWalletReceipt(
+    WatchWalletCommandReceipt receipt,
+    AppLocalizations s,
+  ) {
     if (!mounted) return;
     final banner = formatWalletCommandReceiptBanner(receipt, s);
     setState(() {
       _bannerMessage = banner.message;
       _bannerIsError = banner.isError;
+      _bannerSource = _WalletBannerSource.walletCommand;
+    });
+  }
+
+  void _reportReadinessReceipt(
+    WatchWalletCommandReceipt receipt,
+    AppLocalizations s,
+  ) {
+    if (!mounted) return;
+    final banner = formatWatchReadinessReceiptBanner(receipt, s);
+    setState(() {
+      _bannerMessage = banner.message;
+      _bannerIsError = banner.isError;
+      _bannerSource = _WalletBannerSource.readinessCommand;
     });
   }
 
@@ -83,12 +178,12 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
     if (msg.contains('OVERSIZED') ||
         msg.contains('EXCEEDS 8 MIB') ||
         msg.contains('TOO LARGE')) {
-      return s.walletCommandRejected('OVERSIZED');
+      return s.walletPassFileTooLarge;
     }
     if (msg.contains('EMPTY_FILE') || msg.contains('EMPTY')) {
-      return s.walletCommandRejected('EMPTY_FILE');
+      return s.walletPassFileEmpty;
     }
-    return s.walletCommandRejected('INVALID_PKPASS');
+    return s.walletPassFileInvalid;
   }
 
   Future<void> _handleImportPass() async {
@@ -99,6 +194,7 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       setState(() {
         _bannerMessage = s.walletCommandUnavailable;
         _bannerIsError = true;
+        _bannerSource = _WalletBannerSource.walletCommand;
       });
       return;
     }
@@ -106,6 +202,7 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       _submitting = true;
       _bannerMessage = null;
       _bannerIsError = false;
+      _bannerSource = _WalletBannerSource.none;
     });
     PickedWalletPassFile? picked;
     try {
@@ -117,6 +214,7 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
         setState(() {
           _bannerMessage = _localizedPickerFormatError(e, s);
           _bannerIsError = true;
+          _bannerSource = _WalletBannerSource.walletPicker;
         });
         return;
       } catch (_) {
@@ -124,6 +222,7 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
         setState(() {
           _bannerMessage = s.walletCommandUnavailable;
           _bannerIsError = true;
+          _bannerSource = _WalletBannerSource.walletPicker;
         });
         return;
       }
@@ -137,12 +236,13 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       }
       final receipt = await provider.importWalletPass(picked);
       if (!mounted) return;
-      _reportReceipt(receipt, s);
+      _reportWalletReceipt(receipt, s);
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _bannerMessage = s.walletCommandUnavailable;
         _bannerIsError = true;
+        _bannerSource = _WalletBannerSource.walletCommand;
       });
     } finally {
       if (mounted) {
@@ -158,16 +258,18 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       _submitting = true;
       _bannerMessage = null;
       _bannerIsError = false;
+      _bannerSource = _WalletBannerSource.none;
     });
     try {
       final receipt = await context.read<WatchProvider>().refreshWatchWallet();
       if (!mounted) return;
-      _reportReceipt(receipt, s);
+      _reportWalletReceipt(receipt, s);
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _bannerMessage = s.walletCommandUnavailable;
         _bannerIsError = true;
+        _bannerSource = _WalletBannerSource.walletCommand;
       });
     } finally {
       if (mounted) {
@@ -182,41 +284,32 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
     final displayName = pass.description.isNotEmpty
         ? pass.description
         : pass.organizationName;
-    final confirmed = await showCupertinoDialog<bool>(
-      context: context,
-      builder: (dialogContext) => CupertinoAlertDialog(
-        title: Text(s.walletPassRemoveDialogTitle),
-        content: Text(s.walletPassRemoveDialogMessage(displayName)),
-        actions: [
-          CupertinoDialogAction(
-            onPressed: () => Navigator.of(dialogContext).pop(false),
-            child: Text(s.cancel),
-          ),
-          CupertinoDialogAction(
-            isDestructiveAction: true,
-            onPressed: () => Navigator.of(dialogContext).pop(true),
-            child: Text(s.walletPassRemoveButton),
-          ),
-        ],
-      ),
+    final confirmed = await showIosConfirmDialog(
+      context,
+      title: s.walletPassRemoveDialogTitle,
+      message: s.walletPassRemoveDialogMessage(displayName),
+      confirmLabel: s.walletPassRemoveButton,
+      cancelLabel: s.cancel,
     );
-    if (confirmed != true || !mounted || _submitting) return;
+    if (!confirmed || !mounted || _submitting) return;
     setState(() {
       _submitting = true;
       _bannerMessage = null;
       _bannerIsError = false;
+      _bannerSource = _WalletBannerSource.none;
     });
     try {
-      final receipt = await context
-          .read<WatchProvider>()
-          .removeWatchWalletPass(pass.uniqueId);
+      final receipt = await context.read<WatchProvider>().removeWatchWalletPass(
+        pass.uniqueId,
+      );
       if (!mounted) return;
-      _reportReceipt(receipt, s);
+      _reportWalletReceipt(receipt, s);
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _bannerMessage = s.walletCommandUnavailable;
         _bannerIsError = true;
+        _bannerSource = _WalletBannerSource.walletCommand;
       });
     } finally {
       if (mounted) {
@@ -232,18 +325,20 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       _probing = true;
       _bannerMessage = null;
       _bannerIsError = false;
+      _bannerSource = _WalletBannerSource.none;
     });
     try {
       final receipt = await context
           .read<WatchProvider>()
           .refreshWatchReadiness();
       if (!mounted) return;
-      _reportReceipt(receipt, s);
+      _reportReadinessReceipt(receipt, s);
     } catch (_) {
       if (!mounted) return;
       setState(() {
-        _bannerMessage = s.walletCommandUnavailable;
+        _bannerMessage = s.watchReadinessCommandUnavailable;
         _bannerIsError = true;
+        _bannerSource = _WalletBannerSource.readinessCommand;
       });
     } finally {
       if (mounted) {
@@ -271,111 +366,18 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
         WatchWalletPassStyle.generic => s.walletPassStyleGeneric,
       };
 
-  Widget _buildPassCard(
-    WatchWalletPassItem pass,
-    bool canRemove,
-    AppLocalizations s,
-  ) {
-    final title = pass.organizationName;
-    final detailParts = <String>[];
-    if (pass.description.isNotEmpty) {
-      detailParts.add(pass.description);
-    } else if (pass.logoText != null && pass.logoText!.isNotEmpty) {
-      detailParts.add(pass.logoText!);
+  String _formatPassExpiration(String raw, Locale locale) {
+    final parsed = DateTime.tryParse(raw.trim());
+    if (parsed == null) return raw;
+    try {
+      return DateFormat.yMMMd(locale.toLanguageTag()).format(parsed);
+    } catch (_) {
+      try {
+        return DateFormat.yMMMd().format(parsed);
+      } catch (_) {
+        return raw;
+      }
     }
-    if (pass.expirationDate != null && pass.expirationDate!.isNotEmpty) {
-      detailParts.add(s.walletPassExpires(pass.expirationDate!));
-    }
-    if (pass.fileSizeBytes > 0) {
-      detailParts.add(formatBinaryBytes(pass.fileSizeBytes));
-    }
-
-    return Padding(
-      key: ValueKey('wallet_pass_row_${pass.uniqueId}'),
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: IosColors.systemBlue.withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(10),
-            ),
-            child: const Icon(
-              CupertinoIcons.ticket_fill,
-              size: 18,
-              color: IosColors.systemBlue,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: const TextStyle(
-                    color: IosColors.label,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.24,
-                  ),
-                ),
-                if (detailParts.isNotEmpty) ...[
-                  const SizedBox(height: 2),
-                  Text(
-                    detailParts.join(' · '),
-                    style: const TextStyle(
-                      color: IosColors.secondaryLabel,
-                      fontSize: 13.5,
-                      height: 1.3,
-                    ),
-                  ),
-                ],
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    _WalletChip(
-                      label: _passStyleLabel(pass.passStyle, s),
-                      tint: IosColors.systemBlue,
-                    ),
-                    if (pass.hasNfc)
-                      _WalletChip(
-                        label: s.walletBadgeNfc,
-                        tint: IosColors.systemGreen,
-                      ),
-                    if (pass.hasBarcode)
-                      _WalletChip(
-                        label: s.walletBadgeBarcode,
-                        tint: IosColors.systemIndigo,
-                      ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          if (canRemove && pass.canRemoveFromCompanion)
-            CupertinoButton(
-              key: ValueKey('wallet_pass_remove_${pass.uniqueId}'),
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              minimumSize: const Size.square(CompanionSpacing.minimumTapExtent),
-              onPressed: _submitting ? null : () => _handleRemovePass(pass),
-              child: Text(
-                s.walletPassRemoveButton,
-                style: const TextStyle(
-                  color: IosColors.systemRed,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
   }
 
   Widget _buildTransferProgress(
@@ -388,8 +390,11 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
         ? localUpload.progress
         : ((wallet?.activeTransferProgressPct ?? 0) / 100.0).clamp(0.0, 1.0);
     final int pct = (progress * 100).round();
+    final fileName = localUpload.fileName;
     final String label = isLocal
-        ? s.walletUploadingPass(localUpload.fileName ?? 'pass.pkpass', pct)
+        ? (fileName != null && fileName.isNotEmpty
+              ? s.walletUploadingPass(fileName, pct)
+              : s.walletTransferProgress(pct))
         : s.walletTransferProgress(pct);
 
     return Padding(
@@ -438,6 +443,7 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
   @override
   Widget build(BuildContext context) {
     final s = Strings.of(context);
+    final locale = Localizations.localeOf(context);
     final slice = context.select<WatchProvider, _WalletScreenSlice>(
       (p) => (
         wallet: p.watchWalletSnapshot,
@@ -462,12 +468,20 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
         slice.localUpload.isBusy ||
         (wallet?.live == true && wallet!.syncPhase.isActive);
 
+    final walletLastErrorText = wallet?.lastErrorCode != null
+        ? (localizeWatchAccountOrWalletError(wallet!.lastErrorCode, s) ??
+              s.walletCommandRejected(wallet.lastErrorCode!))
+        : null;
+    final suppressLocalBanner =
+        walletLastErrorText != null && _bannerMessage == walletLastErrorText;
+
     // Readiness row computations:
     final bool accountReady =
         appleAccount != null &&
         appleAccount.signedIn &&
         appleAccount.hasPassbookAuth;
-    final String accountTrailing = appleAccount == null || !appleAccount.signedIn
+    final String accountTrailing =
+        appleAccount == null || !appleAccount.signedIn
         ? s.walletReadinessAppleAccountNotSignedIn
         : appleAccount.hasPassbookAuth
         ? s.walletReadinessAppleAccountReady
@@ -488,214 +502,311 @@ class _WalletAndApplePayScreenState extends State<WalletAndApplePayScreen> {
       passcodeTrailing = s.walletReadinessPasscodeNotSet;
     }
 
-    final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(context);
-
-    return CupertinoPageScaffold(
-      backgroundColor: IosColors.systemBackground,
-      navigationBar: iosNavigationBar(
-        title: s.walletAndApplePayTitle,
-        previousPageTitle: widget.previousPageTitle ?? s.myWatch,
-        trailing: slice.walletLoading || slice.readinessLoading || _probing
-            ? const CupertinoActivityIndicator()
-            : null,
-      ),
-      child: ListView(
-        padding: EdgeInsets.only(
-          top: MediaQuery.paddingOf(context).top + 66,
-          bottom: bottomClearance,
-        ),
-        children: [
-          if (_bannerMessage != null)
-            WatchStatusBanner(
-              icon: _bannerIsError
-                  ? CupertinoIcons.exclamationmark_triangle_fill
-                  : CupertinoIcons.checkmark_circle_fill,
-              tint: _bannerIsError
-                  ? IosColors.systemRed
-                  : IosColors.systemGreen,
-              text: _bannerMessage!,
-            ),
-          if (wallet?.lastErrorCode != null)
-            WatchStatusBanner(
-              icon: CupertinoIcons.exclamationmark_triangle_fill,
-              tint: IosColors.systemRed,
-              text: s.walletCommandRejected(wallet!.lastErrorCode!),
-            ),
-          // Section 1: Wallet Passes (.pkpass)
-          IosListSection(
-            header: s.walletPassesSectionTitle,
-            footer: s.walletPassesSectionFooter,
-            children: [
-              if (!slice.connected)
+    return IosSubpageScaffold(
+      title: s.walletAndApplePayTitle,
+      previousPageTitle: widget.previousPageTitle ?? s.myWatch,
+      trailing: slice.walletLoading || slice.readinessLoading || _probing
+          ? const CupertinoActivityIndicator()
+          : null,
+      children: [
+        if (_bannerMessage != null && !suppressLocalBanner)
+          WatchStatusBanner.feedback(
+            text: _bannerMessage!,
+            isError: _bannerIsError,
+          ),
+        if (walletLastErrorText != null)
+          WatchStatusBanner.feedback(text: walletLastErrorText, isError: true),
+        // Section 1: Wallet Passes (.pkpass)
+        IosListSection(
+          header: s.walletPassesSectionTitle,
+          footer: s.walletPassesSectionFooter,
+          children: [
+            if (!slice.connected)
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 14,
+                ),
+                child: Text(
+                  s.walletConnectToSyncHint,
+                  style: const TextStyle(
+                    color: IosColors.secondaryLabel,
+                    fontSize: 14.5,
+                  ),
+                ),
+              )
+            else ...[
+              IosListTile(
+                icon: CupertinoIcons.arrow_2_circlepath_circle_fill,
+                iconBackgroundColor: wallet?.reconciled == true
+                    ? IosColors.systemGreen
+                    : IosColors.systemOrange,
+                title: _syncPhaseLabel(
+                  wallet?.syncPhase ?? WatchWalletSyncPhase.idle,
+                  s,
+                ),
+                subtitle: wallet?.reconciled == true
+                    ? s.walletBaselineReconciled
+                    : s.walletBaselineNotReconciled,
+                showChevron: false,
+                trailingText: '${wallet?.passCount ?? 0}',
+              ),
+              if (showProgress)
+                _buildTransferProgress(slice.localUpload, wallet, s),
+              IosListTile(
+                key: const ValueKey('wallet_import_pass_row'),
+                icon: CupertinoIcons.add_circled_solid,
+                iconBackgroundColor: IosColors.systemBlue,
+                title: s.walletImportPassButton,
+                isAccentAction: true,
+                showChevron: false,
+                enabled: !busy,
+                onTap: busy ? null : _handleImportPass,
+              ),
+              IosListTile(
+                key: const ValueKey('wallet_refresh_row'),
+                icon: CupertinoIcons.refresh,
+                iconBackgroundColor: IosColors.systemTeal,
+                title: s.walletRefreshButton,
+                isAccentAction: true,
+                showChevron: false,
+                enabled: !busy,
+                onTap: busy ? null : _handleRefreshWallet,
+              ),
+              if (wallet == null || wallet.passes.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(
                     horizontal: 16,
                     vertical: 14,
                   ),
                   child: Text(
-                    s.walletConnectToSyncHint,
+                    s.walletNoPassesSynced,
                     style: const TextStyle(
                       color: IosColors.secondaryLabel,
-                      fontSize: 14.5,
+                      fontSize: 14,
                     ),
                   ),
                 )
-              else ...[
-                IosListTile(
-                  icon: CupertinoIcons.arrow_2_circlepath_circle_fill,
-                  iconBackgroundColor: wallet?.reconciled == true
-                      ? IosColors.systemGreen
-                      : IosColors.systemOrange,
-                  title: _syncPhaseLabel(
-                    wallet?.syncPhase ?? WatchWalletSyncPhase.idle,
-                    s,
+              else
+                for (final pass in wallet.passes)
+                  _WalletPassCard(
+                    key: ValueKey('wallet_pass_row_${pass.uniqueId}'),
+                    pass: pass,
+                    styleLabel: _passStyleLabel(pass.passStyle, s),
+                    formattedExpiration:
+                        pass.expirationDate != null &&
+                            pass.expirationDate!.isNotEmpty
+                        ? _formatPassExpiration(pass.expirationDate!, locale)
+                        : null,
+                    showRemove: slice.connected && pass.canRemoveFromCompanion,
+                    removeEnabled: !busy,
+                    strings: s,
+                    onRemove: () => unawaited(_handleRemovePass(pass)),
                   ),
-                  subtitle: wallet?.reconciled == true
-                      ? s.walletBaselineReconciled
-                      : s.walletBaselineNotReconciled,
-                  showChevron: false,
-                  trailingText: '${wallet?.passCount ?? 0}',
-                ),
-                if (showProgress)
-                  _buildTransferProgress(slice.localUpload, wallet, s),
-                IosListTile(
-                  key: const ValueKey('wallet_import_pass_row'),
-                  icon: CupertinoIcons.add_circled_solid,
-                  iconBackgroundColor: IosColors.systemBlue,
-                  title: s.walletImportPassButton,
-                  isAccentAction: true,
-                  showChevron: false,
-                  enabled: !busy,
-                  onTap: busy ? null : _handleImportPass,
-                ),
-                IosListTile(
-                  key: const ValueKey('wallet_refresh_row'),
-                  icon: CupertinoIcons.refresh,
-                  iconBackgroundColor: IosColors.systemTeal,
-                  title: s.walletRefreshButton,
-                  isAccentAction: true,
-                  showChevron: false,
-                  enabled: !busy,
-                  onTap: busy ? null : _handleRefreshWallet,
-                ),
-                if (wallet == null || wallet.passes.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
-                      vertical: 14,
-                    ),
-                    child: Text(
-                      s.walletNoPassesSynced,
-                      style: const TextStyle(
-                        color: IosColors.secondaryLabel,
-                        fontSize: 14,
-                      ),
-                    ),
-                  )
-                else
-                  for (final pass in wallet.passes)
-                    _buildPassCard(pass, slice.connected && !busy, s),
-              ],
             ],
-          ),
-          // Section 2: Autonomous Apple Pay Readiness on Watch (online & offline!)
-          IosListSection(
-            key: const ValueKey('wallet_readiness_section'),
-            header: s.walletReadinessSectionTitle,
-            footer: s.walletReadinessSectionFooter,
-            children: [
-              IosListTile(
-                icon: CupertinoIcons.person_crop_circle_fill,
-                iconBackgroundColor: IosColors.systemBlue,
-                title: s.walletReadinessAppleAccountRow,
-                subtitle: accountTrailing,
-                trailing: WatchReadinessStatusIcon(
-                  ok: accountReady,
-                  neutral: appleAccount == null,
-                ),
-                showChevron: slice.features.appleAccount,
-                onTap: slice.features.appleAccount
-                    ? () => Navigator.of(context).push(
-                        CupertinoPageRoute<void>(
-                          builder: (_) => AppleAccountScreen(
-                            previousPageTitle: s.walletAndApplePayTitle,
-                          ),
+          ],
+        ),
+        // Section 2: Autonomous Apple Pay Readiness on Watch (online & offline!)
+        IosListSection(
+          key: const ValueKey('wallet_readiness_section'),
+          header: s.walletReadinessSectionTitle,
+          footer: s.walletReadinessSectionFooter,
+          children: [
+            IosListTile(
+              icon: CupertinoIcons.person_crop_circle_fill,
+              iconBackgroundColor: IosColors.systemBlue,
+              title: s.walletReadinessAppleAccountRow,
+              subtitle: accountTrailing,
+              trailing: WatchReadinessStatusIcon(
+                ok: accountReady,
+                neutral: appleAccount == null,
+              ),
+              showChevron: slice.features.appleAccount,
+              showChevronWithTrailing: slice.features.appleAccount,
+              onTap: slice.features.appleAccount
+                  ? () => Navigator.of(context).push(
+                      CupertinoPageRoute<void>(
+                        builder: (_) => AppleAccountScreen(
+                          previousPageTitle: s.walletAndApplePayTitle,
                         ),
-                      )
-                    : null,
-              ),
-              IosListTile(
-                icon: CupertinoIcons.lock_shield_fill,
-                iconBackgroundColor: IosColors.systemIndigo,
-                title: s.walletReadinessPasscodeRow,
-                subtitle: passcodeTrailing,
-                showChevron: false,
-                trailing: WatchReadinessStatusIcon(ok: passcodeOk),
-              ),
-              buildWatchReadinessRelayTile(
-                connected: slice.connected,
-                readiness: readiness,
-                strings: s,
-              ),
-              buildWatchReadinessEndpointsTile(
-                title: s.walletReadinessApplePayEndpointsRow,
-                readiness: readiness,
-                primaryReachable: readiness?.applePayEndpointReachable == true,
-                secondaryReachable: readiness?.apnsEndpointReachable == true,
-                strings: s,
-              ),
-              buildWatchReadinessCheckTile(
-                key: const ValueKey('wallet_check_readiness_row'),
-                probing: _probing,
-                onTap: _handleCheckReadiness,
-                strings: s,
-              ),
-            ],
-          ),
-          // Section 3: On-Watch Add Card Guide
-          IosListSection(
-            header: s.walletAddCardGuideTitle,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(16),
-                child: Text(
-                  s.walletAddCardGuideSteps,
-                  style: const TextStyle(
-                    color: IosColors.secondaryLabel,
-                    fontSize: 14,
-                    height: 1.45,
-                  ),
+                      ),
+                    )
+                  : null,
+            ),
+            IosListTile(
+              icon: CupertinoIcons.lock_shield_fill,
+              iconBackgroundColor: IosColors.systemIndigo,
+              title: s.walletReadinessPasscodeRow,
+              subtitle: passcodeTrailing,
+              showChevron: false,
+              trailing: WatchReadinessStatusIcon(ok: passcodeOk),
+            ),
+            buildWatchReadinessRelayTile(
+              connected: slice.connected,
+              readiness: readiness,
+              strings: s,
+            ),
+            buildWatchReadinessEndpointsTile(
+              title: s.walletReadinessApplePayEndpointsRow,
+              readiness: readiness,
+              primaryReachable: readiness?.applePayEndpointReachable == true,
+              secondaryReachable: readiness?.apnsEndpointReachable == true,
+              strings: s,
+            ),
+            buildWatchReadinessCheckTile(
+              key: const ValueKey('wallet_check_readiness_row'),
+              probing: _probing,
+              onTap: _handleCheckReadiness,
+              strings: s,
+            ),
+          ],
+        ),
+        // Section 3: On-Watch Add Card Guide
+        IosListSection(
+          header: s.walletAddCardGuideTitle,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: Text(
+                s.walletAddCardGuideSteps,
+                style: const TextStyle(
+                  color: IosColors.secondaryLabel,
+                  fontSize: 14,
+                  height: 1.45,
                 ),
               ),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
 
-class _WalletChip extends StatelessWidget {
-  final String label;
-  final Color tint;
+class _WalletPassCard extends StatelessWidget implements IosLeadingAlignedRow {
+  final WatchWalletPassItem pass;
+  final String styleLabel;
+  final String? formattedExpiration;
+  final bool showRemove;
+  final bool removeEnabled;
+  final AppLocalizations strings;
+  final VoidCallback onRemove;
 
-  const _WalletChip({required this.label, required this.tint});
+  const _WalletPassCard({
+    super.key,
+    required this.pass,
+    required this.styleLabel,
+    required this.formattedExpiration,
+    required this.showRemove,
+    required this.removeEnabled,
+    required this.strings,
+    required this.onRemove,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: tint.withValues(alpha: 0.14),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          color: tint,
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-        ),
+    final s = strings;
+    final title = pass.organizationName;
+    final detailParts = <String>[];
+    if (pass.description.isNotEmpty) {
+      detailParts.add(pass.description);
+    } else if (pass.logoText != null && pass.logoText!.isNotEmpty) {
+      detailParts.add(pass.logoText!);
+    }
+    if (formattedExpiration != null) {
+      detailParts.add(s.walletPassExpires(formattedExpiration!));
+    }
+    if (pass.fileSizeBytes > 0) {
+      detailParts.add(formatBinaryBytes(pass.fileSizeBytes));
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 32,
+            height: 32,
+            decoration: BoxDecoration(
+              color: IosColors.systemBlue.withValues(alpha: 0.16),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(
+              CupertinoIcons.ticket_fill,
+              size: 18,
+              color: IosColors.systemBlue,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    color: IosColors.label,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.24,
+                  ),
+                ),
+                if (detailParts.isNotEmpty) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    detailParts.join(' · '),
+                    style: const TextStyle(
+                      color: IosColors.secondaryLabel,
+                      fontSize: 13.5,
+                      height: 1.3,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    IosStatusChip(
+                      label: styleLabel,
+                      tint: IosColors.systemBlue,
+                    ),
+                    if (pass.hasNfc)
+                      IosStatusChip(
+                        label: s.walletBadgeNfc,
+                        tint: IosColors.systemGreen,
+                      ),
+                    if (pass.hasBarcode)
+                      IosStatusChip(
+                        label: s.walletBadgeBarcode,
+                        tint: IosColors.systemIndigo,
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          if (showRemove) ...[
+            const SizedBox(width: 8),
+            CupertinoButton(
+              key: ValueKey('wallet_pass_remove_${pass.uniqueId}'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              minimumSize: const Size(44, 44),
+              onPressed: removeEnabled ? onRemove : null,
+              child: Text(
+                s.walletPassRemoveButton,
+                style: TextStyle(
+                  color: removeEnabled
+                      ? IosColors.systemRed
+                      : IosColors.systemGray2,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

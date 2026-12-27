@@ -9,6 +9,7 @@ import '../../providers/watch_provider.dart';
 import '../../theme/companion_spacing.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/apple_watch_case_frame.dart';
+import '../../widgets/ios_filled_button.dart';
 import '../../widgets/ios_list_section.dart';
 import '../../widgets/ios_list_tile.dart';
 import '../../widgets/ios_nav_bar.dart';
@@ -183,7 +184,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
                           onPressed: () => Navigator.pop(routeContext, false),
                           child: Text(rs.cancel),
                         ),
-                        CupertinoButton.filled(
+                        IosFilledButton(
                           onPressed: () => Navigator.pop(routeContext, true),
                           child: Text(rs.updateTermsAgree),
                         ),
@@ -255,7 +256,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Color(0xFF1A1A1E), Color(0xFF000000)],
+              colors: [Color(0xFF1A1A1E), IosColors.systemBackground],
             ),
           ),
           child: Center(
@@ -307,7 +308,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: [Color(0xFF1A1A1E), Color(0xFF000000)],
+          colors: [Color(0xFF1A1A1E), IosColors.systemBackground],
         ),
       ),
       child: Center(child: Icon(icon, size: 22, color: color)),
@@ -560,7 +561,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
                 state.targetBuild != null)
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                child: CupertinoButton.filled(
+                child: IosFilledButton(
                   borderRadius: BorderRadius.circular(14),
                   padding: const EdgeInsets.symmetric(
                     vertical: 15,
@@ -580,7 +581,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
             if (state.phase == 'AVAILABLE')
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                child: CupertinoButton.filled(
+                child: IosFilledButton(
                   borderRadius: BorderRadius.circular(14),
                   padding: const EdgeInsets.symmetric(
                     vertical: 15,
@@ -602,7 +603,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
             if (state.phase == 'PREPARED')
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 18, 16, 0),
-                child: CupertinoButton.filled(
+                child: IosFilledButton(
                   borderRadius: BorderRadius.circular(14),
                   padding: const EdgeInsets.symmetric(
                     vertical: 15,
@@ -705,7 +706,7 @@ class _WatchUpdateProgressRingPainter extends CustomPainter {
     final rect = Rect.fromCircle(center: center, radius: radius);
 
     final trackPaint = Paint()
-      ..color = const Color(0xFF2C2C2E)
+      ..color = IosColors.tertiarySystemBackground
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth;
     canvas.drawCircle(center, radius, trackPaint);
