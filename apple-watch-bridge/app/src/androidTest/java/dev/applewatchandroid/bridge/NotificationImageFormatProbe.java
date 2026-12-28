@@ -12,11 +12,15 @@ final class NotificationImageFormatProbe {
     static void run(Instrumentation instrument) {
         var context=instrument.getTargetContext();var result=new Bundle();var failed=new ArrayList<String>();int passed=0;
         Bitmap red=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);red.eraseColor(Color.RED);
+        Bitmap largeRed=Bitmap.createBitmap(160,120,Bitmap.Config.ARGB_8888);largeRed.eraseColor(Color.RED);
         try {
             Notification picture=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(red)).build();
             if(image(context,picture,Color.RED))passed++;else failed.add("BigPicture bitmap");
             Notification icon=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(Icon.createWithBitmap(red))).build();
             if(image(context,icon,Color.RED))passed++;else failed.add("BigPicture icon");
+            Notification uriPicture=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle()
+                    .bigPicture(Icon.createWithContentUri(Uri.parse("content://dev.applewatchandroid.bridge.test.images/red")))).build();
+            if(image(context,uriPicture,Color.RED))passed++;else failed.add("BigPicture content URI");
             if(image(context,messages(context,message("image/png","red")),Color.RED))passed++;else failed.add("MessagingStyle content image");
             if(image(context,messages(context,message("image/png","red"),message("image/png","blue")),Color.BLUE))passed++;else failed.add("Newest attachment");
             if(NotificationImageExtractor.extract(context,messages(context,message("image/png","red"),message("image/png","missing")))==null)passed++;else failed.add("Missing newest URI does not fall back to older photo");
@@ -25,12 +29,16 @@ final class NotificationImageFormatProbe {
             if(NotificationImageExtractor.extract(context,messages(context,message("text/plain","red")))==null)passed++;else failed.add("Non-image ignored");
             var remote=new Notification.MessagingStyle.Message("synthetic",0,(Person)null).setData("image/png",Uri.parse("https://example.invalid/no-fetch.png"));
             if(NotificationImageExtractor.extract(context,messages(context,remote))==null)passed++;else failed.add("Remote URI ignored");
-            Notification avatar=new Notification.Builder(context,"synthetic").setLargeIcon(red).build();
-            if(NotificationImageExtractor.extract(context,avatar)==null)passed++;else failed.add("Avatar not body");
+            Notification largeBody=new Notification.Builder(context,"synthetic").setLargeIcon(largeRed).build();
+            if(image(context,largeBody,Color.RED))passed++;else failed.add("Large icon body fallback desc="+NotificationImageExtractor.describeImageSource(context,largeBody)+" code="+NotificationImageExtractor.extractResult(context,largeBody).diagnosticCode());
+            Notification tinyLargeIcon=new Notification.Builder(context,"synthetic").setLargeIcon(red).build();
+            if(NotificationImageExtractor.extract(context,tinyLargeIcon)==null)passed++;else failed.add("Tiny large icon ignored");
+            Notification avatar=new Notification.Builder(context,"synthetic").setLargeIcon(largeRed).setCategory(Notification.CATEGORY_MESSAGE).build();
+            if(NotificationImageExtractor.extract(context,avatar)==null)passed++;else failed.add("Communication avatar not body");
             var style=new Notification.MessagingStyle(new Person.Builder().setName("Synthetic").build()).addHistoricMessage(message("image/png","red"));
             if(NotificationImageExtractor.extract(context,new Notification.Builder(context,"synthetic").setStyle(style).build())==null)passed++;else failed.add("Historic-only image ignored");
             result.putString("stream","Notification image formats: passed="+passed+" failed="+failed+"; synthetic images only; no notifications posted.\n");
-        } finally { red.recycle(); }
+        } finally { red.recycle(); largeRed.recycle(); }
         instrument.finish(failed.isEmpty() ? Activity.RESULT_OK : Activity.RESULT_CANCELED,result);
     }
     private static Notification.MessagingStyle.Message message(String mime,String path) {

@@ -517,6 +517,16 @@ class _NotificationDiagnosticsSheetState
       IosColors.systemOrange,
       CupertinoIcons.moon_zzz_fill,
     ),
+    'IMAGE_ATTACHED' => (
+      s.notificationDiagImageAttached,
+      IosColors.systemGreen,
+      CupertinoIcons.photo_fill,
+    ),
+    'IMAGE_DROPPED' => (
+      s.notificationDiagImageDropped,
+      IosColors.systemOrange,
+      CupertinoIcons.photo,
+    ),
     _ => (kind, IosColors.systemGray, CupertinoIcons.info_circle_fill),
   };
 

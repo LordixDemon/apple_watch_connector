@@ -2972,6 +2972,12 @@ class AppLocalizationsKo extends AppLocalizations {
   String get notificationDiagSnoozed => '시계에서 다시 알림';
 
   @override
+  String get notificationDiagImageAttached => '이미지 포함됨';
+
+  @override
+  String get notificationDiagImageDropped => '이미지 포함 안 됨';
+
+  @override
   String get companionServicesSection => '미디어 및 서비스';
 
   @override

@@ -922,6 +922,8 @@
   "notificationDiagReplied": "Ответ с часов",
   "notificationDiagAction": "Действие с часов",
   "notificationDiagSnoozed": "Отложено на часах",
+  "notificationDiagImageAttached": "Изображение прикреплено",
+  "notificationDiagImageDropped": "Изображение не прикреплено",
   "companionServicesSection": "Медиа и сервисы",
   "companionServicesFooter": "Управление воспроизведением медиа и вспомогательными сервисами, синхронизируемыми с Apple Watch.",
   "watchSettingStoredOfflineNotice": "Сохранено на этом устройстве. Изменения синхронизируются при подключении Apple Watch.",

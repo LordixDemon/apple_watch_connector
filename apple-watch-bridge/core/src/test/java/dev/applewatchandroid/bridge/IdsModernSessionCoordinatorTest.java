@@ -33,10 +33,11 @@ public final class IdsModernSessionCoordinatorTest {
             byte[] request = BridgeIpcDispatcher.getInstance().createBulletinPayload("Picture", null, "Body",
                     "com.example.photos", "Photos", true, true, 0, "publisher", "record", "reply", "action", List.of(), image);
             try (var media = BulletinDistributorCodec.prepareImageTransfer(request, new BulletinTransportSession(), true);
-                 var sent = phone.coordinator.sendBulletinImageResource(media.resource());
+                 var sent = phone.coordinator.sendBulletinImageResource(media.resource(), media.compressed());
                  var received = pump(phone, watch, sent)) {
                 var resource = sent.events().stream().filter(e -> e.type == IdsModernSessionCoordinator.EventType.DATA_SENT).findFirst().orElseThrow();
                 assertEquals(IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER, resource.command);
+                assertTrue((resource.flags & IdsSocketPairCodec.FLAG_COMPRESSED) != 0);
                 assertEquals(1, received.count("watch", IdsModernSessionCoordinator.EventType.APP_ACK_SENT));
                 assertEquals(1, received.count("phone", IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED));
                 assertTrue(received.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_C));

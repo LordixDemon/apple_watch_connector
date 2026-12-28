@@ -47,6 +47,11 @@ public final class BulletinDistributorCodec {
     public static final int UPDATE_TYPE_ADD = 0;
     public static final int UPDATE_TYPE_MODIFY = 1;
 
+    /** Bulletin image budget shared with the extractor and Watch attachment transfer. */
+    public static final int MAX_IMAGE_BYTES = 65_536;
+    /** Bound for the resource-transfer bplist carrying an image plus transport metadata. */
+    public static final int MAX_IMAGE_RESOURCE_BYTES = 72_000;
+
     public static final int INTERRUPTION_LEVEL_PASSIVE = 0;
     public static final int INTERRUPTION_LEVEL_ACTIVE = 1;
     public static final int INTERRUPTION_LEVEL_TIME_SENSITIVE = 2;
@@ -483,6 +488,7 @@ public final class BulletinDistributorCodec {
         private Double publicationDate;
         private String dismissalId;
         private String threadId;
+        private String attachmentId;
         private boolean suppressDelayForForwardedBulletins;
         private SectionIcon icon;
         private Integer interruptionLevel;
@@ -490,7 +496,7 @@ public final class BulletinDistributorCodec {
         private boolean hasSubordinateIcon;
 
         public Bulletin withImage(byte[] bytes) {
-            if (bytes == null || bytes.length < 8 || bytes.length > 65_536
+            if (bytes == null || bytes.length < 8 || bytes.length > MAX_IMAGE_BYTES
                     || !(bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8
                     || bytes[0] == (byte) 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G'))
                 throw new IllegalArgumentException("Invalid bulletin image");
@@ -499,6 +505,14 @@ public final class BulletinDistributorCodec {
         }
 
         public byte[] image() { return image == null ? null : image.clone(); }
+
+        public String attachmentId() { return attachmentId; }
+
+        public Bulletin withAttachmentId(String attachmentId) {
+            requireOptionalLength(attachmentId, 128);
+            this.attachmentId = attachmentId;
+            return this;
+        }
 
         public Bulletin withTextInputAction(TextInputAction action) {
             this.textInputAction = action;
@@ -709,6 +723,7 @@ public final class BulletinDistributorCodec {
 
             if (dismissalId != null) writeStringField(out, 32, dismissalId);
             if (threadId != null) writeStringField(out, 39, threadId);
+            if (attachmentId != null) writeStringField(out, 40, attachmentId);
             if (replyToken != null) writeStringField(out, 43, replyToken);
             if (suppressDelayForForwardedBulletins) {
                 writeTag(out, 50, WIRE_VARINT);
@@ -750,6 +765,7 @@ public final class BulletinDistributorCodec {
             Double decodedPublicationDate = null;
             String decodedDismissalId = null;
             String decodedThreadId = null;
+            String decodedAttachmentId = null;
             boolean decodedSuppressDelay = false;
             SectionIcon decodedIcon = null;
             Integer decodedInterruptionLevel = null;
@@ -800,6 +816,7 @@ public final class BulletinDistributorCodec {
                     case 30 -> decodedTurnsOnDisplay = reader.readVarint() != 0;
                     case 32 -> decodedDismissalId = reader.readString();
                     case 39 -> decodedThreadId = reader.readString();
+                    case 40 -> decodedAttachmentId = reader.readString();
                     case 43 -> repToken = reader.readString();
                     case 50 -> decodedSuppressDelay = readBoolean(reader);
                     case 51 -> {
@@ -829,6 +846,7 @@ public final class BulletinDistributorCodec {
                     .withPublicationDate(decodedPublicationDate)
                     .withDismissalId(decodedDismissalId)
                     .withThreadId(decodedThreadId)
+                    .withAttachmentId(decodedAttachmentId)
                     .withSuppressDelayForForwardedBulletins(decodedSuppressDelay)
                     .withIcon(decodedIcon)
                     .withInterruptionLevel(decodedInterruptionLevel)
@@ -901,8 +919,31 @@ public final class BulletinDistributorCodec {
         return request.encode();
     }
 
+    /**
+     * Resource transfer wire shape used for bulletin attachments. Verified watchOS receivers set
+     * {@code resumeResourceTransfers = YES}, strip the leading 0x01 marker, then decompress the
+     * bplist header before locating the attachment file.
+     */
+    enum ImageTransferMode {
+        /** Native modern framing: marker 0x01 followed by a gzip-compressed bplist header. */
+        TYPE01_GZIP,
+        /** Legacy raw bplist header with a big-endian 64-bit offset prefix on the first chunk. */
+        LEGACY_BPLIST
+    }
+
     /** Inline bytes are durable IPC storage; modern Watch rendering needs an IDS file first. */
     static ImageTransfer prepareImageTransfer(byte[] request, BulletinTransportSession session, boolean resumable) {
+        return prepareImageTransfer(
+                request,
+                session,
+                resumable ? ImageTransferMode.TYPE01_GZIP : ImageTransferMode.LEGACY_BPLIST);
+    }
+
+    static ImageTransfer prepareImageTransfer(
+            byte[] request,
+            BulletinTransportSession session,
+            ImageTransferMode mode) {
+        if (mode == null) throw new IllegalArgumentException("Missing image transfer mode");
         Reader reader = new Reader(request);
         byte[] bulletinBytes = null;
         while (reader.hasRemaining()) {
@@ -913,14 +954,21 @@ public final class BulletinDistributorCodec {
             } else reader.skipField(tag);
         }
         if (bulletinBytes == null) return null;
-        byte[] image = null, chunk = null, changed = null;
+        byte[] image = null, chunk = null, changed = null, identified = null;
         try {
             Bulletin bulletin = Bulletin.decode(bulletinBytes);
             image = bulletin.image();
             if (image == null) return null;
-            String path = "/tmp/" + UUID.nameUUIDFromBytes(bulletin.bulletinId.getBytes(StandardCharsets.UTF_8))
-                    + (image[0] == (byte) 0x89 ? ".png" : ".jpg");
+            String attachmentId = bulletin.attachmentId();
+            if (attachmentId == null || attachmentId.isEmpty()) {
+                attachmentId = UUID.nameUUIDFromBytes(
+                                ("attachment:" + bulletin.bulletinId).getBytes(StandardCharsets.UTF_8))
+                        .toString()
+                        .toUpperCase(java.util.Locale.ROOT);
+            }
+            String path = "/tmp/" + attachmentId + (image[0] == (byte) 0x89 ? ".png" : ".jpg");
             // iOS17 attachmentKey:nil = sectionID--publisherMatchID. Type1 is attachment file.
+            boolean resumable = mode == ImageTransferMode.TYPE01_GZIP;
             chunk = resumable ? image.clone() : ByteBuffer.allocate(8 + image.length).putLong(0).put(image).array();
             byte[] header = AppleBinaryPropertyList.encode(Map.of(
                     "ids-message-resource-transfer-total-bytes", image.length,
@@ -931,20 +979,38 @@ public final class BulletinDistributorCodec {
                             "BLTFileURLKey", bulletin.sectionId + "--" + bulletin.publisherBulletinId))));
             byte[] resource = header;
             if (resumable) {
-                // Watch10's observed JW first frame: marker1 + gzip(header), raw initial data.
-                var compressed = new ByteArrayOutputStream(); compressed.write(1);
-                try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) { gzip.write(header); }
-                catch (java.io.IOException failed) { throw new IllegalStateException(failed); }
-                finally { Arrays.fill(header, (byte) 0); }
+                // Watch's [0x01][gzip(bplist)] resource header; IDS carries the first chunk raw.
+                var compressed = new ByteArrayOutputStream();
+                compressed.write(1);
+                try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) {
+                    gzip.write(header);
+                } catch (java.io.IOException failed) {
+                    throw new IllegalStateException(failed);
+                } finally {
+                    Arrays.fill(header, (byte) 0);
+                }
                 resource = compressed.toByteArray();
             }
-            changed = replaceBytesField(bulletinBytes, 8, 33, ("file://" + path).getBytes(StandardCharsets.UTF_8));
-            return new ImageTransfer(replaceBytesField(request, 1, 1, changed), resource);
+            changed = replaceBytesField(
+                    bulletinBytes,
+                    8,
+                    33,
+                    ("file://" + path).getBytes(StandardCharsets.UTF_8));
+            identified = replaceBytesField(
+                    changed,
+                    40,
+                    40,
+                    attachmentId.getBytes(StandardCharsets.UTF_8));
+            return new ImageTransfer(
+                    replaceBytesField(request, 1, 1, identified),
+                    resource,
+                    mode);
         } finally {
             Arrays.fill(bulletinBytes, (byte) 0);
             if (image != null) Arrays.fill(image, (byte) 0);
             if (chunk != null) Arrays.fill(chunk, (byte) 0);
             if (changed != null) Arrays.fill(changed, (byte) 0);
+            if (identified != null) Arrays.fill(identified, (byte) 0);
         }
     }
 
@@ -961,7 +1027,8 @@ public final class BulletinDistributorCodec {
         return out.toByteArray();
     }
 
-    record ImageTransfer(byte[] request, byte[] resource) implements AutoCloseable {
+    record ImageTransfer(byte[] request, byte[] resource, ImageTransferMode mode) implements AutoCloseable {
+        boolean compressed() { return mode == ImageTransferMode.TYPE01_GZIP; }
         @Override public void close() { Arrays.fill(request, (byte) 0); Arrays.fill(resource, (byte) 0); }
     }
 

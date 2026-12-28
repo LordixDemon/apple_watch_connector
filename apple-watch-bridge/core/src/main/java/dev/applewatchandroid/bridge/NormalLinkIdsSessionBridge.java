@@ -180,6 +180,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendBulletinImageResource(payload));
     }
 
+    Output sendBulletinImageResource(byte[] payload, boolean compressed) {
+        requireUsable();
+        return route(ids.sendBulletinImageResource(payload, compressed));
+    }
+
     Output sendCounterpartCatalog(byte[] payload, String responseTo) {
         requireUsable();
         return route(ids.sendCounterpartCatalog(payload, responseTo));

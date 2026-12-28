@@ -3054,6 +3054,12 @@ class AppLocalizationsRu extends AppLocalizations {
   String get notificationDiagSnoozed => 'Отложено на часах';
 
   @override
+  String get notificationDiagImageAttached => 'Изображение прикреплено';
+
+  @override
+  String get notificationDiagImageDropped => 'Изображение не прикреплено';
+
+  @override
   String get companionServicesSection => 'Медиа и сервисы';
 
   @override

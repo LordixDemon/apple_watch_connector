@@ -5603,6 +5603,18 @@ abstract class AppLocalizations {
   /// **'Snoozed on Watch'**
   String get notificationDiagSnoozed;
 
+  /// No description provided for @notificationDiagImageAttached.
+  ///
+  /// In en, this message translates to:
+  /// **'Image Included'**
+  String get notificationDiagImageAttached;
+
+  /// No description provided for @notificationDiagImageDropped.
+  ///
+  /// In en, this message translates to:
+  /// **'Image Not Included'**
+  String get notificationDiagImageDropped;
+
   /// No description provided for @companionServicesSection.
   ///
   /// In en, this message translates to:

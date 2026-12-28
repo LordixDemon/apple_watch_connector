@@ -922,6 +922,8 @@
   "notificationDiagReplied": "已从手表回复",
   "notificationDiagAction": "已从手表执行操作",
   "notificationDiagSnoozed": "已在手表上稍后提醒",
+  "notificationDiagImageAttached": "已附加图片",
+  "notificationDiagImageDropped": "未附加图片",
   "companionServicesSection": "媒体与服务",
   "companionServicesFooter": "管理镜像到 Apple Watch 的媒体控制和配套服务。",
   "watchSettingStoredOfflineNotice": "已保存在此设备上。Apple Watch 连接后将自动同步更改。",

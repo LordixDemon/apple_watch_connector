@@ -669,6 +669,11 @@ final class IdsModernApplicationSender {
 
     IdsModernSessionCoordinator.Output sendApplicationData(IdsApplicationRoute route, byte[] payload,
             int command, boolean requestReply, java.util.UUID healthMessage) {
+        return sendApplicationData(route, payload, command, requestReply, healthMessage, false);
+    }
+
+    IdsModernSessionCoordinator.Output sendApplicationData(IdsApplicationRoute route, byte[] payload,
+            int command, boolean requestReply, java.util.UUID healthMessage, boolean compressedPayload) {
         String topic = route.topic;
         coord.requireUsable();
         coord.requireControlReady();
@@ -690,8 +695,7 @@ final class IdsModernApplicationSender {
         IdsSocketPairCodec.DataMessage envelope = new IdsSocketPairCodec.DataMessage(
                 command, metadata.sequence, mapped.streamId,
                 metadata.flagsWithoutTopic | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0)
-                        | (command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER && payload[0] == 1
-                                ? IdsSocketPairCodec.FLAG_COMPRESSED : 0),
+                        | (compressedPayload ? IdsSocketPairCodec.FLAG_COMPRESSED : 0),
                 metadata.peerResponseIdentifier, metadata.messageUuid, mapped.wireTopic(), payload, null);
         byte[] frame = null;
         IdsModernSessionCoordinator.OutputBuilder output = new IdsModernSessionCoordinator.OutputBuilder();

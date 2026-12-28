@@ -31,6 +31,8 @@ final class NotificationRelayHelpers {
 
     static final int WATCH_CARD_SURFACE_COLOR = 0xFF1C1C1E;
     static final int MAX_AVATAR_PNG_BYTES = 24_576;
+    static final int MIN_LARGE_ICON_EDGE = 64;
+    static final int FULL_LARGE_ICON_EDGE = 256;
     static final long SNOOZE_DURATION_MS = 900_000L;
     static final long WATCH_DISMISS_ECHO_TTL_MS = 10_000L;
     static final int WATCH_DISMISS_ECHO_MAX_ENTRIES = 64;
@@ -170,6 +172,70 @@ final class NotificationRelayHelpers {
             return null;
         }
         return latest.uriString();
+    }
+
+    /** Bounded source classification for notification media diagnostics. */
+    enum ImageSourceKind {
+        PICTURE_BITMAP("pic_bmp"),
+        PICTURE_ICON("pic_icon"),
+        MESSAGING_URI("msg_uri"),
+        LARGE_ICON("large_icon"),
+        NONE("none");
+
+        final String code;
+
+        ImageSourceKind(String code) {
+            this.code = code;
+        }
+    }
+
+    static final String IMAGE_SOURCE_PICTURE_BITMAP = "pic-bmp:";
+    static final String IMAGE_SOURCE_PICTURE_ICON = "pic-icon:";
+    static final String IMAGE_SOURCE_MESSAGING_URI = "msg-uri:";
+    static final String IMAGE_SOURCE_LARGE_ICON = "large-icon:";
+
+    static ImageSourceKind imageSourceKind(String descriptor) {
+        if (descriptor == null) return ImageSourceKind.NONE;
+        if (descriptor.startsWith(IMAGE_SOURCE_PICTURE_BITMAP)) return ImageSourceKind.PICTURE_BITMAP;
+        if (descriptor.startsWith(IMAGE_SOURCE_PICTURE_ICON)) return ImageSourceKind.PICTURE_ICON;
+        if (descriptor.startsWith(IMAGE_SOURCE_MESSAGING_URI)) return ImageSourceKind.MESSAGING_URI;
+        if (descriptor.startsWith(IMAGE_SOURCE_LARGE_ICON)) return ImageSourceKind.LARGE_ICON;
+        return ImageSourceKind.NONE;
+    }
+
+    /**
+     * A large icon is only used as a body image when it is larger than an app/contact badge and
+     * either non-square or at least 256px. Android scales posted large icons to the right-icon
+     * box (for example 107x80 on a Pixel), so square 80x80 app logos are rejected while a
+     * scaled non-square photo still qualifies.
+     */
+    static boolean isUsableLargeIconDimensions(int width, int height) {
+        if (width < 1 || height < 1) return false;
+        int max = Math.max(width, height);
+        int min = Math.min(width, height);
+        if (max < MIN_LARGE_ICON_EDGE) return false;
+        if (max >= FULL_LARGE_ICON_EDGE) return true;
+        return (long) (max - min) * 20L >= (long) min;
+    }
+
+    static String imageAttachedCode(ImageSourceKind source, byte[] bytes) {
+        boolean png = bytes != null && bytes.length >= 4
+                && bytes[0] == (byte) 0x89 && bytes[1] == 'P'
+                && bytes[2] == 'N' && bytes[3] == 'G';
+        int kilobytes = bytes == null ? 0 : Math.max(1, (bytes.length + 1023) / 1024);
+        String prefix = source == null || source == ImageSourceKind.NONE ? "img" : source.code;
+        return prefix + "_" + (png ? "png" : "jpeg") + "_" + kilobytes + "k";
+    }
+
+    static String imageDroppedCode(ImageSourceKind source, String reason) {
+        String prefix = source == null || source == ImageSourceKind.NONE ? "img" : source.code;
+        String cleaned = reason == null ? "" : reason.toLowerCase(Locale.ROOT);
+        StringBuilder token = new StringBuilder();
+        for (int i = 0; i < cleaned.length() && token.length() < 16; i++) {
+            char c = cleaned.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') token.append(c);
+        }
+        return prefix + "_" + (token.length() == 0 ? "failed" : token.toString());
     }
 
     /**
@@ -593,6 +659,23 @@ final class NotificationRelayHelpers {
                 level,
                 true,
                 updateType);
+    }
+
+    /** Image-only revision of an already delivered bulletin stays quiet and modifies in place. */
+    static AlertingDecision resolveImageUpdateAlerting(
+            boolean mediaOnlyUpdate,
+            boolean deliveredToWatch,
+            AlertingDecision fallback) {
+        if (mediaOnlyUpdate && deliveredToWatch) {
+            return new AlertingDecision(
+                    false,
+                    false,
+                    false,
+                    BulletinDistributorCodec.INTERRUPTION_LEVEL_PASSIVE,
+                    false,
+                    BulletinDistributorCodec.UPDATE_TYPE_MODIFY);
+        }
+        return fallback;
     }
 
     /** Active notification summary/child metadata for Bug #17 group-summary gating. */

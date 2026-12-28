@@ -90,6 +90,16 @@ public final class BulletinCodecsAndActionsTest {
             assertEquals("Three colored blocks", decoded.messageTitle);
             assertEquals("publisher-id", decoded.publisherBulletinId);
             assertNull(decoded.image());
+            assertEquals(resumable, transfer.compressed());
+            assertNotNull("Native attachmentID must accompany file URL transfers",
+                    decoded.attachmentId());
+            assertTrue("resource URL must use the attachmentID",
+                    ((String) values.get("ids-message-resource-transfer-url"))
+                            .contains(decoded.attachmentId()));
+            assertEquals(decoded.attachmentId(),
+                    BulletinDistributorCodec.BulletinRequest.decode(
+                            BulletinDistributorCodec.BulletinRequest.decode(transfer.request()).encode())
+                            .bulletin.attachmentId());
             String wire = BridgeTestBytes.toHex(transfer.request());
             assertTrue(wire.contains(BridgeTestBytes.toHex(action.encode())));
             assertTrue(wire.contains(BridgeTestBytes.toHex(
@@ -332,6 +342,7 @@ public final class BulletinCodecsAndActionsTest {
                 .withPublicationDate(1_735_000_000.5)
                 .withDismissalId("dismiss-42")
                 .withThreadId("thread-42")
+                .withAttachmentId("attach-42")
                 .withSuppressDelayForForwardedBulletins(true)
                 .withIcon(avatar)
                 .withInterruptionLevel(BulletinDistributorCodec.INTERRUPTION_LEVEL_TIME_SENSITIVE)
@@ -376,6 +387,7 @@ public final class BulletinCodecsAndActionsTest {
         assertEquals(Double.valueOf(1_735_000_000.5), b.publicationDate());
         assertEquals("dismiss-42", b.dismissalId());
         assertEquals("thread-42", b.threadId());
+        assertEquals("attach-42", b.attachmentId());
         assertTrue(b.suppressDelayForForwardedBulletins());
         assertNotNull(b.icon());
         assertEquals(1, b.icon().variants().size());

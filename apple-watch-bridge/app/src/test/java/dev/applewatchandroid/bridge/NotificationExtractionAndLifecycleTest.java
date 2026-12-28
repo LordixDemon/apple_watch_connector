@@ -170,6 +170,62 @@ public final class NotificationExtractionAndLifecycleTest {
     }
 
     @Test
+    public void largeIconFallbackRequiresPhotoLikeDimensionsAndBoundedDiagnosticCodes() {
+        assertFalse(NotificationRelayHelpers.isUsableLargeIconDimensions(8, 8));
+        assertFalse(NotificationRelayHelpers.isUsableLargeIconDimensions(48, 48));
+        assertFalse(NotificationRelayHelpers.isUsableLargeIconDimensions(96, 96));
+        assertFalse(NotificationRelayHelpers.isUsableLargeIconDimensions(192, 192));
+        assertTrue(NotificationRelayHelpers.isUsableLargeIconDimensions(107, 80));
+        assertTrue(NotificationRelayHelpers.isUsableLargeIconDimensions(160, 120));
+        assertTrue(NotificationRelayHelpers.isUsableLargeIconDimensions(256, 256));
+
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3, 4};
+        byte[] jpeg = {(byte) 0xff, (byte) 0xd8, (byte) 0xff, (byte) 0xe0, 1, 2, 3, 4};
+        assertEquals("pic_bmp_png_1k", NotificationRelayHelpers.imageAttachedCode(
+                NotificationRelayHelpers.ImageSourceKind.PICTURE_BITMAP, png));
+        assertEquals("msg_uri_jpeg_1k", NotificationRelayHelpers.imageAttachedCode(
+                NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI, jpeg));
+        assertEquals("large_icon_too_small", NotificationRelayHelpers.imageDroppedCode(
+                NotificationRelayHelpers.ImageSourceKind.LARGE_ICON, "too_small"));
+        String hostile = NotificationRelayHelpers.imageDroppedCode(
+                NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON,
+                "Alice Smith <alice@example.com>");
+        assertTrue(hostile.length() <= NotificationDeliveryDiagnostics.MAX_DETAIL_CODE_LENGTH);
+        assertFalse(hostile.contains("Alice"));
+        assertFalse(hostile.contains("@"));
+
+        assertEquals(NotificationRelayHelpers.ImageSourceKind.PICTURE_BITMAP,
+                NotificationRelayHelpers.imageSourceKind("pic-bmp:400x300:abc"));
+        assertEquals(NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON,
+                NotificationRelayHelpers.imageSourceKind("pic-icon:uri:content://media/1"));
+        assertEquals(NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI,
+                NotificationRelayHelpers.imageSourceKind("msg-uri:content://chat/1"));
+        assertEquals(NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                NotificationRelayHelpers.imageSourceKind("large-icon:bmp:400x300:abc"));
+        assertEquals(NotificationRelayHelpers.ImageSourceKind.NONE,
+                NotificationRelayHelpers.imageSourceKind(null));
+    }
+
+    @Test
+    public void imageOnlyUpdateOfDeliveredBulletinStaysQuietModify() {
+        var defaults = NotificationRelaySettings.AppWatchPreferences.DEFAULT;
+        var normal = NotificationRelayHelpers.resolveAlerting(
+                false, false, false, defaults, false, false, false);
+        assertEquals(BulletinDistributorCodec.UPDATE_TYPE_ADD, normal.updateType());
+
+        var quiet = NotificationRelayHelpers.resolveImageUpdateAlerting(true, true, normal);
+        assertFalse(quiet.shouldPlayLightsAndSirens());
+        assertFalse(quiet.includesSound());
+        assertFalse(quiet.turnsOnDisplay());
+        assertEquals(BulletinDistributorCodec.INTERRUPTION_LEVEL_PASSIVE, quiet.interruptionLevel());
+        assertFalse(quiet.suppressDelayForForwardedBulletins());
+        assertEquals(BulletinDistributorCodec.UPDATE_TYPE_MODIFY, quiet.updateType());
+
+        var beforeDelivery = NotificationRelayHelpers.resolveImageUpdateAlerting(true, false, normal);
+        assertEquals(normal, beforeDelivery);
+    }
+
+    @Test
     public void alphaCompositingUsesDarkNeutralWatchSurfaceInsteadOfBlack() {
         int surface = NotificationRelayHelpers.WATCH_CARD_SURFACE_COLOR; // 0xFF1C1C1E
         assertEquals(0xFF1C1C1E, surface);

@@ -2604,6 +2604,8 @@
   "notificationDiagReplied": "Replied from Watch",
   "notificationDiagAction": "Action from Watch",
   "notificationDiagSnoozed": "Snoozed on Watch",
+  "notificationDiagImageAttached": "Image Included",
+  "notificationDiagImageDropped": "Image Not Included",
   "companionServicesSection": "Media & Services",
   "companionServicesFooter": "Control media playback and live companion feeds mirrored to your Apple Watch.",
   "watchSettingStoredOfflineNotice": "Saved on this device. Changes will sync when your Apple Watch connects.",

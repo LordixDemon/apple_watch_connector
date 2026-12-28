@@ -30,7 +30,9 @@ final class NotificationDeliveryDiagnostics {
         DISMISSED_FROM_WATCH,
         REPLIED_FROM_WATCH,
         ACTION_FROM_WATCH,
-        SNOOZED_FROM_WATCH
+        SNOOZED_FROM_WATCH,
+        IMAGE_ATTACHED,
+        IMAGE_DROPPED
     }
 
     record Entry(long timestampMs, String sectionId, EventKind kind, String detailCode) {

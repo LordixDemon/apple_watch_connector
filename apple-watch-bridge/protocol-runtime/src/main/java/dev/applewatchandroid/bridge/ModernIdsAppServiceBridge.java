@@ -19,7 +19,7 @@ final class ModernIdsAppServiceBridge {
     private final ModernIdsWatchAccountSyncBridge watchAccountSync;
     private final ModernIdsWalletBridge wallet;
 
-    /** WatchOS 10 peers (max <= 21) use resumable image transfers and may alias session replies. */
+    /** WatchOS 10 peers (max <= 21) may alias bulletin session replies. */
     boolean usesCompatibility21Bulletins() {
         Integer observed = runner.activeIdsBridge != null
                 ? runner.activeIdsBridge.observedPeerMaxPairingVersion()
@@ -345,9 +345,14 @@ final class ModernIdsAppServiceBridge {
                 if (!msg.dataFrame && IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)) {
                     try (var image = msg.protobufType == BulletinDistributorCodec.TYPE_ADD_BULLETIN
                             ? BulletinDistributorCodec.prepareImageTransfer(msg.payload, runner.bulletinTransport,
-                                    usesCompatibility21Bulletins()) : null) {
+                                    BulletinDistributorCodec.ImageTransferMode.TYPE01_GZIP) : null) {
                         if (image != null) {
-                            runner.outputProcessor.processModernIdsOutput(runner.activeIdsBridge.sendBulletinImageResource(image.resource()),
+                            log("BULLETIN IMAGE TRANSFER: mode=type01_gzip resourceBytes="
+                                    + image.resource().length + " compressed=" + image.compressed()
+                                    + "; bytes logged=false.");
+                            runner.outputProcessor.processModernIdsOutput(
+                                    runner.activeIdsBridge.sendBulletinImageResource(
+                                            image.resource(), image.compressed()),
                                     remoteCid, "BULLETIN IMAGE RESOURCE TX");
                             runner.flushPendingIdsFrames(remoteCid);
                         }
