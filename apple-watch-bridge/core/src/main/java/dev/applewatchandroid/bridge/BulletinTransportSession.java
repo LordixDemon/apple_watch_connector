@@ -28,7 +28,16 @@ final class BulletinTransportSession {
     java.util.Map<String, Object> fileMetadata(java.util.Map<String, Object> extra) {
         // BLTPBFileURLMetaData uses the same transport protobuf as a bulletin trailer,
         // without the trailing two-byte length. Files consume the shared send sequence.
-        byte[] framed = wrap(new byte[0]);
+        java.util.Map<String, Object> metadata = previewFileMetadata(extra);
+        sequence++;
+        return metadata;
+    }
+
+    /** Builds the exact metadata that {@link #fileMetadata} would consume, without advancing. */
+    java.util.Map<String, Object> previewFileMetadata(java.util.Map<String, Object> extra) {
+        if (sequence == Integer.MAX_VALUE) throw new IllegalStateException("Bulletin sequence exhausted");
+        byte[] framed = BulletinDistributorCodec.packWithTrailer(
+                new byte[0], localId, sequence, state == 1, state == 0 ? null : state);
         try {
             return java.util.Map.of("t", Arrays.copyOf(framed, framed.length - 2), "x", extra);
         } finally { Arrays.fill(framed, (byte) 0); }

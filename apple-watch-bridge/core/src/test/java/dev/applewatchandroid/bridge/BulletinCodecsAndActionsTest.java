@@ -351,14 +351,14 @@ public final class BulletinCodecsAndActionsTest {
 
         byte[] reqBytes = new BulletinDistributorCodec.BulletinRequest(bulletin, true, 1_735_000_000_000L, 0).encode();
         BulletinDistributorCodec.Bulletin decoded = BulletinDistributorCodec.BulletinRequest.decode(reqBytes).bulletin;
-        assertExtendedBulletinFields(decoded, png);
+        assertExtendedBulletinFields(decoded, png, "attach-42");
         assertArrayEquals(png, decoded.image());
 
-        // withoutImage() must preserve EVERY extended field faithfully.
+        // withoutImage() must clear both the image and its attachment ID while preserving other fields.
         byte[] stripped = BulletinDistributorCodec.withoutImage(reqBytes);
         BulletinDistributorCodec.Bulletin withoutImg = BulletinDistributorCodec.BulletinRequest.decode(stripped).bulletin;
         assertNull(withoutImg.image());
-        assertExtendedBulletinFields(withoutImg, png);
+        assertExtendedBulletinFields(withoutImg, png, null);
 
         // prepareImageTransfer() (both resumable modes) must preserve EVERY extended field faithfully.
         for (boolean resumable : new boolean[]{true, false}) {
@@ -368,11 +368,17 @@ public final class BulletinCodecsAndActionsTest {
                 BulletinDistributorCodec.Bulletin transferred =
                         BulletinDistributorCodec.BulletinRequest.decode(transfer.request()).bulletin;
                 assertNull(transferred.image());
-                assertExtendedBulletinFields(transferred, png);
+                assertExtendedBulletinFields(transferred, png, "attach-42");
             }
         }
 
         // Validation guards fail closed.
+        for (String invalidAttachmentId : new String[]{"", ".", "..", "../escape", "a/b", "a\\b",
+                "a b", "a?b", "a#b", "a%b", "a\u0000b", "a".repeat(129)}) {
+            assertThrows("Invalid attachment ID must be rejected: " + invalidAttachmentId,
+                    IllegalArgumentException.class,
+                    () -> bulletin.withAttachmentId(invalidAttachmentId));
+        }
         assertThrows(IllegalArgumentException.class, () -> bulletin.withPublicationDate(Double.NaN));
         assertThrows(IllegalArgumentException.class, () -> bulletin.withPublicationDate(Double.POSITIVE_INFINITY));
         assertThrows(IllegalArgumentException.class, () -> bulletin.withInterruptionLevel(-1));
@@ -383,11 +389,45 @@ public final class BulletinCodecsAndActionsTest {
                 null, " ", null, null, null, List.of(), null, null, null, null, null, null, null, null, List.of()));
     }
 
-    private static void assertExtendedBulletinFields(BulletinDistributorCodec.Bulletin b, byte[] png) {
+    @Test
+    public void oversizedImageTransferFailsBeforeConsumingBulletinSequence() throws Exception {
+        byte[] image = new byte[65_536];
+        new java.util.Random(471).nextBytes(image);
+        image[0] = (byte) 0xff;
+        image[1] = (byte) 0xd8;
+        java.util.Random random = new java.util.Random(7);
+        StringBuilder largeSectionId = new StringBuilder(30_000);
+        for (int i = 0; i < 30_000; i++) {
+            largeSectionId.append((char) ('a' + random.nextInt(26)));
+        }
+        var bulletin = new BulletinDistributorCodec.Bulletin(
+                "b-oversized", largeSectionId.toString(), "Chat", "Title", null, "Body",
+                "pub-big", "rec-big", "tok-big", true, 2, 1_735_000_000_000L)
+                .withImage(image);
+        byte[] request = new BulletinDistributorCodec.BulletinRequest(
+                bulletin, true, 1_735_000_000_000L, 0).encode();
+        BulletinTransportSession transport = new BulletinTransportSession();
+        int before = bulletinSequence(transport);
+        assertThrows(IllegalArgumentException.class,
+                () -> BulletinDistributorCodec.prepareImageTransfer(request, transport, true));
+        assertEquals(before, bulletinSequence(transport));
+        assertThrows(IllegalArgumentException.class,
+                () -> BulletinDistributorCodec.prepareImageTransfer(request, transport, false));
+        assertEquals(before, bulletinSequence(transport));
+    }
+
+    private static int bulletinSequence(BulletinTransportSession transport) throws Exception {
+        java.lang.reflect.Field field = BulletinTransportSession.class.getDeclaredField("sequence");
+        field.setAccessible(true);
+        return field.getInt(transport);
+    }
+
+    private static void assertExtendedBulletinFields(
+            BulletinDistributorCodec.Bulletin b, byte[] png, String expectedAttachmentId) {
         assertEquals(Double.valueOf(1_735_000_000.5), b.publicationDate());
         assertEquals("dismiss-42", b.dismissalId());
         assertEquals("thread-42", b.threadId());
-        assertEquals("attach-42", b.attachmentId());
+        assertEquals(expectedAttachmentId, b.attachmentId());
         assertTrue(b.suppressDelayForForwardedBulletins());
         assertNotNull(b.icon());
         assertEquals(1, b.icon().variants().size());

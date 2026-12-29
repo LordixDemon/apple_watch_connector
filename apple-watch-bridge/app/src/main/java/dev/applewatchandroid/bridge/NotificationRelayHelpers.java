@@ -32,7 +32,6 @@ final class NotificationRelayHelpers {
     static final int WATCH_CARD_SURFACE_COLOR = 0xFF1C1C1E;
     static final int MAX_AVATAR_PNG_BYTES = 24_576;
     static final int MIN_LARGE_ICON_EDGE = 64;
-    static final int FULL_LARGE_ICON_EDGE = 256;
     static final long SNOOZE_DURATION_MS = 900_000L;
     static final long WATCH_DISMISS_ECHO_TTL_MS = 10_000L;
     static final int WATCH_DISMISS_ECHO_MAX_ENTRIES = 64;
@@ -204,18 +203,38 @@ final class NotificationRelayHelpers {
     }
 
     /**
-     * A large icon is only used as a body image when it is larger than an app/contact badge and
-     * either non-square or at least 256px. Android scales posted large icons to the right-icon
-     * box (for example 107x80 on a Pixel), so square 80x80 app logos are rejected while a
-     * scaled non-square photo still qualifies.
+     * A large icon is only used as a body image when it is photo-like (non-square with at least
+     * a 5% aspect difference) and larger than an app/contact badge. Android scales posted large
+     * icons to the right-icon box (for example 107x80 on a Pixel), and launcher/adapter icons
+     * can be large squares (324x324 / 432x432 on xxhdpi/xxxhdpi), so all square icons are
+     * rejected.
      */
     static boolean isUsableLargeIconDimensions(int width, int height) {
         if (width < 1 || height < 1) return false;
         int max = Math.max(width, height);
         int min = Math.min(width, height);
         if (max < MIN_LARGE_ICON_EDGE) return false;
-        if (max >= FULL_LARGE_ICON_EDGE) return true;
         return (long) (max - min) * 20L >= (long) min;
+    }
+
+    /** Closed allowlist of content-free image-drop reasons exposed to diagnostics. */
+    enum ImageDropReason {
+        NO_SOURCE("no_source", false),
+        INELIGIBLE("ineligible", false),
+        TOO_SMALL("too_small", false),
+        UNSUPPORTED_URI("unsupported_uri", true),
+        DECODE_FAILED("decode_failed", true),
+        ENCODE_FAILED("encode_failed", true),
+        TOO_LARGE("too_large", true),
+        FAILED("failed", true);
+
+        final String code;
+        final boolean reportable;
+
+        ImageDropReason(String code, boolean reportable) {
+            this.code = code;
+            this.reportable = reportable;
+        }
     }
 
     static String imageAttachedCode(ImageSourceKind source, byte[] bytes) {
@@ -227,15 +246,10 @@ final class NotificationRelayHelpers {
         return prefix + "_" + (png ? "png" : "jpeg") + "_" + kilobytes + "k";
     }
 
-    static String imageDroppedCode(ImageSourceKind source, String reason) {
+    static String imageDroppedCode(ImageSourceKind source, ImageDropReason reason) {
         String prefix = source == null || source == ImageSourceKind.NONE ? "img" : source.code;
-        String cleaned = reason == null ? "" : reason.toLowerCase(Locale.ROOT);
-        StringBuilder token = new StringBuilder();
-        for (int i = 0; i < cleaned.length() && token.length() < 16; i++) {
-            char c = cleaned.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') token.append(c);
-        }
-        return prefix + "_" + (token.length() == 0 ? "failed" : token.toString());
+        ImageDropReason safe = reason == null ? ImageDropReason.FAILED : reason;
+        return prefix + "_" + safe.code;
     }
 
     /**
@@ -297,7 +311,16 @@ final class NotificationRelayHelpers {
      * screen-on suppression tracking and image-toggle reconciliation stability).
      */
     static byte[] computeBaseFingerprint(FingerprintInput input) {
-        return computeFingerprintInternal(input, null, false);
+        return computeFingerprintInternal(input, null, false, true);
+    }
+
+    /**
+     * Computes a postTime-independent base fingerprint (content, actions, messaging summary)
+     * used only to detect quiet image-only updates when Android bumps {@code postTime} on every
+     * {@code NotificationManager.notify()} call.
+     */
+    static byte[] computeMediaBaseFingerprint(FingerprintInput input) {
+        return computeFingerprintInternal(input, null, false, false);
     }
 
     /**
@@ -305,13 +328,14 @@ final class NotificationRelayHelpers {
      * message count/timestamp/media URI/MIME (Bug #3), and image bytes when attached.
      */
     static byte[] computeFingerprint(FingerprintInput input, byte[] image) {
-        return computeFingerprintInternal(input, image, true);
+        return computeFingerprintInternal(input, image, true, true);
     }
 
     private static byte[] computeFingerprintInternal(
             FingerprintInput in,
             byte[] image,
-            boolean includeImageBytes) {
+            boolean includeImageBytes,
+            boolean includePostTime) {
         try {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             DataOutputStream out = new DataOutputStream(bytes);
@@ -327,7 +351,7 @@ final class NotificationRelayHelpers {
                 writeLengthPrefixedUtf8(out, actionTitle);
             }
             out.writeInt(in.alertFlags());
-            out.writeLong(in.postTimeMs());
+            out.writeLong(includePostTime ? in.postTimeMs() : 0L);
             MessagingSummary msg = in.messaging() == null ? MessagingSummary.NONE : in.messaging();
             out.writeBoolean(msg.isMessagingStyle());
             out.writeInt(msg.messageCount());
@@ -1190,13 +1214,16 @@ final class NotificationRelayHelpers {
     record ReconcilePostCommitResult<S>(
             Map<String, S> activeBulletins,
             Map<String, byte[]> activeBaseFingerprints,
+            Map<String, byte[]> activeMediaBaseFingerprints,
+            Map<String, String> activeImageDescriptors,
             Set<String> watchDismissKeysToClear) { }
 
     /**
-     * Projects post-commit {@code activeBulletins}, {@code activeBaseFingerprints}, and
+     * Projects post-commit {@code activeBulletins}, {@code activeBaseFingerprints},
+     * {@code activeMediaBaseFingerprints}, {@code activeImageDescriptors}, and
      * {@code watchDismissSuppressor} clearances strictly from the actual post-commit active
      * queue keys so a failed {@code commit()} never inserts an uncommitted key or poisons
-     * {@code activeBaseFingerprints} with an uncommitted revision.
+     * any active-state map with an uncommitted revision.
      */
     static <S> ReconcilePostCommitResult<S> resolveReconcilePostCommit(
             Set<String> postCommitActiveQueueKeys,
@@ -1206,16 +1233,23 @@ final class NotificationRelayHelpers {
             Collection<String> consumedWatchDismissKeys,
             Map<String, S> previousActive,
             Map<String, byte[]> previousBaseFingerprints,
+            Map<String, byte[]> previousMediaBaseFingerprints,
+            Map<String, String> previousImageDescriptors,
             Map<String, S> preservedSnapshotActive,
             Map<String, S> candidateActive,
-            Map<String, byte[]> candidateBaseFingerprints) {
+            Map<String, byte[]> candidateBaseFingerprints,
+            Map<String, byte[]> candidateMediaBaseFingerprints,
+            Map<String, String> candidateImageDescriptors) {
         Map<String, S> nextActive = new HashMap<>();
         Map<String, byte[]> nextBaseFingerprints = new HashMap<>();
+        Map<String, byte[]> nextMediaBaseFingerprints = new HashMap<>();
+        Map<String, String> nextImageDescriptors = new HashMap<>();
         Set<String> activeKeys = postCommitActiveQueueKeys == null ? Set.of() : postCommitActiveQueueKeys;
 
         for (String key : activeKeys) {
-            boolean promoteCandidate = (committed && upsertedKeys != null && upsertedKeys.contains(key))
-                    || (unchangedKeys != null && unchangedKeys.contains(key));
+            boolean unchanged = unchangedKeys != null && unchangedKeys.contains(key);
+            boolean changedAndCommitted = committed && upsertedKeys != null && upsertedKeys.contains(key);
+            boolean promoteCandidate = changedAndCommitted || unchanged;
             if (promoteCandidate) {
                 S promotedSbn = candidateActive == null ? null : candidateActive.get(key);
                 if (promotedSbn != null) {
@@ -1229,6 +1263,31 @@ final class NotificationRelayHelpers {
                 } else if (previousBaseFingerprints != null && previousBaseFingerprints.get(key) != null) {
                     nextBaseFingerprints.put(key, previousBaseFingerprints.get(key).clone());
                 }
+                byte[] promotedMediaFp = candidateMediaBaseFingerprints == null
+                        ? null : candidateMediaBaseFingerprints.get(key);
+                if (promotedMediaFp != null) {
+                    nextMediaBaseFingerprints.put(key, promotedMediaFp.clone());
+                } else if (previousMediaBaseFingerprints != null
+                        && previousMediaBaseFingerprints.get(key) != null) {
+                    nextMediaBaseFingerprints.put(key, previousMediaBaseFingerprints.get(key).clone());
+                }
+                if (changedAndCommitted) {
+                    if (candidateImageDescriptors != null && candidateImageDescriptors.containsKey(key)) {
+                        String descriptor = candidateImageDescriptors.get(key);
+                        if (descriptor != null) {
+                            nextImageDescriptors.put(key, descriptor);
+                        }
+                    } else if (previousImageDescriptors != null
+                            && previousImageDescriptors.get(key) != null) {
+                        nextImageDescriptors.put(key, previousImageDescriptors.get(key));
+                    }
+                } else if (previousImageDescriptors != null
+                        && previousImageDescriptors.get(key) != null) {
+                    nextImageDescriptors.put(key, previousImageDescriptors.get(key));
+                } else if (unchanged && candidateImageDescriptors != null
+                        && candidateImageDescriptors.get(key) != null) {
+                    nextImageDescriptors.put(key, candidateImageDescriptors.get(key));
+                }
             } else {
                 S keptSbn = preservedSnapshotActive == null ? null : preservedSnapshotActive.get(key);
                 if (keptSbn != null) {
@@ -1239,6 +1298,15 @@ final class NotificationRelayHelpers {
                 byte[] prevFp = previousBaseFingerprints == null ? null : previousBaseFingerprints.get(key);
                 if (prevFp != null) {
                     nextBaseFingerprints.put(key, prevFp.clone());
+                }
+                byte[] prevMediaFp = previousMediaBaseFingerprints == null
+                        ? null : previousMediaBaseFingerprints.get(key);
+                if (prevMediaFp != null) {
+                    nextMediaBaseFingerprints.put(key, prevMediaFp.clone());
+                }
+                if (previousImageDescriptors != null
+                        && previousImageDescriptors.get(key) != null) {
+                    nextImageDescriptors.put(key, previousImageDescriptors.get(key));
                 }
             }
         }
@@ -1252,6 +1320,11 @@ final class NotificationRelayHelpers {
                 dismissKeysToClear.addAll(upsertedKeys);
             }
         }
-        return new ReconcilePostCommitResult<>(nextActive, nextBaseFingerprints, dismissKeysToClear);
+        return new ReconcilePostCommitResult<>(
+                nextActive,
+                nextBaseFingerprints,
+                nextMediaBaseFingerprints,
+                nextImageDescriptors,
+                dismissKeysToClear);
     }
 }

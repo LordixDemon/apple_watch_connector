@@ -92,6 +92,7 @@ public final class AppleWatchNotificationListenerService
     private final NotificationRelayHelpers.ScreenOnSuppressedTracker screenOnSuppressed =
             new NotificationRelayHelpers.ScreenOnSuppressedTracker();
     private final Map<String, byte[]> activeBaseFingerprints = new HashMap<>();
+    private final Map<String, byte[]> activeMediaBaseFingerprints = new HashMap<>();
     private final Map<String, String> activeImageDescriptors = new HashMap<>();
     private final Object sectionSyncLock = new Object();
     private final SectionInfoSyncTracker sectionSyncTracker = new SectionInfoSyncTracker();
@@ -177,8 +178,8 @@ public final class AppleWatchNotificationListenerService
     }
 
     /**
-     * Toggling {@code notificationImages} applies to newly posted/updated notifications and
-     * still-pending unsent queue entries without re-fingerprinting/re-sending already-active cards (Bug #16).
+     * Toggling {@code notificationImages} reconciles active notifications and still-pending
+     * unsent queue entries, applying the new image policy without dropping active cards.
      */
     static void imageSettingChanged() {
         var listener = active;
@@ -356,6 +357,7 @@ public final class AppleWatchNotificationListenerService
         activeBulletins.clear();
         activeAppNames.clear();
         clearActiveBaseFingerprints();
+        clearActiveMediaBaseFingerprints();
         clearActiveImageDescriptors();
         screenOnSuppressed.clear();
         watchDismissSuppressor.clear();
@@ -492,6 +494,7 @@ public final class AppleWatchNotificationListenerService
                     flights.clear();
                     retries.clear();
                     clearActiveBaseFingerprints();
+                    clearActiveMediaBaseFingerprints();
                     clearActiveImageDescriptors();
                     screenOnSuppressed.clear();
                     watchDismissSuppressor.clear();
@@ -761,6 +764,8 @@ public final class AppleWatchNotificationListenerService
             activeBulletins.clear();
             activeAppNames.clear();
             clearActiveBaseFingerprints();
+            clearActiveMediaBaseFingerprints();
+            clearActiveImageDescriptors();
             screenOnSuppressed.clear();
             watchDismissSuppressor.clear();
             groupChildTracker.clear();
@@ -831,6 +836,8 @@ public final class AppleWatchNotificationListenerService
             activeBulletins.clear();
             activeAppNames.clear();
             clearActiveBaseFingerprints();
+            clearActiveMediaBaseFingerprints();
+            clearActiveImageDescriptors();
             screenOnSuppressed.clear();
             watchDismissSuppressor.clear();
             groupChildTracker.clear();
@@ -918,6 +925,7 @@ public final class AppleWatchNotificationListenerService
         List<PreparedPost> preparedPosts = new ArrayList<>();
         List<AsyncMediaRequest> deferredMedia = new ArrayList<>();
         Map<String, StatusBarNotification> previousActive = new HashMap<>(activeBulletins);
+        Map<String, String> previousImageDescriptors = new HashMap<>(activeImageDescriptors);
         Map<String, StatusBarNotification> preservedSnapshotActive = new HashMap<>();
 
         for (StatusBarNotification sbn : snapshot) {
@@ -951,10 +959,12 @@ public final class AppleWatchNotificationListenerService
 
             boolean includeImages = policy.includeImages();
             String imageDesc = includeImages
-                    ? NotificationImageExtractor.describeImageSource(this, n)
+                    ? NotificationImageExtractor.describeImageSource(n)
                     : null;
             boolean baseUnchanged = queue.hasActive(key)
                     && matchesActiveBaseFingerprint(key, meta.baseFingerprint);
+            boolean mediaBaseUnchanged = queue.hasActive(key)
+                    && matchesActiveMediaBaseFingerprint(key, meta.mediaBaseFingerprint);
             boolean imageUnchanged = !includeImages
                     || Objects.equals(activeImageDescriptors.get(key), imageDesc);
 
@@ -966,7 +976,7 @@ public final class AppleWatchNotificationListenerService
                 meta.clear();
                 continue;
             }
-            boolean mediaOnlyUpdate = baseUnchanged && includeImages && !imageUnchanged;
+            boolean mediaOnlyUpdate = mediaBaseUnchanged && includeImages && !imageUnchanged;
 
             String avatarDesc = NotificationImageExtractor.describeAvatarSource(n, profile);
             if (meta.content.empty() && imageDesc == null) {
@@ -1025,14 +1035,12 @@ public final class AppleWatchNotificationListenerService
         List<String> consumedWatchDismissKeys = new ArrayList<>();
         Set<String> upsertedKeys = new HashSet<>();
         Set<String> unchangedKeys = new HashSet<>();
-        Set<String> appliedImageKeys = new HashSet<>();
         try {
             boolean committed = commit(next -> {
                 boolean changed = false;
                 consumedWatchDismissKeys.clear();
                 upsertedKeys.clear();
                 unchangedKeys.clear();
-                appliedImageKeys.clear();
                 for (var entry : next.entries()) {
                     String entryKey = entry.identity().androidKey();
                     if (!entry.removal() && !currentAllowedKeys.contains(entryKey)) {
@@ -1063,10 +1071,6 @@ public final class AppleWatchNotificationListenerService
                         } else if (!upsertedKeys.contains(key)) {
                             unchangedKeys.add(key);
                         }
-                        appliedImageKeys.add(key);
-                        if (post.image != null) {
-                            recordImageAttached(post.meta.pkg, post.imageDescriptor, post.image);
-                        }
                     } catch (RuntimeException rejected) {
                         android.util.Log.w("WatchNotification", "MIRROR_POST_REJECTED; contentLogged=false.");
                     }
@@ -1091,14 +1095,13 @@ public final class AppleWatchNotificationListenerService
             }
             Map<String, StatusBarNotification> candidateActive = new HashMap<>();
             Map<String, byte[]> candidateBaseFingerprints = new HashMap<>();
-            activeImageDescriptors.keySet().retainAll(postCommitActiveKeys);
+            Map<String, byte[]> candidateMediaBaseFingerprints = new HashMap<>();
+            Map<String, String> candidateImageDescriptors = new HashMap<>();
             for (PreparedPost post : preparedPosts) {
                 candidateActive.put(post.meta.bulletinKey, post.meta.sbn);
                 candidateBaseFingerprints.put(post.meta.bulletinKey, post.meta.baseFingerprint);
-                if (postCommitActiveKeys.contains(post.meta.bulletinKey)
-                        && appliedImageKeys.contains(post.meta.bulletinKey)) {
-                    storeActiveImageDescriptor(post.meta.bulletinKey, post.imageDescriptor);
-                }
+                candidateMediaBaseFingerprints.put(post.meta.bulletinKey, post.meta.mediaBaseFingerprint);
+                candidateImageDescriptors.put(post.meta.bulletinKey, post.imageDescriptor);
             }
             NotificationRelayHelpers.ReconcilePostCommitResult<StatusBarNotification> projected =
                     NotificationRelayHelpers.resolveReconcilePostCommit(
@@ -1109,15 +1112,31 @@ public final class AppleWatchNotificationListenerService
                             consumedWatchDismissKeys,
                             previousActive,
                             activeBaseFingerprints,
+                            activeMediaBaseFingerprints,
+                            previousImageDescriptors,
                             preservedSnapshotActive,
                             candidateActive,
-                            candidateBaseFingerprints);
+                            candidateBaseFingerprints,
+                            candidateMediaBaseFingerprints,
+                            candidateImageDescriptors);
             activeBulletins.clear();
             activeBulletins.putAll(projected.activeBulletins());
             clearActiveBaseFingerprints();
             activeBaseFingerprints.putAll(projected.activeBaseFingerprints());
+            clearActiveMediaBaseFingerprints();
+            activeMediaBaseFingerprints.putAll(projected.activeMediaBaseFingerprints());
+            activeImageDescriptors.clear();
+            activeImageDescriptors.putAll(projected.activeImageDescriptors());
             for (String dismissKey : projected.watchDismissKeysToClear()) {
                 watchDismissSuppressor.clearKey(dismissKey);
+            }
+            if (committed) {
+                for (PreparedPost post : preparedPosts) {
+                    String key = post.meta.bulletinKey;
+                    if (upsertedKeys.contains(key) && post.image != null) {
+                        recordImageAttached(post.meta.pkg, post.imageDescriptor, post.image);
+                    }
+                }
             }
         } finally {
             for (PreparedPost post : preparedPosts) post.clear();
@@ -1285,7 +1304,7 @@ public final class AppleWatchNotificationListenerService
         WatchSectionIconProfile profile = WatchSectionIconProfile.forProductType(
                 OperationalWatchService.pairedWatchProductType());
         String imageDesc = policy.includeImages()
-                ? NotificationImageExtractor.describeImageSource(this, n)
+                ? NotificationImageExtractor.describeImageSource(n)
                 : null;
         String avatarDesc = NotificationImageExtractor.describeAvatarSource(n, profile);
         if (meta.content.empty() && imageDesc == null) {
@@ -1294,9 +1313,9 @@ public final class AppleWatchNotificationListenerService
             if (queue.hasActive(key)) handleRemovedOnIo(key);
             return;
         }
-        boolean baseUnchanged = currentlyActive
-                && matchesActiveBaseFingerprint(key, meta.baseFingerprint);
-        boolean mediaOnlyUpdate = baseUnchanged
+        boolean mediaBaseUnchanged = currentlyActive
+                && matchesActiveMediaBaseFingerprint(key, meta.mediaBaseFingerprint);
+        boolean mediaOnlyUpdate = mediaBaseUnchanged
                 && policy.includeImages()
                 && !Objects.equals(activeImageDescriptors.get(key), imageDesc);
 
@@ -1359,13 +1378,15 @@ public final class AppleWatchNotificationListenerService
                         extractedImageFresh = true;
                         if (extractedImage == null) {
                             String detail = extraction.diagnosticCode();
-                            DIAGNOSTICS.record(
-                                    System.currentTimeMillis(),
-                                    request.meta.pkg,
-                                    NotificationDeliveryDiagnostics.EventKind.IMAGE_DROPPED,
-                                    detail);
-                            android.util.Log.i("WatchNotification", "MIRROR_IMAGE_DROPPED detail="
-                                    + detail + "; contentLogged=false.");
+                            if (detail != null) {
+                                DIAGNOSTICS.record(
+                                        System.currentTimeMillis(),
+                                        request.meta.pkg,
+                                        NotificationDeliveryDiagnostics.EventKind.IMAGE_DROPPED,
+                                        detail);
+                                android.util.Log.i("WatchNotification", "MIRROR_IMAGE_DROPPED detail="
+                                        + detail + "; contentLogged=false.");
+                            }
                         }
                     }
                     if (destroyed || active != this
@@ -1384,6 +1405,7 @@ public final class AppleWatchNotificationListenerService
                     final byte[] finalAvatar = extractedAvatar;
                     final boolean cacheImage = extractedImageFresh;
                     final boolean cacheAvatar = extractedAvatarFresh;
+                    final boolean imageDescriptorAvailable = extractedImageFresh || !request.needImage;
                     if (!destroyed && !io.isShutdown()) {
                         io.execute(() -> {
                             if (destroyed || active != this || !listenerReady
@@ -1416,17 +1438,20 @@ public final class AppleWatchNotificationListenerService
                             if (effectiveImage != finalImage) {
                                 wipe(finalImage);
                             }
+                            String effectiveDescriptor = latestPolicy.includeImages()
+                                    ? (imageDescriptorAvailable ? request.imageDescriptor : null)
+                                    : null;
                             commitPreparedPostOnIo(
                                     request.meta,
                                     effectiveImage,
                                     finalAvatar,
                                     request.profile,
-                                    request.imageDescriptor,
+                                    effectiveDescriptor,
                                     request.mediaOnlyUpdate);
                         });
                         handedOff = true;
                     }
-                } catch (RuntimeException ignored) {
+                } catch (RuntimeException | OutOfMemoryError ignored) {
                 } finally {
                     if (!handedOff) {
                         request.meta.clear();
@@ -1440,13 +1465,14 @@ public final class AppleWatchNotificationListenerService
                 request.clear();
                 return;
             }
-            // Never drop notification text when media executor is saturated.
+            // Never drop notification text when media executor is saturated. Do not mark an
+            // unextracted descriptor as delivered so a later reconcile can retry.
             commitPreparedPostOnIo(
                     request.meta,
                     request.cachedImage,
                     request.cachedAvatar,
                     request.profile,
-                    request.imageDescriptor,
+                    request.needImage ? null : request.imageDescriptor,
                     request.mediaOnlyUpdate);
         }
     }
@@ -1469,8 +1495,12 @@ public final class AppleWatchNotificationListenerService
             if (!initializeQueue()) {
                 return;
             }
-            if (mediaOnlyUpdate && imageDescriptor != null && imageBytes == null
-                    && queue.hasActive(meta.bulletinKey)) {
+            if (mediaOnlyUpdate && imageBytes == null && queue.hasActive(meta.bulletinKey)) {
+                if (imageDescriptor != null) {
+                    // Record the attempted source even when extraction was rejected so the next
+                    // reconcileSnapshot does not retry the same ineligible/undecodable image.
+                    storeActiveImageDescriptor(meta.bulletinKey, imageDescriptor);
+                }
                 return;
             }
             fullFingerprint = NotificationRelayHelpers.computeFingerprint(meta.fingerprintInput, imageBytes);
@@ -1488,11 +1518,12 @@ public final class AppleWatchNotificationListenerService
             if (saved || unchanged) {
                 activeBulletins.put(meta.bulletinKey, meta.sbn);
                 storeActiveBaseFingerprint(meta.bulletinKey, meta.baseFingerprint);
+                storeActiveMediaBaseFingerprint(meta.bulletinKey, meta.mediaBaseFingerprint);
                 storeActiveImageDescriptor(meta.bulletinKey, imageDescriptor);
                 if (saved) {
                     watchDismissSuppressor.clearKey(meta.bulletinKey);
                 }
-                if (imageBytes != null) {
+                if (saved && imageBytes != null) {
                     recordImageAttached(meta.pkg, imageDescriptor, imageBytes);
                 }
             } else if (queue != null && queue.hasActive(meta.bulletinKey)) {
@@ -1528,6 +1559,7 @@ public final class AppleWatchNotificationListenerService
         mediaGenerations.invalidate(androidKey);
         activeBulletins.remove(androidKey);
         removeActiveBaseFingerprint(androidKey);
+        removeActiveMediaBaseFingerprint(androidKey);
         removeActiveImageDescriptor(androidKey);
         screenOnSuppressed.remove(androidKey);
         groupChildTracker.remove(androidKey);
@@ -1615,6 +1647,8 @@ public final class AppleWatchNotificationListenerService
             mediaGenerations.invalidate(key);
             activeBulletins.remove(key);
             removeActiveBaseFingerprint(key);
+            removeActiveMediaBaseFingerprint(key);
+            removeActiveImageDescriptor(key);
             screenOnSuppressed.remove(key);
             groupChildTracker.remove(key);
             main.post(() -> {
@@ -2092,8 +2126,12 @@ public final class AppleWatchNotificationListenerService
             boolean onlyAlertOnce,
             boolean timeSensitive,
             NotificationRelayHelpers.FingerprintInput fingerprintInput,
-            byte[] baseFingerprint) {
-        void clear() { wipe(baseFingerprint); }
+            byte[] baseFingerprint,
+            byte[] mediaBaseFingerprint) {
+        void clear() {
+            wipe(baseFingerprint);
+            wipe(mediaBaseFingerprint);
+        }
     }
 
     private record PreparedPost(
@@ -2164,6 +2202,7 @@ public final class AppleWatchNotificationListenerService
                 postTimeMs,
                 messaging);
         byte[] baseFingerprint = NotificationRelayHelpers.computeBaseFingerprint(fpInput);
+        byte[] mediaBaseFingerprint = NotificationRelayHelpers.computeMediaBaseFingerprint(fpInput);
         return new PreparedMetadata(
                 sbn,
                 bulletinKey,
@@ -2184,7 +2223,8 @@ public final class AppleWatchNotificationListenerService
                 onlyAlertOnce,
                 timeSensitive,
                 fpInput,
-                baseFingerprint);
+                baseFingerprint,
+                mediaBaseFingerprint);
     }
 
     private static NotificationRelayHelpers.AlertingDecision resolveAlertingForMetadata(
@@ -2495,8 +2535,24 @@ public final class AppleWatchNotificationListenerService
         return stored != null && baseFingerprint != null && Arrays.equals(stored, baseFingerprint);
     }
 
+    private void storeActiveMediaBaseFingerprint(String key, byte[] mediaBaseFingerprint) {
+        if (key == null || mediaBaseFingerprint == null) return;
+        byte[] prev = activeMediaBaseFingerprints.put(key, mediaBaseFingerprint.clone());
+        wipe(prev);
+    }
+
+    private boolean matchesActiveMediaBaseFingerprint(String key, byte[] mediaBaseFingerprint) {
+        byte[] stored = activeMediaBaseFingerprints.get(key);
+        return stored != null && mediaBaseFingerprint != null
+                && Arrays.equals(stored, mediaBaseFingerprint);
+    }
+
     private void removeActiveBaseFingerprint(String key) {
         wipe(activeBaseFingerprints.remove(key));
+    }
+
+    private void removeActiveMediaBaseFingerprint(String key) {
+        wipe(activeMediaBaseFingerprints.remove(key));
     }
 
     private void clearActiveBaseFingerprints() {
@@ -2504,6 +2560,13 @@ public final class AppleWatchNotificationListenerService
             wipe(fp);
         }
         activeBaseFingerprints.clear();
+    }
+
+    private void clearActiveMediaBaseFingerprints() {
+        for (byte[] fp : activeMediaBaseFingerprints.values()) {
+            wipe(fp);
+        }
+        activeMediaBaseFingerprints.clear();
     }
 
     private void storeActiveImageDescriptor(String key, String descriptor) {

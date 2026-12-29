@@ -5,6 +5,7 @@ import android.os.*;
 import android.graphics.*;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
+import java.io.ByteArrayOutputStream;
 import java.util.*;
 
 /** Platform notification formats using synthetic local images; never posts a notification. */
@@ -18,6 +19,11 @@ final class NotificationImageFormatProbe {
             if(image(context,picture,Color.RED))passed++;else failed.add("BigPicture bitmap");
             Notification icon=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(Icon.createWithBitmap(red))).build();
             if(image(context,icon,Color.RED))passed++;else failed.add("BigPicture icon");
+            byte[] redPng=png(red),largeRedPng=png(largeRed);
+            Notification dataIcon=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(Icon.createWithData(redPng,0,redPng.length))).build();
+            if(image(context,dataIcon,Color.RED))passed++;else failed.add("BigPicture data icon");
+            Notification dataLarge=new Notification.Builder(context,"synthetic").setLargeIcon(Icon.createWithData(largeRedPng,0,largeRedPng.length)).build();
+            if(image(context,dataLarge,Color.RED))passed++;else failed.add("Large icon data fallback");
             Notification uriPicture=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle()
                     .bigPicture(Icon.createWithContentUri(Uri.parse("content://dev.applewatchandroid.bridge.test.images/red")))).build();
             if(image(context,uriPicture,Color.RED))passed++;else failed.add("BigPicture content URI");
@@ -40,6 +46,11 @@ final class NotificationImageFormatProbe {
             result.putString("stream","Notification image formats: passed="+passed+" failed="+failed+"; synthetic images only; no notifications posted.\n");
         } finally { red.recycle(); largeRed.recycle(); }
         instrument.finish(failed.isEmpty() ? Activity.RESULT_OK : Activity.RESULT_CANCELED,result);
+    }
+    private static byte[] png(Bitmap bitmap) {
+        ByteArrayOutputStream out=new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG,100,out);
+        return out.toByteArray();
     }
     private static Notification.MessagingStyle.Message message(String mime,String path) {
         return new Notification.MessagingStyle.Message("synthetic",0,(Person)null).setData(mime,Uri.parse("content://dev.applewatchandroid.bridge.test.images/"+path));

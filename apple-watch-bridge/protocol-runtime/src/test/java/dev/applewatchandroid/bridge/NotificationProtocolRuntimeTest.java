@@ -2,14 +2,19 @@ package dev.applewatchandroid.bridge;
 
 import org.junit.Test;
 
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.zip.GZIPInputStream;
 
 import static org.junit.Assert.*;
 
@@ -825,6 +830,193 @@ public final class NotificationProtocolRuntimeTest {
                 s -> staleRequestId.equals(s.id()) && s.stage() == BridgeCommandCodec.Stage.EXPIRED));
         assertTrue(statuses.stream().anyMatch(
                 s -> badRequestId.equals(s.id()) && s.stage() == BridgeCommandCodec.Stage.REJECTED));
+    }
+
+    @Test
+    public void drainOutboundAppMessagesSendsType01GzipResourceAndAttachmentFields() throws Exception {
+        for (CompanionProtocolProfile profile : List.of(
+                CompanionProtocolProfile.IOS_26_6,
+                CompanionProtocolProfile.IOS_LEGACY_S3)) {
+            LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> regularQueue =
+                    new LinkedBlockingQueue<>(8);
+            HalTransportSession session = newSession(regularQueue);
+            session.connectionHandle = 0x0040;
+            session.aclCredits.configure(256);
+            session.aclCredits.connected(0x0040);
+            try (IdsRuntimeTestPair pair = IdsRuntimeTestPair.createReady(profile, true)) {
+                session.idsSession.activeIdsBridge = pair.phoneBridge;
+                byte[] image = new byte[4096];
+                new java.util.Random(471).nextBytes(image);
+                image[0] = (byte) 0xff;
+                image[1] = (byte) 0xd8;
+                byte[] bulletin = BridgeIpcDispatcher.getInstance().createBulletinPayload(
+                        "Picture", null, "Body", "com.example.photos", "Photos",
+                        true, true, 0, "publisher", "record", "reply", "action",
+                        List.of(), image);
+                assertTrue(regularQueue.offer(new ProtocolHost.OutboundAppMessage(
+                        IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
+                        BulletinDistributorCodec.TYPE_ADD_BULLETIN,
+                        bulletin)));
+
+                List<byte[]> dataFrames = new ArrayList<>();
+                List<byte[]> protoFrames = new ArrayList<>();
+                pair.phoneBridge.ids().setOutgoingFrameObserver((kind, topic, type, response, frame) -> {
+                    if ("data".equals(kind)) dataFrames.add(frame.clone());
+                    else if ("protobuf".equals(kind)) protoFrames.add(frame.clone());
+                });
+
+                session.idsSession.appServices.drainOutboundAppMessages(0x41);
+
+                String resourcePath = null;
+                boolean foundResource = false;
+                for (byte[] frame : dataFrames) {
+                    var decoded = (IdsSocketPairCodec.DataMessage) IdsSocketPairCodec.decode(frame);
+                    try {
+                        if (decoded.command != IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER) continue;
+                        foundResource = true;
+                        assertEquals(IdsSocketPairCodec.FLAG_COMPRESSED,
+                                decoded.flags & IdsSocketPairCodec.FLAG_COMPRESSED);
+                        byte[] payload = decoded.payload;
+                        assertNotNull(payload);
+                        assertEquals(0x01, payload[0] & 0xff);
+                        assertEquals(0x1f, payload[1] & 0xff);
+                        assertEquals(0x8b, payload[2] & 0xff);
+                        byte[] bplist = gunzip(Arrays.copyOfRange(payload, 1, payload.length));
+                        try {
+                            Map<?, ?> header = (Map<?, ?>) AppleBinaryPropertyList.decode(bplist);
+                            resourcePath = String.valueOf(
+                                    header.get("ids-message-resource-transfer-url"));
+                            assertTrue("resourcePath=" + resourcePath, resourcePath.startsWith("/tmp/"));
+                        } finally {
+                            Arrays.fill(bplist, (byte) 0);
+                        }
+                    } finally {
+                        decoded.destroy();
+                    }
+                }
+                assertTrue("Expected a resource transfer frame for " + profile, foundResource);
+                assertNotNull(resourcePath);
+
+                boolean foundBulletin = false;
+                for (byte[] frame : protoFrames) {
+                    var decoded = (IdsSocketPairCodec.ProtobufMessage) IdsSocketPairCodec.decode(frame);
+                    try {
+                        if (decoded.protobufType != BulletinDistributorCodec.TYPE_ADD_BULLETIN) continue;
+                        foundBulletin = true;
+                        var split = BulletinDistributorCodec.splitTrailer(decoded.payload);
+                        try {
+                            assertNotNull(split.messagePayload);
+                            byte[] bulletinBody = protobufLengthDelimitedField(split.messagePayload, 1);
+                            assertNotNull("Bulletin submessage (tag 1) must be present", bulletinBody);
+                            Set<Integer> fields = protobufFieldNumbers(bulletinBody);
+                            assertTrue("tag 33 (file URL) must be present", fields.contains(33));
+                            assertTrue("tag 40 (attachmentID) must be present", fields.contains(40));
+                            assertFalse("tag 8 (inline image) must be stripped", fields.contains(8));
+                            var parsed = BulletinDistributorCodec.BulletinRequest.decode(split.messagePayload);
+                            assertNotNull(parsed.bulletin);
+                            assertNull(parsed.bulletin.image());
+                            assertNotNull(parsed.bulletin.attachmentId());
+                            assertTrue(resourcePath.endsWith(parsed.bulletin.attachmentId() + ".jpg"));
+                        } finally {
+                            Arrays.fill(split.messagePayload, (byte) 0);
+                        }
+                    } finally {
+                        decoded.destroy();
+                    }
+                }
+                assertTrue("Expected a bulletin protobuf frame for " + profile, foundBulletin);
+            } finally {
+                session.cleanup();
+            }
+        }
+    }
+
+    private static byte[] gunzip(byte[] compressed) throws Exception {
+        try (GZIPInputStream in = new GZIPInputStream(new ByteArrayInputStream(compressed));
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            in.transferTo(out);
+            return out.toByteArray();
+        }
+    }
+
+    private static byte[] protobufLengthDelimitedField(byte[] data, int wantedField) {
+        int pos = 0;
+        while (pos < data.length) {
+            int tag = 0;
+            int shift = 0;
+            int b;
+            do {
+                b = data[pos++] & 0xff;
+                tag |= (b & 0x7f) << shift;
+                shift += 7;
+            } while ((b & 0x80) != 0);
+            int field = tag >>> 3;
+            int wire = tag & 7;
+            if (wire == 0) {
+                do {
+                    b = data[pos++] & 0xff;
+                } while ((b & 0x80) != 0);
+            } else if (wire == 1) {
+                pos += 8;
+            } else if (wire == 2) {
+                int length = 0;
+                shift = 0;
+                do {
+                    b = data[pos++] & 0xff;
+                    length |= (b & 0x7f) << shift;
+                    shift += 7;
+                } while ((b & 0x80) != 0);
+                int end = pos + length;
+                if (field == wantedField) {
+                    return Arrays.copyOfRange(data, pos, end);
+                }
+                pos = end;
+            } else if (wire == 5) {
+                pos += 4;
+            } else {
+                throw new IllegalArgumentException("Unsupported protobuf wire type " + wire);
+            }
+        }
+        return null;
+    }
+
+    private static Set<Integer> protobufFieldNumbers(byte[] data) {
+        Set<Integer> fields = new HashSet<>();
+        int pos = 0;
+        while (pos < data.length) {
+            int tag = 0;
+            int shift = 0;
+            int b;
+            do {
+                b = data[pos++] & 0xff;
+                tag |= (b & 0x7f) << shift;
+                shift += 7;
+            } while ((b & 0x80) != 0);
+            int field = tag >>> 3;
+            int wire = tag & 7;
+            fields.add(field);
+            switch (wire) {
+                case 0 -> {
+                    do {
+                        b = data[pos++] & 0xff;
+                    } while ((b & 0x80) != 0);
+                }
+                case 1 -> pos += 8;
+                case 2 -> {
+                    int length = 0;
+                    shift = 0;
+                    do {
+                        b = data[pos++] & 0xff;
+                        length |= (b & 0x7f) << shift;
+                        shift += 7;
+                    } while ((b & 0x80) != 0);
+                    pos += length;
+                }
+                case 5 -> pos += 4;
+                default -> throw new IllegalArgumentException("Unsupported protobuf wire type " + wire);
+            }
+        }
+        return fields;
     }
 
     private static BulletinDistributorCodec.InitialSequenceAck decodeSequenceAckFromIdsFrame(byte[] frame) {

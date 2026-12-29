@@ -9,11 +9,11 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Rect;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcel;
 import android.os.Parcelable;
 import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
@@ -50,40 +50,52 @@ final class NotificationImageExtractor {
     record Extraction(
             byte[] bytes,
             NotificationRelayHelpers.ImageSourceKind source,
-            int width,
-            int height,
-            String failureReason) {
+            NotificationRelayHelpers.ImageDropReason failureReason) {
         boolean attached() {
             return bytes != null && bytes.length > 0;
         }
 
+        /** Returns a bounded diagnostic code, or {@code null} for benign ineligible sources. */
         String diagnosticCode() {
-            return attached()
-                    ? NotificationRelayHelpers.imageAttachedCode(source, bytes)
-                    : NotificationRelayHelpers.imageDroppedCode(source, failureReason);
+            if (attached()) {
+                return NotificationRelayHelpers.imageAttachedCode(source, bytes);
+            }
+            NotificationRelayHelpers.ImageDropReason reason = failureReason == null
+                    ? NotificationRelayHelpers.ImageDropReason.FAILED : failureReason;
+            return reason.reportable
+                    ? NotificationRelayHelpers.imageDroppedCode(source, reason) : null;
         }
 
-        void clear() {
-            if (bytes != null) Arrays.fill(bytes, (byte) 0);
+        static Extraction attached(byte[] bytes, NotificationRelayHelpers.ImageSourceKind source) {
+            return new Extraction(bytes, source, null);
+        }
+
+        static Extraction dropped(
+                NotificationRelayHelpers.ImageSourceKind source,
+                NotificationRelayHelpers.ImageDropReason reason) {
+            return new Extraction(null, source, reason);
         }
     }
 
     private record ImageSource(NotificationRelayHelpers.ImageSourceKind kind, String descriptor) { }
 
     /**
-     * Returns a stable descriptor for the notification's body/attachment image source, or
-     * {@code null} when no attachment image source is present (enabling zero-I/O fast path).
+     * Returns a stable, strictly non-decoding descriptor for the notification's body/attachment
+     * image source, or {@code null} when no attachment image source is present. This method is
+     * called on the single-threaded notification I/O executor and never invokes
+     * {@link Icon#loadDrawable(Context)} or bitmap decoding.
      */
     static String describeImageSource(Notification notification) {
-        return describeImageSource(null, notification);
-    }
-
-    static String describeImageSource(Context context, Notification notification) {
-        ImageSource source = imageSource(context, notification);
+        ImageSource source = imageSource(notification);
         return source == null ? null : source.descriptor;
     }
 
-    private static ImageSource imageSource(Context context, Notification notification) {
+    /** Retained overload for instrumentation probes; {@code context} is intentionally unused. */
+    static String describeImageSource(Context context, Notification notification) {
+        return describeImageSource(notification);
+    }
+
+    private static ImageSource imageSource(Notification notification) {
         if (notification == null || notification.extras == null) {
             return null;
         }
@@ -96,7 +108,7 @@ final class NotificationImageExtractor {
             }
             Icon icon = notification.extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon.class);
             if (icon != null) {
-                String signature = iconSignature(context, icon);
+                String signature = iconSignature(icon);
                 if (signature != null) {
                     return new ImageSource(
                             NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON,
@@ -111,8 +123,9 @@ final class NotificationImageExtractor {
             }
             if (!isCommunicationNotification(notification)) {
                 Icon largeIcon = notification.getLargeIcon();
-                if (largeIcon != null) {
-                    String signature = iconSignature(context, largeIcon);
+                if (largeIcon != null && largeIcon.getType() != Icon.TYPE_RESOURCE
+                        && largeIcon.getType() != Icon.TYPE_ADAPTIVE_BITMAP) {
+                    String signature = iconSignature(largeIcon);
                     if (signature != null) {
                         return new ImageSource(
                                 NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
@@ -120,7 +133,7 @@ final class NotificationImageExtractor {
                     }
                 }
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException | OutOfMemoryError ignored) {
         }
         return null;
     }
@@ -158,82 +171,50 @@ final class NotificationImageExtractor {
 
     static Extraction extractResult(Context context, Notification notification) {
         if (context == null || notification == null || notification.extras == null) {
-            return new Extraction(
-                    null, NotificationRelayHelpers.ImageSourceKind.NONE, 0, 0, "no_source");
+            return Extraction.dropped(
+                    NotificationRelayHelpers.ImageSourceKind.NONE,
+                    NotificationRelayHelpers.ImageDropReason.NO_SOURCE);
         }
         try {
             Bitmap picture = notification.extras.getParcelable(Notification.EXTRA_PICTURE, Bitmap.class);
             if (isValidBitmap(picture)) {
                 byte[] bytes = encode(picture);
                 return bytes == null
-                        ? new Extraction(
-                                null,
+                        ? Extraction.dropped(
                                 NotificationRelayHelpers.ImageSourceKind.PICTURE_BITMAP,
-                                0,
-                                0,
-                                "encode_failed")
-                        : new Extraction(
-                                bytes,
-                                NotificationRelayHelpers.ImageSourceKind.PICTURE_BITMAP,
-                                picture.getWidth(),
-                                picture.getHeight(),
-                                null);
+                                NotificationRelayHelpers.ImageDropReason.ENCODE_FAILED)
+                        : Extraction.attached(
+                                bytes, NotificationRelayHelpers.ImageSourceKind.PICTURE_BITMAP);
             }
             Icon icon = notification.extras.getParcelable(Notification.EXTRA_PICTURE_ICON, Icon.class);
             if (icon != null) {
                 byte[] bytes = extractIconBytes(context, icon);
                 if (bytes != null) {
-                    return new Extraction(
-                            bytes,
-                            NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON,
-                            0,
-                            0,
-                            null);
+                    return Extraction.attached(
+                            bytes, NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON);
                 }
-                if (iconSignature(context, icon) != null) {
-                    return new Extraction(
-                            null,
-                            NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON,
-                            0,
-                            0,
-                            iconFailureReason(icon));
-                }
+                return Extraction.dropped(
+                        NotificationRelayHelpers.ImageSourceKind.PICTURE_ICON,
+                        iconFailureReason(icon));
             }
             // Bug #4: inspect ONLY the latest message in MessagingStyle; never attach stale older photos.
             Uri latestUri = latestMessagingImageUri(notification.extras);
             if (latestUri != null) {
                 Bitmap decoded = contentBitmap(context, latestUri, MAX_EDGE, CONTENT_TIMEOUT_MS);
-                if (decoded == null) {
-                    return new Extraction(
-                            null,
+                if (decoded == null || !isValidBitmap(decoded)) {
+                    if (decoded != null) decoded.recycle();
+                    return Extraction.dropped(
                             NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI,
-                            0,
-                            0,
-                            "decode_failed");
+                            NotificationRelayHelpers.ImageDropReason.DECODE_FAILED);
                 }
                 try {
-                    if (!isValidBitmap(decoded)) {
-                        return new Extraction(
-                                null,
-                                NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI,
-                                0,
-                                0,
-                                "decode_failed");
-                    }
                     byte[] bytes = encode(decoded);
                     return bytes == null
-                            ? new Extraction(
-                                    null,
+                            ? Extraction.dropped(
                                     NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI,
-                                    0,
-                                    0,
-                                    "encode_failed")
-                            : new Extraction(
-                                    bytes,
-                                    NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI,
-                                    decoded.getWidth(),
-                                    decoded.getHeight(),
-                                    null);
+                                    NotificationRelayHelpers.ImageDropReason.ENCODE_FAILED)
+                            : Extraction.attached(
+                                    bytes, NotificationRelayHelpers.ImageSourceKind.MESSAGING_URI);
                 } finally {
                     decoded.recycle();
                 }
@@ -246,144 +227,149 @@ final class NotificationImageExtractor {
             }
         } catch (Exception | OutOfMemoryError unavailable) {
             // Missing URI grants or malformed media must not suppress notification text.
-            return new Extraction(
-                    null, NotificationRelayHelpers.ImageSourceKind.NONE, 0, 0, "decode_failed");
+            return Extraction.dropped(
+                    NotificationRelayHelpers.ImageSourceKind.NONE,
+                    NotificationRelayHelpers.ImageDropReason.DECODE_FAILED);
         }
-        return new Extraction(
-                null, NotificationRelayHelpers.ImageSourceKind.NONE, 0, 0, "no_source");
+        return Extraction.dropped(
+                NotificationRelayHelpers.ImageSourceKind.NONE,
+                NotificationRelayHelpers.ImageDropReason.NO_SOURCE);
     }
 
     private static byte[] extractIconBytes(Context context, Icon icon) {
-        if (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+        int type = icon.getType();
+        if (type == Icon.TYPE_URI || type == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
             return contentImage(context, icon.getUri());
         }
-        Drawable drawable;
-        try {
-            drawable = icon.loadDrawable(context);
-        } catch (RuntimeException unavailable) {
-            return null;
-        }
-        return drawable == null ? null : encodeDrawable(drawable);
-    }
-
-    private static String iconFailureReason(Icon icon) {
-        if (icon != null
-                && (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP)) {
-            Uri uri = icon.getUri();
-            return uri == null || !"content".equals(uri.getScheme())
-                    ? "unsupported_uri"
-                    : "decode_failed";
-        }
-        return "decode_failed";
-    }
-
-    private static Extraction extractLargeIcon(Context context, Icon icon) {
-        if (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
-            Uri uri = icon.getUri();
-            if (uri == null || !"content".equals(uri.getScheme())) {
-                return new Extraction(
-                        null,
-                        NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                        0,
-                        0,
-                        "unsupported_uri");
-            }
-            Bitmap decoded = contentBitmap(context, uri, MAX_EDGE, CONTENT_TIMEOUT_MS);
+        if (type == Icon.TYPE_DATA) {
+            Bitmap decoded = decodeIconData(icon, MAX_EDGE);
             if (decoded == null) {
-                return new Extraction(
-                        null,
-                        NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                        0,
-                        0,
-                        "decode_failed");
+                return null;
             }
             try {
-                if (!NotificationRelayHelpers.isUsableLargeIconDimensions(
-                        decoded.getWidth(), decoded.getHeight())) {
-                    return new Extraction(
-                            null,
-                            NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                            0,
-                            0,
-                            "too_small");
-                }
-                byte[] bytes = encode(decoded);
-                return bytes == null
-                        ? new Extraction(
-                                null,
-                                NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                                0,
-                                0,
-                                "encode_failed")
-                        : new Extraction(
-                                bytes,
-                                NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                                decoded.getWidth(),
-                                decoded.getHeight(),
-                                null);
+                return encode(decoded);
             } finally {
                 decoded.recycle();
             }
         }
-        Drawable drawable;
-        try {
-            drawable = icon.loadDrawable(context);
-        } catch (RuntimeException unavailable) {
-            return new Extraction(
-                    null,
-                    NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                    0,
-                    0,
-                    "decode_failed");
+        Drawable drawable = loadDrawableSafely(context, icon);
+        return drawable == null ? null : encodeDrawable(drawable);
+    }
+
+    private static Drawable loadDrawableSafely(Context context, Icon icon) {
+        if (context == null || icon == null) {
+            return null;
         }
-        if (drawable == null) {
-            return new Extraction(
-                    null,
+        try {
+            return icon.loadDrawable(context);
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
+            return null;
+        }
+    }
+
+    private static NotificationRelayHelpers.ImageDropReason iconFailureReason(Icon icon) {
+        if (icon != null
+                && (icon.getType() == Icon.TYPE_URI || icon.getType() == Icon.TYPE_URI_ADAPTIVE_BITMAP)) {
+            Uri uri = icon.getUri();
+            return uri == null || !"content".equals(uri.getScheme())
+                    ? NotificationRelayHelpers.ImageDropReason.UNSUPPORTED_URI
+                    : NotificationRelayHelpers.ImageDropReason.DECODE_FAILED;
+        }
+        return NotificationRelayHelpers.ImageDropReason.DECODE_FAILED;
+    }
+
+    private static Extraction extractLargeIcon(Context context, Icon icon) {
+        int type = icon.getType();
+        if (type == Icon.TYPE_RESOURCE || type == Icon.TYPE_ADAPTIVE_BITMAP) {
+            return Extraction.dropped(
                     NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                    0,
-                    0,
-                    "decode_failed");
+                    NotificationRelayHelpers.ImageDropReason.INELIGIBLE);
+        }
+        if (type == Icon.TYPE_URI || type == Icon.TYPE_URI_ADAPTIVE_BITMAP) {
+            Uri uri = icon.getUri();
+            if (uri == null || !"content".equals(uri.getScheme())) {
+                return Extraction.dropped(
+                        NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                        NotificationRelayHelpers.ImageDropReason.UNSUPPORTED_URI);
+            }
+            Bitmap decoded = contentBitmap(context, uri, MAX_EDGE, CONTENT_TIMEOUT_MS);
+            if (decoded == null) {
+                return Extraction.dropped(
+                        NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                        NotificationRelayHelpers.ImageDropReason.DECODE_FAILED);
+            }
+            try {
+                if (!NotificationRelayHelpers.isUsableLargeIconDimensions(
+                        decoded.getWidth(), decoded.getHeight())) {
+                    return Extraction.dropped(
+                            NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                            NotificationRelayHelpers.ImageDropReason.TOO_SMALL);
+                }
+                byte[] bytes = encode(decoded);
+                return bytes == null
+                        ? Extraction.dropped(
+                                NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                                NotificationRelayHelpers.ImageDropReason.ENCODE_FAILED)
+                        : Extraction.attached(
+                                bytes, NotificationRelayHelpers.ImageSourceKind.LARGE_ICON);
+            } finally {
+                decoded.recycle();
+            }
+        }
+        if (type == Icon.TYPE_DATA) {
+            Bitmap decoded = decodeIconData(icon, MAX_EDGE);
+            if (decoded == null) {
+                return Extraction.dropped(
+                        NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                        NotificationRelayHelpers.ImageDropReason.DECODE_FAILED);
+            }
+            try {
+                if (!NotificationRelayHelpers.isUsableLargeIconDimensions(
+                        decoded.getWidth(), decoded.getHeight())) {
+                    return Extraction.dropped(
+                            NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                            NotificationRelayHelpers.ImageDropReason.TOO_SMALL);
+                }
+                byte[] bytes = encode(decoded);
+                return bytes == null
+                        ? Extraction.dropped(
+                                NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                                NotificationRelayHelpers.ImageDropReason.ENCODE_FAILED)
+                        : Extraction.attached(
+                                bytes, NotificationRelayHelpers.ImageSourceKind.LARGE_ICON);
+            } finally {
+                decoded.recycle();
+            }
+        }
+        Drawable drawable = loadDrawableSafely(context, icon);
+        if (drawable == null) {
+            return Extraction.dropped(
+                    NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
+                    NotificationRelayHelpers.ImageDropReason.DECODE_FAILED);
         }
         int width = drawable.getIntrinsicWidth();
         int height = drawable.getIntrinsicHeight();
         if (width < 1 || height < 1) {
-            return new Extraction(
-                    null,
+            return Extraction.dropped(
                     NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                    0,
-                    0,
-                    "decode_failed");
+                    NotificationRelayHelpers.ImageDropReason.DECODE_FAILED);
         }
         if (Math.max(width, height) > MAX_BITMAP_EDGE_LIMIT) {
-            return new Extraction(
-                    null,
+            return Extraction.dropped(
                     NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                    0,
-                    0,
-                    "too_large");
+                    NotificationRelayHelpers.ImageDropReason.TOO_LARGE);
         }
         if (!NotificationRelayHelpers.isUsableLargeIconDimensions(width, height)) {
-            return new Extraction(
-                    null,
+            return Extraction.dropped(
                     NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                    0,
-                    0,
-                    "too_small");
+                    NotificationRelayHelpers.ImageDropReason.TOO_SMALL);
         }
         byte[] bytes = encodeDrawable(drawable);
         return bytes == null
-                ? new Extraction(
-                        null,
+                ? Extraction.dropped(
                         NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                        0,
-                        0,
-                        "encode_failed")
-                : new Extraction(
-                        bytes,
-                        NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
-                        width,
-                        height,
-                        null);
+                        NotificationRelayHelpers.ImageDropReason.ENCODE_FAILED)
+                : Extraction.attached(bytes, NotificationRelayHelpers.ImageSourceKind.LARGE_ICON);
     }
 
     private static byte[] encodeDrawable(Drawable drawable) {
@@ -419,10 +405,14 @@ final class NotificationImageExtractor {
         int height = bitmap.getHeight();
         int hash = width * 31 + height;
         try {
-            int[] xs = {0, width - 1, 0, width - 1, width / 2};
-            int[] ys = {0, 0, height - 1, height - 1, height / 2};
-            for (int i = 0; i < xs.length; i++) {
-                hash = 31 * hash + bitmap.getPixel(xs[i], ys[i]);
+            int columns = Math.min(5, width);
+            int rows = Math.min(5, height);
+            for (int row = 0; row < rows; row++) {
+                int y = rows == 1 ? 0 : (int) ((long) row * (height - 1) / (rows - 1));
+                for (int col = 0; col < columns; col++) {
+                    int x = columns == 1 ? 0 : (int) ((long) col * (width - 1) / (columns - 1));
+                    hash = 31 * hash + bitmap.getPixel(x, y);
+                }
             }
         } catch (RuntimeException ignored) {
             // Width/height still keep the descriptor stable for hardware bitmaps.
@@ -430,7 +420,11 @@ final class NotificationImageExtractor {
         return width + "x" + height + ":" + Integer.toHexString(hash);
     }
 
-    private static String iconSignature(Context context, Icon icon) {
+    /**
+     * Purely inspects Icon metadata without calling {@link Icon#loadDrawable(Context)}.
+     * Used on the single-threaded notification I/O executor.
+     */
+    private static String iconSignature(Icon icon) {
         if (icon == null) {
             return null;
         }
@@ -442,28 +436,10 @@ final class NotificationImageExtractor {
         if (type == Icon.TYPE_RESOURCE) {
             return "res:" + icon.getResPackage() + ":" + icon.getResId();
         }
-        if (context != null) {
-            try {
-                Drawable drawable = icon.loadDrawable(context);
-                if (drawable instanceof BitmapDrawable bitmapDrawable
-                        && isValidBitmap(bitmapDrawable.getBitmap())) {
-                    return "bmp:" + bitmapSignature(bitmapDrawable.getBitmap());
-                }
-                if (drawable != null) {
-                    return "draw:" + Math.max(0, drawable.getIntrinsicWidth())
-                            + "x" + Math.max(0, drawable.getIntrinsicHeight());
-                }
-            } catch (RuntimeException ignored) {
-            }
-        }
-        if (type == Icon.TYPE_BITMAP) {
-            return "bmp:unavailable";
-        }
-        if (type == Icon.TYPE_ADAPTIVE_BITMAP) {
-            return "adaptive:unavailable";
-        }
-        if (type == Icon.TYPE_DATA) {
-            return "data";
+        // TYPE_BITMAP / TYPE_ADAPTIVE_BITMAP / TYPE_DATA: toString() exposes only bounded
+        // metadata (e.g. size=WxH or len=N) without decoding or allocating pixels.
+        if (type == Icon.TYPE_BITMAP || type == Icon.TYPE_ADAPTIVE_BITMAP || type == Icon.TYPE_DATA) {
+            return icon.toString();
         }
         return "type:" + type;
     }
@@ -702,24 +678,98 @@ final class NotificationImageExtractor {
                 if (bytes.length > MAX_CONTENT_READ_BYTES) {
                     return null;
                 }
-                BitmapFactory.Options options = new BitmapFactory.Options();
-                options.inJustDecodeBounds = true;
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
-                if (options.outWidth < 1 || options.outHeight < 1
-                        || Math.max(options.outWidth, options.outHeight) > MAX_BITMAP_EDGE_LIMIT) {
-                    return null;
-                }
-                options.inSampleSize = 1;
-                while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxEdge) {
-                    options.inSampleSize *= 2;
-                }
-                options.inJustDecodeBounds = false;
-                return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+                return decodeBoundedBitmap(bytes, maxEdge);
             } finally {
                 Arrays.fill(bytes, (byte) 0);
             }
         } catch (Exception | OutOfMemoryError unavailable) {
             // Revoked or unreadable content URIs must not suppress notification text.
+            return null;
+        }
+    }
+
+    /**
+     * Decodes an {@code Icon.TYPE_DATA} payload with explicit bounds instead of calling
+     * {@link Icon#loadDrawable(Context)}, which decodes the entire compressed image unbounded.
+     * Extracted only on the media executor.
+     */
+    private static Bitmap decodeIconData(Icon icon, int maxEdge) {
+        if (icon == null || icon.getType() != Icon.TYPE_DATA) {
+            return null;
+        }
+        Parcel parcel = Parcel.obtain();
+        try {
+            icon.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            int type = parcel.readInt();
+            if (type != Icon.TYPE_DATA) {
+                return null;
+            }
+            int declaredLength = parcel.readInt();
+            if (declaredLength <= 0 || declaredLength > MAX_CONTENT_READ_BYTES) {
+                return null;
+            }
+            int lengthPosition = parcel.dataPosition() - 4;
+            int dataPosition = parcel.dataPosition();
+            // Older releases write a byte array ([len][bytes]); newer releases write an extra
+            // length before Parcel.writeBlob ([len][len][bytes]). Try both positions and both
+            // byte-array/blob readers, and accept only a result that decodes within bounds.
+            for (int position : new int[]{lengthPosition, dataPosition}) {
+                for (boolean blob : new boolean[]{false, true}) {
+                    byte[] candidate = readParcelBytes(parcel, position, blob);
+                    if (candidate == null || candidate.length == 0
+                            || candidate.length > MAX_CONTENT_READ_BYTES) {
+                        if (candidate != null) {
+                            Arrays.fill(candidate, (byte) 0);
+                        }
+                        continue;
+                    }
+                    try {
+                        Bitmap decoded = decodeBoundedBitmap(candidate, maxEdge);
+                        if (decoded != null) {
+                            return decoded;
+                        }
+                    } finally {
+                        Arrays.fill(candidate, (byte) 0);
+                    }
+                }
+            }
+            return null;
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
+            return null;
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static byte[] readParcelBytes(Parcel parcel, int position, boolean blob) {
+        try {
+            parcel.setDataPosition(position);
+            return blob ? parcel.readBlob() : parcel.createByteArray();
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeBoundedBitmap(byte[] bytes, int maxEdge) {
+        if (bytes == null || bytes.length == 0 || bytes.length > MAX_CONTENT_READ_BYTES) {
+            return null;
+        }
+        try {
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            if (options.outWidth < 1 || options.outHeight < 1
+                    || Math.max(options.outWidth, options.outHeight) > MAX_BITMAP_EDGE_LIMIT) {
+                return null;
+            }
+            options.inSampleSize = 1;
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > maxEdge) {
+                options.inSampleSize *= 2;
+            }
+            options.inJustDecodeBounds = false;
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+        } catch (RuntimeException | OutOfMemoryError unavailable) {
             return null;
         }
     }

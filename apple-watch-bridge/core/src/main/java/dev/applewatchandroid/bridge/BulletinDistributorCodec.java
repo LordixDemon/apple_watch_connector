@@ -509,7 +509,7 @@ public final class BulletinDistributorCodec {
         public String attachmentId() { return attachmentId; }
 
         public Bulletin withAttachmentId(String attachmentId) {
-            requireOptionalLength(attachmentId, 128);
+            requireValidAttachmentId(attachmentId);
             this.attachmentId = attachmentId;
             return this;
         }
@@ -913,10 +913,18 @@ public final class BulletinDistributorCodec {
     /** Apply today's setting to a locally generated bulletin queued before images were disabled. */
     static byte[] withoutImage(byte[] payload) {
         BulletinRequest request = BulletinRequest.decode(payload);
-        if (request.bulletin == null || request.bulletin.image == null) return payload;
-        Arrays.fill(request.bulletin.image, (byte) 0);
-        request.bulletin.image = null;
-        return request.encode();
+        if (request.bulletin == null) return payload;
+        boolean changed = false;
+        if (request.bulletin.image != null) {
+            Arrays.fill(request.bulletin.image, (byte) 0);
+            request.bulletin.image = null;
+            changed = true;
+        }
+        if (request.bulletin.attachmentId != null) {
+            request.bulletin.attachmentId = null;
+            changed = true;
+        }
+        return changed ? request.encode() : payload;
     }
 
     /**
@@ -954,12 +962,14 @@ public final class BulletinDistributorCodec {
             } else reader.skipField(tag);
         }
         if (bulletinBytes == null) return null;
-        byte[] image = null, chunk = null, changed = null, identified = null;
+        byte[] image = null, chunk = null, changed = null, identified = null, resource = null;
+        boolean success = false;
         try {
             Bulletin bulletin = Bulletin.decode(bulletinBytes);
             image = bulletin.image();
             if (image == null) return null;
             String attachmentId = bulletin.attachmentId();
+            requireValidAttachmentId(attachmentId);
             if (attachmentId == null || attachmentId.isEmpty()) {
                 attachmentId = UUID.nameUUIDFromBytes(
                                 ("attachment:" + bulletin.bulletinId).getBytes(StandardCharsets.UTF_8))
@@ -970,26 +980,27 @@ public final class BulletinDistributorCodec {
             // iOS17 attachmentKey:nil = sectionID--publisherMatchID. Type1 is attachment file.
             boolean resumable = mode == ImageTransferMode.TYPE01_GZIP;
             chunk = resumable ? image.clone() : ByteBuffer.allocate(8 + image.length).putLong(0).put(image).array();
-            byte[] header = AppleBinaryPropertyList.encode(Map.of(
-                    "ids-message-resource-transfer-total-bytes", image.length,
-                    "ids-message-resource-transfer-url", path,
-                    "ids-message-resource-transfer-data", chunk,
-                    "ids-message-resource-transfer-expiry-date", (System.currentTimeMillis() + 60_000) / 1000.0 - 978307200.0,
-                    "ids-message-resource-transfer-metadata", session.fileMetadata(Map.of("BLTFileURLType", 1,
-                            "BLTFileURLKey", bulletin.sectionId + "--" + bulletin.publisherBulletinId))));
-            byte[] resource = header;
-            if (resumable) {
-                // Watch's [0x01][gzip(bplist)] resource header; IDS carries the first chunk raw.
-                var compressed = new ByteArrayOutputStream();
-                compressed.write(1);
-                try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) {
-                    gzip.write(header);
-                } catch (java.io.IOException failed) {
-                    throw new IllegalStateException(failed);
-                } finally {
-                    Arrays.fill(header, (byte) 0);
+            Map<String, Object> urlMetadata = Map.of(
+                    "BLTFileURLType", 1,
+                    "BLTFileURLKey", bulletin.sectionId + "--" + bulletin.publisherBulletinId);
+
+            // Validate the final resource size against a non-consuming metadata preview before
+            // advancing the shared Bulletin sequence number.
+            Map<String, Object> previewMetadata = session.previewFileMetadata(urlMetadata);
+            byte[] previewResource = encodeImageResource(
+                    image.length, path, chunk, previewMetadata, resumable);
+            try {
+                if (previewResource.length > MAX_IMAGE_RESOURCE_BYTES) {
+                    throw new IllegalArgumentException("Bulletin image resource exceeds limit");
                 }
-                resource = compressed.toByteArray();
+            } finally {
+                Arrays.fill(previewResource, (byte) 0);
+            }
+
+            Map<String, Object> metadata = session.fileMetadata(urlMetadata);
+            resource = encodeImageResource(image.length, path, chunk, metadata, resumable);
+            if (resource.length > MAX_IMAGE_RESOURCE_BYTES) {
+                throw new IllegalArgumentException("Bulletin image resource exceeds limit");
             }
             changed = replaceBytesField(
                     bulletinBytes,
@@ -1001,16 +1012,65 @@ public final class BulletinDistributorCodec {
                     40,
                     40,
                     attachmentId.getBytes(StandardCharsets.UTF_8));
-            return new ImageTransfer(
-                    replaceBytesField(request, 1, 1, identified),
-                    resource,
-                    mode);
+            byte[] finalRequest = replaceBytesField(request, 1, 1, identified);
+            ImageTransfer transfer = new ImageTransfer(finalRequest, resource, mode);
+            success = true;
+            return transfer;
         } finally {
             Arrays.fill(bulletinBytes, (byte) 0);
             if (image != null) Arrays.fill(image, (byte) 0);
             if (chunk != null) Arrays.fill(chunk, (byte) 0);
             if (changed != null) Arrays.fill(changed, (byte) 0);
             if (identified != null) Arrays.fill(identified, (byte) 0);
+            if (!success && resource != null) Arrays.fill(resource, (byte) 0);
+        }
+    }
+
+    private static byte[] encodeImageResource(
+            int imageLength,
+            String path,
+            byte[] chunk,
+            Map<String, Object> metadata,
+            boolean resumable) {
+        byte[] header = AppleBinaryPropertyList.encode(Map.of(
+                "ids-message-resource-transfer-total-bytes", imageLength,
+                "ids-message-resource-transfer-url", path,
+                "ids-message-resource-transfer-data", chunk,
+                "ids-message-resource-transfer-expiry-date",
+                (System.currentTimeMillis() + 60_000) / 1000.0 - 978307200.0,
+                "ids-message-resource-transfer-metadata", metadata));
+        if (!resumable) {
+            return header;
+        }
+        try {
+            var compressed = new ByteArrayOutputStream();
+            compressed.write(1);
+            try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) {
+                gzip.write(header);
+            }
+            return compressed.toByteArray();
+        } catch (java.io.IOException failed) {
+            throw new IllegalStateException(failed);
+        } finally {
+            Arrays.fill(header, (byte) 0);
+        }
+    }
+
+    private static void requireValidAttachmentId(String attachmentId) {
+        if (attachmentId == null) return;
+        if (attachmentId.isEmpty() || attachmentId.length() > 128
+                || ".".equals(attachmentId) || "..".equals(attachmentId)) {
+            throw new IllegalArgumentException("Invalid bulletin attachment ID");
+        }
+        for (int i = 0; i < attachmentId.length(); i++) {
+            char c = attachmentId.charAt(i);
+            boolean valid = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
+            if (!valid) {
+                throw new IllegalArgumentException("Invalid bulletin attachment ID");
+            }
         }
     }
 

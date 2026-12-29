@@ -56,6 +56,15 @@ public final class IdsModernSessionCoordinatorTest {
         } finally { PairedSyncResourceStore.setDirectoryForTesting(null); }
     }
 
+    @Test public void compressedBulletinImageResourceRequiresType01GzipFraming() throws Exception {
+        try (ModernSide phone = phone()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> phone.coordinator.sendBulletinImageResource(new byte[]{1, 2, 3}, true));
+            assertThrows(IllegalArgumentException.class,
+                    () -> phone.coordinator.sendBulletinImageResource(new byte[]{0x01, 0x1f, 0x00}, true));
+        }
+    }
+
     @Test public void bulletinSettingsAliasedAppAckRecoversExactSettingsTopic() throws Exception {
         try (ModernSide phone = phone(); ModernSide watch = watch()) {
             try (var start = phone.coordinator.startControl(); var ignored = pump(phone, watch, start)) { }

@@ -555,13 +555,18 @@ final class IdsModernSessionCoordinator
     synchronized Output sendClockFaceDeltaRequest(byte[] payload) { return appSender.sendClockFaceDeltaRequest(payload); }
     synchronized Output sendApplicationDataResponse(String topic, byte[] payload, String outgoingResponseIdentifier) { return appSender.sendApplicationDataResponse(topic, payload, outgoingResponseIdentifier); }
     synchronized Output sendBulletinImageResource(byte[] payload) {
-        return sendBulletinImageResource(payload, true);
+        boolean compressed = payload != null && payload.length >= 3
+                && payload[0] == (byte) 0x01 && payload[1] == (byte) 0x1f && payload[2] == (byte) 0x8b;
+        return sendBulletinImageResource(payload, compressed);
     }
 
     synchronized Output sendBulletinImageResource(byte[] payload, boolean compressed) {
         if (payload == null || payload.length == 0
                 || payload.length > BulletinDistributorCodec.MAX_IMAGE_RESOURCE_BYTES)
             throw new IllegalArgumentException("Invalid bulletin resource");
+        if (compressed && (payload.length < 3
+                || payload[0] != (byte) 0x01 || payload[1] != (byte) 0x1f || payload[2] != (byte) 0x8b))
+            throw new IllegalArgumentException("Invalid compressed bulletin resource");
         return appSender.sendApplicationData(
                 IdsApplicationRoute.forTopic(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE),
                 payload, IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER, false, null, compressed);

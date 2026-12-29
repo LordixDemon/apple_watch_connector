@@ -43,15 +43,9 @@ public final class LocalNotificationProbe extends BroadcastReceiver {
             }
             String nonce = UUID.randomUUID().toString();
             if (!state.edit().putString("nonce", nonce).putBoolean("pending", true).commit()) return;
-            Intent reply = new Intent(context, LocalNotificationProbe.class).setAction(REPLY)
-                    .setData(Uri.parse("aw-local-probe://reply/" + nonce));
-            PendingIntent pending = PendingIntent.getBroadcast(context, ID, reply,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
-            RemoteInput input = new RemoteInput.Builder(INPUT).setLabel(context.getString(R.string.test_reply)).build();
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, context.getString(R.string.watch_reply_test),
                     NotificationManager.IMPORTANCE_DEFAULT));
-            Notification.Action action = new Notification.Action.Builder(0, context.getString(R.string.reply), pending)
-                    .addRemoteInput(input).setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY).build();
+            Notification.Action action = buildReplyAction(context, ID, nonce);
             Notification notification = new Notification.Builder(context, CHANNEL)
                     .setSmallIcon(R.drawable.ic_launcher).setContentTitle(context.getString(R.string.watch_reply_bridge_test))
                     .setContentText(context.getString(R.string.tap_reply_your_reply_stays_in_bridge_on_this))
@@ -66,13 +60,18 @@ public final class LocalNotificationProbe extends BroadcastReceiver {
             }
             manager.createNotificationChannel(new NotificationChannel(CHANNEL, context.getString(R.string.watch_reply_test),
                     NotificationManager.IMPORTANCE_DEFAULT));
+            String nonce = UUID.randomUUID().toString();
+            if (!state.edit().putString("nonce", nonce).putBoolean("pending", true).commit()) return;
             Bitmap image = createProbeImage();
             try {
                 boolean update = UPDATE_IMAGE.equals(intent.getAction());
+                Notification.Action action = buildReplyAction(context, update ? ID : IMAGE_ID, nonce);
                 Notification.Builder builder = new Notification.Builder(context, CHANNEL)
                         .setSmallIcon(R.drawable.ic_launcher)
                         .setContentTitle(context.getString(R.string.watch_reply_bridge_test))
                         .setContentText(context.getString(R.string.tap_reply_your_reply_stays_in_bridge_on_this))
+                        .setCategory(Notification.CATEGORY_MESSAGE)
+                        .addAction(action)
                         .setLargeIcon(image)
                         .setOnlyAlertOnce(true)
                         .setAutoCancel(true)
@@ -105,6 +104,16 @@ public final class LocalNotificationProbe extends BroadcastReceiver {
                     + " nonceMatched=true; content logged=false.");
             manager.cancel(TAG, ID);
         }
+    }
+
+    private static Notification.Action buildReplyAction(Context context, int requestCode, String nonce) {
+        Intent reply = new Intent(context, LocalNotificationProbe.class).setAction(REPLY)
+                .setData(Uri.parse("aw-local-probe://reply/" + nonce));
+        PendingIntent pending = PendingIntent.getBroadcast(context, requestCode, reply,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+        RemoteInput input = new RemoteInput.Builder(INPUT).setLabel(context.getString(R.string.test_reply)).build();
+        return new Notification.Action.Builder(0, context.getString(R.string.reply), pending)
+                .addRemoteInput(input).setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY).build();
     }
 
     private static Bitmap createProbeImage() {
