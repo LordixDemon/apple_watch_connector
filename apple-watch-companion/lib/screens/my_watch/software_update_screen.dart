@@ -153,6 +153,9 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
       CupertinoPageRoute(
         builder: (routeContext) {
           final rs = Strings.of(routeContext);
+          final bottomClearance = LiquidGlassChromeScope.bottomClearanceOf(
+            routeContext,
+          );
           return CupertinoPageScaffold(
             backgroundColor: IosColors.systemBackground,
             navigationBar: iosNavigationBar(
@@ -160,6 +163,7 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
               previousPageTitle: rs.softwareUpdate,
             ),
             child: SafeArea(
+              bottom: false,
               child: Column(
                 children: [
                   Expanded(
@@ -176,7 +180,14 @@ class _SoftwareUpdateScreenState extends State<SoftwareUpdateScreen> {
                     ),
                   ),
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                    // Keep the action row above the floating Liquid Glass tab
+                    // bar, which otherwise covers and intercepts Cancel/Agree.
+                    padding: EdgeInsets.fromLTRB(
+                      16,
+                      8,
+                      16,
+                      12 + bottomClearance,
+                    ),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
