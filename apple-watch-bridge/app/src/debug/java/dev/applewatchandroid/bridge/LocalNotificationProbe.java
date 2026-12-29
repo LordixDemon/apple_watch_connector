@@ -103,6 +103,7 @@ public final class LocalNotificationProbe extends BroadcastReceiver {
             Log.i("WatchNotification", "LOCAL_REPLY_PROBE_RECEIVED chars=" + answer.length()
                     + " nonceMatched=true; content logged=false.");
             manager.cancel(TAG, ID);
+            manager.cancel(IMAGE_TAG, IMAGE_ID);
         }
     }
 

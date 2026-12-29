@@ -14,6 +14,7 @@ final class NotificationImageFormatProbe {
         var context=instrument.getTargetContext();var result=new Bundle();var failed=new ArrayList<String>();int passed=0;
         Bitmap red=Bitmap.createBitmap(8,8,Bitmap.Config.ARGB_8888);red.eraseColor(Color.RED);
         Bitmap largeRed=Bitmap.createBitmap(160,120,Bitmap.Config.ARGB_8888);largeRed.eraseColor(Color.RED);
+        Bitmap squareLogo=Bitmap.createBitmap(432,432,Bitmap.Config.ARGB_8888);squareLogo.eraseColor(Color.BLUE);
         try {
             Notification picture=new Notification.Builder(context,"synthetic").setStyle(new Notification.BigPictureStyle().bigPicture(red)).build();
             if(image(context,picture,Color.RED))passed++;else failed.add("BigPicture bitmap");
@@ -39,12 +40,15 @@ final class NotificationImageFormatProbe {
             if(image(context,largeBody,Color.RED))passed++;else failed.add("Large icon body fallback desc="+NotificationImageExtractor.describeImageSource(context,largeBody)+" code="+NotificationImageExtractor.extractResult(context,largeBody).diagnosticCode());
             Notification tinyLargeIcon=new Notification.Builder(context,"synthetic").setLargeIcon(red).build();
             if(NotificationImageExtractor.extract(context,tinyLargeIcon)==null)passed++;else failed.add("Tiny large icon ignored");
+            Notification squareLargeIcon=new Notification.Builder(context,"synthetic").setLargeIcon(squareLogo).build();
+            if(NotificationImageExtractor.extract(context,squareLargeIcon)==null && NotificationImageExtractor.describeImageSource(context,squareLargeIcon)==null)
+                passed++;else failed.add("Square large icon rejected before media dispatch");
             Notification avatar=new Notification.Builder(context,"synthetic").setLargeIcon(largeRed).setCategory(Notification.CATEGORY_MESSAGE).build();
             if(NotificationImageExtractor.extract(context,avatar)==null)passed++;else failed.add("Communication avatar not body");
             var style=new Notification.MessagingStyle(new Person.Builder().setName("Synthetic").build()).addHistoricMessage(message("image/png","red"));
             if(NotificationImageExtractor.extract(context,new Notification.Builder(context,"synthetic").setStyle(style).build())==null)passed++;else failed.add("Historic-only image ignored");
             result.putString("stream","Notification image formats: passed="+passed+" failed="+failed+"; synthetic images only; no notifications posted.\n");
-        } finally { red.recycle(); largeRed.recycle(); }
+        } finally { red.recycle(); largeRed.recycle(); squareLogo.recycle(); }
         instrument.finish(failed.isEmpty() ? Activity.RESULT_OK : Activity.RESULT_CANCELED,result);
     }
     private static byte[] png(Bitmap bitmap) {

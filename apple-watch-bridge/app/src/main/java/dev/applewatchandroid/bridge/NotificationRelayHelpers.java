@@ -237,6 +237,39 @@ final class NotificationRelayHelpers {
         }
     }
 
+    /** Content-only 64-bit hash used to detect same-dimension image updates in memory. */
+    static long imageContentHash(byte[] bytes) {
+        long hash = 0xcbf29ce484222325L;
+        if (bytes != null) {
+            for (byte b : bytes) {
+                hash ^= (b & 0xff);
+                hash *= 0x100000001b3L;
+            }
+        }
+        return hash;
+    }
+
+    /**
+     * Detects an image-only update of an already-active card. A changed descriptor or changed
+     * image content hash qualifies even when the candidate descriptor collision (e.g. same-size
+     * TYPE_BITMAP/TYPE_DATA icons) would otherwise hide it.
+     */
+    static boolean isMediaOnlyUpdate(
+            boolean mediaUpdateCandidate,
+            boolean activeCard,
+            String activeDescriptor,
+            String candidateDescriptor,
+            Long activeContentHash,
+            Long candidateContentHash) {
+        if (!mediaUpdateCandidate || !activeCard) {
+            return false;
+        }
+        boolean descriptorChanged = !Objects.equals(activeDescriptor, candidateDescriptor);
+        boolean contentChanged = candidateContentHash != null
+                && !Objects.equals(activeContentHash, candidateContentHash);
+        return descriptorChanged || contentChanged;
+    }
+
     static String imageAttachedCode(ImageSourceKind source, byte[] bytes) {
         boolean png = bytes != null && bytes.length >= 4
                 && bytes[0] == (byte) 0x89 && bytes[1] == 'P'
@@ -1216,14 +1249,15 @@ final class NotificationRelayHelpers {
             Map<String, byte[]> activeBaseFingerprints,
             Map<String, byte[]> activeMediaBaseFingerprints,
             Map<String, String> activeImageDescriptors,
+            Map<String, Long> activeImageContentHashes,
             Set<String> watchDismissKeysToClear) { }
 
     /**
      * Projects post-commit {@code activeBulletins}, {@code activeBaseFingerprints},
-     * {@code activeMediaBaseFingerprints}, {@code activeImageDescriptors}, and
-     * {@code watchDismissSuppressor} clearances strictly from the actual post-commit active
-     * queue keys so a failed {@code commit()} never inserts an uncommitted key or poisons
-     * any active-state map with an uncommitted revision.
+     * {@code activeMediaBaseFingerprints}, {@code activeImageDescriptors},
+     * {@code activeImageContentHashes}, and {@code watchDismissSuppressor} clearances strictly
+     * from the actual post-commit active queue keys so a failed {@code commit()} never inserts
+     * an uncommitted key or poisons any active-state map with an uncommitted revision.
      */
     static <S> ReconcilePostCommitResult<S> resolveReconcilePostCommit(
             Set<String> postCommitActiveQueueKeys,
@@ -1235,15 +1269,18 @@ final class NotificationRelayHelpers {
             Map<String, byte[]> previousBaseFingerprints,
             Map<String, byte[]> previousMediaBaseFingerprints,
             Map<String, String> previousImageDescriptors,
+            Map<String, Long> previousImageContentHashes,
             Map<String, S> preservedSnapshotActive,
             Map<String, S> candidateActive,
             Map<String, byte[]> candidateBaseFingerprints,
             Map<String, byte[]> candidateMediaBaseFingerprints,
-            Map<String, String> candidateImageDescriptors) {
+            Map<String, String> candidateImageDescriptors,
+            Map<String, Long> candidateImageContentHashes) {
         Map<String, S> nextActive = new HashMap<>();
         Map<String, byte[]> nextBaseFingerprints = new HashMap<>();
         Map<String, byte[]> nextMediaBaseFingerprints = new HashMap<>();
         Map<String, String> nextImageDescriptors = new HashMap<>();
+        Map<String, Long> nextImageContentHashes = new HashMap<>();
         Set<String> activeKeys = postCommitActiveQueueKeys == null ? Set.of() : postCommitActiveQueueKeys;
 
         for (String key : activeKeys) {
@@ -1271,7 +1308,9 @@ final class NotificationRelayHelpers {
                         && previousMediaBaseFingerprints.get(key) != null) {
                     nextMediaBaseFingerprints.put(key, previousMediaBaseFingerprints.get(key).clone());
                 }
-                if (changedAndCommitted) {
+                if (unchanged) {
+                    // An unchanged card may still change its image source descriptor or content
+                    // hash. Promote the candidate so the next reconcile can short-circuit.
                     if (candidateImageDescriptors != null && candidateImageDescriptors.containsKey(key)) {
                         String descriptor = candidateImageDescriptors.get(key);
                         if (descriptor != null) {
@@ -1281,12 +1320,34 @@ final class NotificationRelayHelpers {
                             && previousImageDescriptors.get(key) != null) {
                         nextImageDescriptors.put(key, previousImageDescriptors.get(key));
                     }
-                } else if (previousImageDescriptors != null
-                        && previousImageDescriptors.get(key) != null) {
-                    nextImageDescriptors.put(key, previousImageDescriptors.get(key));
-                } else if (unchanged && candidateImageDescriptors != null
-                        && candidateImageDescriptors.get(key) != null) {
-                    nextImageDescriptors.put(key, candidateImageDescriptors.get(key));
+                    if (candidateImageContentHashes != null && candidateImageContentHashes.containsKey(key)) {
+                        Long hash = candidateImageContentHashes.get(key);
+                        if (hash != null) {
+                            nextImageContentHashes.put(key, hash);
+                        }
+                    } else if (previousImageContentHashes != null
+                            && previousImageContentHashes.get(key) != null) {
+                        nextImageContentHashes.put(key, previousImageContentHashes.get(key));
+                    }
+                } else if (changedAndCommitted) {
+                    if (candidateImageDescriptors != null && candidateImageDescriptors.containsKey(key)) {
+                        String descriptor = candidateImageDescriptors.get(key);
+                        if (descriptor != null) {
+                            nextImageDescriptors.put(key, descriptor);
+                        }
+                    } else if (previousImageDescriptors != null
+                            && previousImageDescriptors.get(key) != null) {
+                        nextImageDescriptors.put(key, previousImageDescriptors.get(key));
+                    }
+                    if (candidateImageContentHashes != null && candidateImageContentHashes.containsKey(key)) {
+                        Long hash = candidateImageContentHashes.get(key);
+                        if (hash != null) {
+                            nextImageContentHashes.put(key, hash);
+                        }
+                    } else if (previousImageContentHashes != null
+                            && previousImageContentHashes.get(key) != null) {
+                        nextImageContentHashes.put(key, previousImageContentHashes.get(key));
+                    }
                 }
             } else {
                 S keptSbn = preservedSnapshotActive == null ? null : preservedSnapshotActive.get(key);
@@ -1308,6 +1369,10 @@ final class NotificationRelayHelpers {
                         && previousImageDescriptors.get(key) != null) {
                     nextImageDescriptors.put(key, previousImageDescriptors.get(key));
                 }
+                if (previousImageContentHashes != null
+                        && previousImageContentHashes.get(key) != null) {
+                    nextImageContentHashes.put(key, previousImageContentHashes.get(key));
+                }
             }
         }
 
@@ -1325,6 +1390,7 @@ final class NotificationRelayHelpers {
                 nextBaseFingerprints,
                 nextMediaBaseFingerprints,
                 nextImageDescriptors,
+                nextImageContentHashes,
                 dismissKeysToClear);
     }
 }

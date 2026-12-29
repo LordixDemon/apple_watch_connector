@@ -23,6 +23,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Extracts bounded notification attachment images and subordinate contact/sender avatars strictly
@@ -37,6 +39,8 @@ final class NotificationImageExtractor {
     private static final long AVATAR_TIMEOUT_MS = 500L;
     private static final int MAX_CONTENT_READ_BYTES = 8 * 1024 * 1024;
     private static final int MAX_BITMAP_EDGE_LIMIT = 32_768;
+
+    private static final Pattern ICON_BITMAP_SIZE = Pattern.compile("size=(\\d+)x(\\d+)");
 
     private static final ExecutorService CONTENT_IO = Executors.newFixedThreadPool(4, runnable -> {
         Thread thread = new Thread(runnable, "watch-notif-image-io");
@@ -126,7 +130,7 @@ final class NotificationImageExtractor {
                 if (largeIcon != null && largeIcon.getType() != Icon.TYPE_RESOURCE
                         && largeIcon.getType() != Icon.TYPE_ADAPTIVE_BITMAP) {
                     String signature = iconSignature(largeIcon);
-                    if (signature != null) {
+                    if (signature != null && largeIconMetadataEligible(largeIcon, signature)) {
                         return new ImageSource(
                                 NotificationRelayHelpers.ImageSourceKind.LARGE_ICON,
                                 NotificationRelayHelpers.IMAGE_SOURCE_LARGE_ICON + signature);
@@ -405,19 +409,42 @@ final class NotificationImageExtractor {
         int height = bitmap.getHeight();
         int hash = width * 31 + height;
         try {
+            int sampleHash = hash;
             int columns = Math.min(5, width);
             int rows = Math.min(5, height);
             for (int row = 0; row < rows; row++) {
                 int y = rows == 1 ? 0 : (int) ((long) row * (height - 1) / (rows - 1));
                 for (int col = 0; col < columns; col++) {
                     int x = columns == 1 ? 0 : (int) ((long) col * (width - 1) / (columns - 1));
-                    hash = 31 * hash + bitmap.getPixel(x, y);
+                    sampleHash = 31 * sampleHash + bitmap.getPixel(x, y);
                 }
             }
+            hash = sampleHash;
         } catch (RuntimeException ignored) {
-            // Width/height still keep the descriptor stable for hardware bitmaps.
+            // Hardware bitmaps cannot be sampled with getPixel; bind the descriptor to the
+            // immutable bitmap identity instead of degrading to dimensions only.
+            hash = 31 * hash + System.identityHashCode(bitmap);
         }
         return width + "x" + height + ":" + Integer.toHexString(hash);
+    }
+
+    /**
+     * Avoids dispatching ordinary app/contact badges to the media executor when TYPE_BITMAP
+     * metadata already exposes photo-ineligible dimensions. Unknown formats stay eligible.
+     */
+    private static boolean largeIconMetadataEligible(Icon icon, String signature) {
+        if (icon == null || icon.getType() != Icon.TYPE_BITMAP || signature == null) {
+            return true;
+        }
+        Matcher match = ICON_BITMAP_SIZE.matcher(signature);
+        if (!match.find()) return true;
+        try {
+            int width = Integer.parseInt(match.group(1));
+            int height = Integer.parseInt(match.group(2));
+            return NotificationRelayHelpers.isUsableLargeIconDimensions(width, height);
+        } catch (NumberFormatException unavailable) {
+            return true;
+        }
     }
 
     /**

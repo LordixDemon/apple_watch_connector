@@ -142,6 +142,43 @@ public final class NotificationExtractionAndLifecycleTest {
         assertArrayEquals(base1, base1Again);
         byte[] withImage = NotificationRelayHelpers.computeFingerprint(fpInput1, new byte[]{1, 2, 3, 4});
         assertFalse(Arrays.equals(hash1, withImage));
+
+        // postTime-independent media base fingerprint ignores notify() timestamp bumps but still
+        // distinguishes content/actions/messaging changes.
+        var bumpedPostTime = new NotificationRelayHelpers.FingerprintInput(
+                "Alice", null, "ok", "WhatsApp", true, List.of("Mark read"), 0,
+                1_700_000_009_000L, msg1);
+        assertArrayEquals(NotificationRelayHelpers.computeMediaBaseFingerprint(fpInput1),
+                NotificationRelayHelpers.computeMediaBaseFingerprint(bumpedPostTime));
+        byte[] mediaBase = NotificationRelayHelpers.computeMediaBaseFingerprint(fpInput1);
+        assertFalse(Arrays.equals(NotificationRelayHelpers.computeBaseFingerprint(fpInput1),
+                NotificationRelayHelpers.computeBaseFingerprint(bumpedPostTime)));
+        var changedActions = new NotificationRelayHelpers.FingerprintInput(
+                "Alice", null, "ok", "WhatsApp", true, List.of("Archive"), 0,
+                1_700_000_001_000L, msg1);
+        assertFalse(Arrays.equals(mediaBase,
+                NotificationRelayHelpers.computeMediaBaseFingerprint(changedActions)));
+
+        // Content hash distinguishes same-length/different-dimension image byte payloads.
+        long hashA = NotificationRelayHelpers.imageContentHash(new byte[]{1, 2, 3, 4, 5});
+        long hashB = NotificationRelayHelpers.imageContentHash(new byte[]{1, 2, 3, 4, 6});
+        assertEquals(hashA, NotificationRelayHelpers.imageContentHash(new byte[]{1, 2, 3, 4, 5}));
+        assertFalse(hashA == hashB);
+
+        // Same descriptor / same-size TYPE_BITMAP/TYPE_DATA update still qualifies as media-only
+        // when the extracted image content hash changed.
+        assertTrue(NotificationRelayHelpers.isMediaOnlyUpdate(
+                true, true, "large-icon:Icon(typ=BITMAP size=400x300)",
+                "large-icon:Icon(typ=BITMAP size=400x300)", 11L, 22L));
+        assertFalse(NotificationRelayHelpers.isMediaOnlyUpdate(
+                true, true, "large-icon:Icon(typ=BITMAP size=400x300)",
+                "large-icon:Icon(typ=BITMAP size=400x300)", 11L, 11L));
+        assertTrue(NotificationRelayHelpers.isMediaOnlyUpdate(
+                true, true, "msg-uri:content://a", "msg-uri:content://b", 11L, 11L));
+        assertFalse(NotificationRelayHelpers.isMediaOnlyUpdate(
+                false, true, "msg-uri:content://a", "msg-uri:content://b", 11L, 22L));
+        assertFalse(NotificationRelayHelpers.isMediaOnlyUpdate(
+                true, false, null, "pic-bmp:1x1:ab", null, 22L));
     }
 
     // --- Bug #4 & #21: Latest-message-only image URI + alpha compositing + MediaCache + generations ---
@@ -669,7 +706,12 @@ public final class NotificationExtractionAndLifecycleTest {
                 "k-preserved", mediaFpPreserved);
         Map<String, String> previousImageDescriptors = Map.of(
                 "k-existing", "old-desc",
+                "k-unchanged", "old-unchanged-desc",
                 "k-preserved", "preserved-desc");
+        Map<String, Long> previousImageContentHashes = Map.of(
+                "k-existing", 0x111L,
+                "k-unchanged", 0x222L,
+                "k-preserved", 0x333L);
         Map<String, String> preservedSnapshotActive = Map.of(
                 "k-preserved", "sbn-preserved-refreshed");
         Map<String, String> candidateActive = Map.of(
@@ -688,6 +730,10 @@ public final class NotificationExtractionAndLifecycleTest {
                 "k-existing", "new-desc",
                 "k-new", "new-desc-new",
                 "k-unchanged", "unchanged-desc");
+        Map<String, Long> candidateImageContentHashes = Map.of(
+                "k-existing", 0x444L,
+                "k-new", 0x555L,
+                "k-unchanged", 0x666L);
 
         // Simulated commit() failure: durable queue STILL holds only k-existing (old rev), k-unchanged, and k-preserved.
         var failed = NotificationRelayHelpers.resolveReconcilePostCommit(
@@ -700,11 +746,13 @@ public final class NotificationExtractionAndLifecycleTest {
                 previousBaseFingerprints,
                 previousMediaBaseFingerprints,
                 previousImageDescriptors,
+                previousImageContentHashes,
                 preservedSnapshotActive,
                 candidateActive,
                 candidateBaseFingerprints,
                 candidateMediaBaseFingerprints,
-                candidateImageDescriptors);
+                candidateImageDescriptors,
+                candidateImageContentHashes);
 
         assertFalse("Failed commit MUST NOT insert uncommitted k-new into activeBulletins",
                 failed.activeBulletins().containsKey("k-new"));
@@ -714,6 +762,8 @@ public final class NotificationExtractionAndLifecycleTest {
                 failed.activeMediaBaseFingerprints().containsKey("k-new"));
         assertFalse("Failed commit MUST NOT insert uncommitted k-new into activeImageDescriptors",
                 failed.activeImageDescriptors().containsKey("k-new"));
+        assertFalse("Failed commit MUST NOT insert uncommitted k-new into activeImageContentHashes",
+                failed.activeImageContentHashes().containsKey("k-new"));
         assertEquals("Failed commit MUST keep previous SBN for k-existing",
                 "sbn-existing-old", failed.activeBulletins().get("k-existing"));
         assertArrayEquals("Failed commit MUST NOT poison activeBaseFingerprints for k-existing",
@@ -722,17 +772,23 @@ public final class NotificationExtractionAndLifecycleTest {
                 oldMediaFpExisting, failed.activeMediaBaseFingerprints().get("k-existing"));
         assertEquals("Failed commit MUST NOT poison activeImageDescriptors for k-existing",
                 "old-desc", failed.activeImageDescriptors().get("k-existing"));
+        assertEquals("Failed commit MUST NOT poison activeImageContentHashes for k-existing",
+                Long.valueOf(0x111L), failed.activeImageContentHashes().get("k-existing"));
         assertEquals("Unchanged durable key MUST still warm activeBulletins",
                 "sbn-unchanged", failed.activeBulletins().get("k-unchanged"));
         assertArrayEquals("Unchanged durable key MUST still warm activeBaseFingerprints",
                 fpUnchanged, failed.activeBaseFingerprints().get("k-unchanged"));
         assertArrayEquals("Unchanged durable key MUST still warm activeMediaBaseFingerprints",
                 mediaFpUnchanged, failed.activeMediaBaseFingerprints().get("k-unchanged"));
-        assertEquals("unchanged-desc", failed.activeImageDescriptors().get("k-unchanged"));
+        assertEquals("Unchanged key must promote its refreshed descriptor",
+                "unchanged-desc", failed.activeImageDescriptors().get("k-unchanged"));
+        assertEquals("Unchanged key must promote its refreshed content hash",
+                Long.valueOf(0x666L), failed.activeImageContentHashes().get("k-unchanged"));
         assertEquals("sbn-preserved-refreshed", failed.activeBulletins().get("k-preserved"));
         assertArrayEquals(fpPreserved, failed.activeBaseFingerprints().get("k-preserved"));
         assertArrayEquals(mediaFpPreserved, failed.activeMediaBaseFingerprints().get("k-preserved"));
         assertEquals("preserved-desc", failed.activeImageDescriptors().get("k-preserved"));
+        assertEquals(Long.valueOf(0x333L), failed.activeImageContentHashes().get("k-preserved"));
         assertTrue("Failed commit MUST NOT clear watchDismissSuppressor keys",
                 failed.watchDismissKeysToClear().isEmpty());
 
@@ -747,20 +803,26 @@ public final class NotificationExtractionAndLifecycleTest {
                 previousBaseFingerprints,
                 previousMediaBaseFingerprints,
                 previousImageDescriptors,
+                previousImageContentHashes,
                 preservedSnapshotActive,
                 candidateActive,
                 candidateBaseFingerprints,
                 candidateMediaBaseFingerprints,
-                candidateImageDescriptors);
+                candidateImageDescriptors,
+                candidateImageContentHashes);
 
         assertEquals("sbn-existing-new", succeeded.activeBulletins().get("k-existing"));
         assertArrayEquals(newFpExisting, succeeded.activeBaseFingerprints().get("k-existing"));
         assertArrayEquals(newMediaFpExisting, succeeded.activeMediaBaseFingerprints().get("k-existing"));
         assertEquals("new-desc", succeeded.activeImageDescriptors().get("k-existing"));
+        assertEquals(Long.valueOf(0x444L), succeeded.activeImageContentHashes().get("k-existing"));
         assertEquals("sbn-new", succeeded.activeBulletins().get("k-new"));
         assertArrayEquals(newFpAdded, succeeded.activeBaseFingerprints().get("k-new"));
         assertArrayEquals(newMediaFpAdded, succeeded.activeMediaBaseFingerprints().get("k-new"));
         assertEquals("new-desc-new", succeeded.activeImageDescriptors().get("k-new"));
+        assertEquals(Long.valueOf(0x555L), succeeded.activeImageContentHashes().get("k-new"));
+        assertEquals("unchanged-desc", succeeded.activeImageDescriptors().get("k-unchanged"));
+        assertEquals(Long.valueOf(0x666L), succeeded.activeImageContentHashes().get("k-unchanged"));
         assertEquals(Set.of("k-dismissed", "k-existing", "k-new"), succeeded.watchDismissKeysToClear());
         assertFalse("Unchanged key should not clear watchDismissSuppressor",
                 succeeded.watchDismissKeysToClear().contains("k-unchanged"));
