@@ -447,6 +447,163 @@ public final class WatchAccountSyncProtocolRuntimeTest {
         }
     }
 
+    @Test
+    public void authMaterialDeliveredBeforeOperationalStatusFailureOnMalformedTimeoutAndBusy()
+            throws Exception {
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(32);
+        FakeBluetoothController hci = new FakeBluetoothController();
+        HalTransportSession session = newSession(hci, outbound, PAIR.toString());
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+        ModernIdsSessionRunner runner = session.idsSession;
+
+        List<PairingSessionRecord> trackedRecords = new ArrayList<>();
+        List<IdsModernSessionCoordinator.SessionEvent> watchReceived = new ArrayList<>();
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+
+        try (FullLoopback loop = FullLoopback.create()) {
+            session.activePairingSessionRecord = createActivatedRecordForPair(PAIR, trackedRecords);
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            runner.activeIdsBridge = loop.phoneBridge;
+            runner.clockFaceObservationEpoch = epoch;
+            runner.operationalSnapshotPublished = true;
+            hci.addPeer(forwardPhoneAclToWatch(session, loop, watchReceived));
+            // Android child HAL mode (stdout IPC: listener == null).
+            ProtocolHost.setWatchAccountMaterialListener(null);
+
+            // 1. Malformed Anisette reply: BRIDGE_WATCH_ANISETTE_MATERIAL_V1 (ANISETTE_MALFORMED)
+            //    must be written to stdout STRICTLY BEFORE BRIDGE_COMMAND_STATUS_V1 (FAILED).
+            UUID reqMalformed = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqMalformed, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            List<IdsModernSessionCoordinator.SessionEvent> anisTxs = findWatchDataEvents(
+                    watchReceived, IdsApplicationRoute.ANISETTE_SERVICE);
+            assertEquals(1, anisTxs.size());
+            String msgUuidMalformed = anisTxs.get(0).messageUuid;
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            captured.reset();
+            deliverAnisetteDataFromWatch(loop, session, runner, new byte[]{0x01, 0x02, 0x03}, msgUuidMalformed);
+            assertMaterialLinePrecedesStatusLine(
+                    captured.toString(StandardCharsets.UTF_8),
+                    reqMalformed,
+                    false,
+                    "ANISETTE_MALFORMED",
+                    BridgeCommandCodec.Stage.FAILED);
+
+            // 2. Timeout via pollWatchAccount: BRIDGE_WATCH_ANISETTE_MATERIAL_V1 (ANISETTE_TIMEOUT)
+            //    must be written to stdout STRICTLY BEFORE BRIDGE_COMMAND_STATUS_V1 (FAILED).
+            UUID reqTimeout = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqTimeout, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            captured.reset();
+            long afterTimeout = BridgeClock.elapsedRealtime() + WatchAccountSession.RPC_TIMEOUT_MS + 1_000L;
+            runner.appServices.pollWatchAccount(afterTimeout, System.currentTimeMillis() + 31_000L, 0x41);
+            assertMaterialLinePrecedesStatusLine(
+                    captured.toString(StandardCharsets.UTF_8),
+                    reqTimeout,
+                    false,
+                    "ANISETTE_TIMEOUT",
+                    BridgeCommandCodec.Stage.FAILED);
+
+            // 3. Pending limit reached (16 in-flight + 17th): BRIDGE_WATCH_ANISETTE_MATERIAL_V1
+            //    (ANISETTE_BUSY) must be written STRICTLY BEFORE BRIDGE_COMMAND_STATUS_V1 (FAILED).
+            for (int i = 0; i < 16; i++) {
+                ProtocolHost.queueStructuredRequest(
+                        new BridgeCommandCodec.Request(
+                                UUID.randomUUID(), epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                                WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                        outbound);
+            }
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            captured.reset();
+            UUID reqBusy = UUID.randomUUID();
+            ProtocolHost.queueStructuredRequest(
+                    new BridgeCommandCodec.Request(
+                            reqBusy, epoch, BridgeClock.elapsedRealtime() + 60_000L,
+                            WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL),
+                    outbound);
+            runner.drainOutboundAppMessages(0x41);
+            assertMaterialLinePrecedesStatusLine(
+                    captured.toString(StandardCharsets.UTF_8),
+                    reqBusy,
+                    false,
+                    "ANISETTE_BUSY",
+                    BridgeCommandCodec.Stage.FAILED);
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setOut(savedOut);
+            closeAll(watchReceived);
+            for (PairingSessionRecord r : trackedRecords) r.destroy();
+            ProtocolHost.OutboundAppMessage rem;
+            while ((rem = outbound.poll()) != null) rem.destroy();
+        }
+    }
+
+    private static void assertMaterialLinePrecedesStatusLine(
+            String stdout,
+            UUID reqId,
+            boolean expectedOk,
+            String expectedErrorCode,
+            BridgeCommandCodec.Stage expectedStage) {
+        int materialLine = -1;
+        int statusLine = -1;
+        String[] lines = stdout.split("\\R");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i];
+            if (line.startsWith(WatchAnisetteMaterialIpcCodec.PREFIX)) {
+                byte[] raw = BridgeBase64.decode(
+                        line.substring(WatchAnisetteMaterialIpcCodec.PREFIX.length()),
+                        BridgeBase64.NO_WRAP);
+                try (WatchAnisetteMaterialIpcCodec.Material m = WatchAnisetteMaterialIpcCodec.decode(raw)) {
+                    if (reqId.equals(m.requestId())) {
+                        assertEquals(expectedOk, m.ok());
+                        assertEquals(expectedErrorCode, m.errorCode());
+                        if (materialLine < 0) {
+                            materialLine = i;
+                        }
+                    }
+                }
+            } else if (line.startsWith(BridgeCommandCodec.STATUS_PREFIX)) {
+                byte[] frame = BridgeBase64.decode(
+                        line.substring(BridgeCommandCodec.STATUS_PREFIX.length()),
+                        BridgeBase64.NO_WRAP);
+                BridgeCommandCodec.Status st = BridgeCommandCodec.decodeStatus(frame);
+                if (reqId.equals(st.id()) && expectedStage == st.stage() && statusLine < 0) {
+                    statusLine = i;
+                }
+            }
+        }
+        assertTrue("Expected BRIDGE_WATCH_ANISETTE_MATERIAL_V1 line for " + reqId, materialLine >= 0);
+        assertTrue("Expected BRIDGE_COMMAND_STATUS_V1 " + expectedStage + " line for " + reqId,
+                statusLine >= 0);
+        assertTrue("BRIDGE_WATCH_ANISETTE_MATERIAL_V1 (line " + materialLine
+                        + ") must precede BRIDGE_COMMAND_STATUS_V1 " + expectedStage
+                        + " (line " + statusLine + ")",
+                materialLine < statusLine);
+    }
+
     private static byte[] encodeTestAkDevice(String udid, String mlb, String rom) {
         try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
             AppleBinaryPropertyList.Uid rootUid = b.reserve();

@@ -3,6 +3,7 @@ package dev.applewatchandroid.bridge;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.Messenger;
+import android.util.Log;
 import java.io.IOException;
 import java.util.List;
 import java.util.UUID;
@@ -25,6 +26,7 @@ import java.util.function.ToLongFunction;
  * compatible.</p>
  */
 final class AppleAccountCompanionIpcHandler implements AutoCloseable {
+    private static final String LOG_TAG = "AppleAccountAuth";
     private final AppleAccountVaultStore vaultStore;
     private final AppleAccountAuthCoordinator coordinator;
     private final ExecutorService syncExecutor;
@@ -79,12 +81,30 @@ final class AppleAccountCompanionIpcHandler implements AutoCloseable {
                         return OperationalWatchService.fetchFreshWatchAnisetteBlocking(timeoutMs);
                     }
                 };
+        Context appCtx = context.getApplicationContext() != null
+                ? context.getApplicationContext()
+                : context;
         this.coordinator = new AppleAccountAuthCoordinator(
                 backend,
                 watchProvider,
                 snapshot -> {
                     if (!destroyed.getAsBoolean() && statePublisher != null) {
                         statePublisher.run();
+                    }
+                },
+                line -> {
+                    if (line == null || line.isEmpty()) {
+                        return;
+                    }
+                    try {
+                        Log.w(LOG_TAG, line);
+                    } catch (RuntimeException ignored) {
+                        // Best-effort logcat output; never block journal append or auth transitions.
+                    }
+                    try {
+                        BridgeJournal.append(appCtx, BridgeJournal.entry("[" + LOG_TAG + "] " + line));
+                    } catch (IOException | RuntimeException ignored) {
+                        // Best-effort diagnostics; never fail auth transitions on journal I/O.
                     }
                 });
         this.coordinator.refreshFromVaultAsync();

@@ -137,6 +137,42 @@ final class AppleGsaProtocolSupport {
         }
     }
 
+    static String formatAcceptLanguageHeader(String locale) {
+        if (locale == null) {
+            return "en-us";
+        }
+        String trimmed = locale.trim();
+        int cut = trimmed.length();
+        int dot = trimmed.indexOf('.');
+        if (dot >= 0 && dot < cut) {
+            cut = dot;
+        }
+        int at = trimmed.indexOf('@');
+        if (at >= 0 && at < cut) {
+            cut = at;
+        }
+        String base = trimmed.substring(0, cut).replace('_', '-').toLowerCase(Locale.ROOT);
+        int len = base.length();
+        if (len < 1 || len > 64) {
+            return "en-us";
+        }
+        if (base.charAt(0) == '-' || base.charAt(len - 1) == '-') {
+            return "en-us";
+        }
+        char prev = 0;
+        for (int i = 0; i < len; i++) {
+            char c = base.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '-';
+            if (!ok || (c == '-' && prev == '-')) {
+                return "en-us";
+            }
+            prev = c;
+        }
+        return base;
+    }
+
     static Map<String, List<String>> buildAuthKitHeaders(
             byte[] localDeviceUuidUtf8,
             byte[] localUserUuidHashUpperHexUtf8,
@@ -153,6 +189,8 @@ final class AppleGsaProtocolSupport {
             long adjustedClientTimeMs,
             boolean includeIdentityAndContinuation) throws AppleGsaAuthSession.AuthException {
         LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", List.of(AppleGsaHttpClient.APPLE_AUTHKIT_USER_AGENT));
+        headers.put("Accept-Language", List.of(formatAcceptLanguageHeader(locale)));
         populateCommonAnisetteFields(
                 localDeviceUuidUtf8,
                 localUserUuidHashUpperHexUtf8,

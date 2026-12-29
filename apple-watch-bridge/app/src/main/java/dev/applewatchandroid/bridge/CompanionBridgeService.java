@@ -4,12 +4,14 @@ import android.app.Service;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
+import android.os.DeadObjectException;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.Message;
 import android.os.Messenger;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.util.Base64;
 import java.io.IOException;
 import java.io.InputStream;
@@ -22,10 +24,12 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /** Typed, signature-protected Companion IPC. Binding never starts a HAL or a new pair. */
@@ -68,6 +72,14 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     private WatchWalletCompanionIpcHandler watchWalletIpc;
     private volatile boolean destroyed;
     private final Runnable sessionListener = this::publishState;
+    private final StatePublishCoalescer statePublishCoalescer = new StatePublishCoalescer(
+            new StatePublishCoalescer.Scheduler() {
+                @Override public void post(Runnable r) { main.post(r); }
+                @Override public void postDelayed(Runnable r, long delayMs) { main.postDelayed(r, delayMs); }
+                @Override public void removeCallbacks(Runnable r) { main.removeCallbacks(r); }
+            },
+            this::deliverStateNow,
+            SystemClock::elapsedRealtime);
 
     private final class Client {
         final Messenger messenger;
@@ -158,7 +170,9 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     clients.put(binder, client);
                 }
                 reply(message.replyTo, RESPONSE, response(requestId, "SUBSCRIBED"));
-                reply(message.replyTo, STATE, state());
+                if (reply(message.replyTo, STATE, state()) == SendOutcome.TRANSIENT_FAILURE) {
+                    statePublishCoalescer.onExternalTransientFailure();
+                }
                 android.util.Log.i("WatchBridgeIpc", "SUBSCRIBED authorized Companion; connected="
                         + BridgeIpcDispatcher.getInstance().isConnected());
             } else if (message.what == GET_STATE) {
@@ -1546,11 +1560,238 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
         return result;
     }
 
-    private void reply(Messenger client, int what, Bundle data) {
+    enum SendOutcome {
+        DELIVERED,
+        DEAD_CLIENT,
+        TRANSIENT_FAILURE
+    }
+
+    @FunctionalInterface
+    interface RemoteMessageSender {
+        void send() throws RemoteException;
+    }
+
+    static SendOutcome sendWithPolicy(RemoteMessageSender sender, Runnable onDeadClient, int what) {
+        try {
+            sender.send();
+            return SendOutcome.DELIVERED;
+        } catch (DeadObjectException dead) {
+            if (onDeadClient != null) {
+                onDeadClient.run();
+            }
+            return SendOutcome.DEAD_CLIENT;
+        } catch (RemoteException transientFailure) {
+            try {
+                android.util.Log.w(
+                        "WatchBridgeIpc",
+                        "IPC send failed (keeping subscription): what=" + what
+                                + " cause=" + transientFailure.getClass().getSimpleName());
+            } catch (RuntimeException ignored) {
+            }
+            return SendOutcome.TRANSIENT_FAILURE;
+        }
+    }
+
+    static final class StatePublishCoalescer {
+        static final long DEFAULT_BURST_COOLDOWN_MS = 50L;
+        static final long DEFAULT_RETRY_DELAY_MS = 250L;
+        static final int DEFAULT_MAX_RETRY_ATTEMPTS = 3;
+
+        interface Scheduler {
+            void post(Runnable r);
+            void postDelayed(Runnable r, long delayMs);
+            void removeCallbacks(Runnable r);
+        }
+
+        @FunctionalInterface
+        interface StateDeliverer {
+            boolean deliverAndReportTransientFailure();
+        }
+
+        private final Scheduler scheduler;
+        private final StateDeliverer deliverer;
+        private final LongSupplier elapsedRealtimeMs;
+        private final long burstCooldownMs;
+        private final long retryDelayMs;
+        private final int maxRetryAttempts;
+        private final Runnable deliverTask = this::runDelivery;
+
+        private boolean pendingImmediate;
+        private boolean pendingCooldown;
+        private boolean pendingRetry;
+        private boolean inFlight;
+        private boolean dirtyWhileInFlight;
+        private boolean externalFailureWhileInFlight;
+        private boolean destroyed;
+        private int retryCount;
+        private long lastDeliveryFinishedMs = Long.MIN_VALUE;
+
+        StatePublishCoalescer(
+                Scheduler scheduler,
+                StateDeliverer deliverer,
+                LongSupplier elapsedRealtimeMs) {
+            this(
+                    scheduler,
+                    deliverer,
+                    elapsedRealtimeMs,
+                    DEFAULT_BURST_COOLDOWN_MS,
+                    DEFAULT_RETRY_DELAY_MS,
+                    DEFAULT_MAX_RETRY_ATTEMPTS);
+        }
+
+        StatePublishCoalescer(
+                Scheduler scheduler,
+                StateDeliverer deliverer,
+                LongSupplier elapsedRealtimeMs,
+                long burstCooldownMs,
+                long retryDelayMs,
+                int maxRetryAttempts) {
+            this.scheduler = Objects.requireNonNull(scheduler, "scheduler");
+            this.deliverer = Objects.requireNonNull(deliverer, "deliverer");
+            this.elapsedRealtimeMs = Objects.requireNonNull(elapsedRealtimeMs, "elapsedRealtimeMs");
+            if (burstCooldownMs < 0L || retryDelayMs < 0L || maxRetryAttempts < 0) {
+                throw new IllegalArgumentException("Invalid coalescer parameters");
+            }
+            this.burstCooldownMs = burstCooldownMs;
+            this.retryDelayMs = retryDelayMs;
+            this.maxRetryAttempts = maxRetryAttempts;
+        }
+
+        synchronized void requestPublish() {
+            if (destroyed) {
+                return;
+            }
+            if (inFlight) {
+                dirtyWhileInFlight = true;
+                return;
+            }
+            if (pendingRetry || pendingImmediate || pendingCooldown) {
+                return;
+            }
+            retryCount = 0;
+            long now = elapsedRealtimeMs.getAsLong();
+            if (lastDeliveryFinishedMs != Long.MIN_VALUE) {
+                long elapsed = now - lastDeliveryFinishedMs;
+                if (elapsed >= 0L && elapsed < burstCooldownMs) {
+                    pendingCooldown = true;
+                    scheduler.postDelayed(deliverTask, burstCooldownMs - elapsed);
+                    return;
+                }
+            }
+            pendingImmediate = true;
+            scheduler.post(deliverTask);
+        }
+
+        synchronized void onExternalTransientFailure() {
+            if (destroyed) {
+                return;
+            }
+            if (inFlight) {
+                externalFailureWhileInFlight = true;
+                return;
+            }
+            if (pendingRetry) {
+                return;
+            }
+            if (maxRetryAttempts <= 0) {
+                return;
+            }
+            if (!pendingImmediate && !pendingCooldown) {
+                retryCount = 0;
+            }
+            if (retryCount >= maxRetryAttempts) {
+                return;
+            }
+            retryCount++;
+            if (pendingImmediate || pendingCooldown) {
+                scheduler.removeCallbacks(deliverTask);
+                pendingImmediate = false;
+                pendingCooldown = false;
+            }
+            pendingRetry = true;
+            scheduler.postDelayed(deliverTask, retryDelayMs);
+        }
+
+        private void runDelivery() {
+            synchronized (this) {
+                if (destroyed || inFlight) {
+                    return;
+                }
+                pendingImmediate = false;
+                pendingCooldown = false;
+                pendingRetry = false;
+                inFlight = true;
+            }
+            boolean transientFailure = false;
+            boolean threw = false;
+            try {
+                transientFailure = deliverer.deliverAndReportTransientFailure();
+            } catch (RuntimeException | Error failure) {
+                threw = true;
+                throw failure;
+            } finally {
+                synchronized (this) {
+                    inFlight = false;
+                    lastDeliveryFinishedMs = elapsedRealtimeMs.getAsLong();
+                    boolean followUp = dirtyWhileInFlight;
+                    dirtyWhileInFlight = false;
+                    boolean extFail = externalFailureWhileInFlight;
+                    externalFailureWhileInFlight = false;
+                    if (destroyed) {
+                        scheduler.removeCallbacks(deliverTask);
+                        pendingImmediate = false;
+                        pendingCooldown = false;
+                        pendingRetry = false;
+                        retryCount = 0;
+                    } else if (threw) {
+                        retryCount = 0;
+                    } else if (transientFailure) {
+                        if (retryCount < maxRetryAttempts) {
+                            retryCount++;
+                            pendingRetry = true;
+                            scheduler.postDelayed(deliverTask, retryDelayMs);
+                        } else {
+                            retryCount = 0;
+                        }
+                    } else if (extFail) {
+                        retryCount = 0;
+                        if (maxRetryAttempts > 0) {
+                            retryCount = 1;
+                            pendingRetry = true;
+                            scheduler.postDelayed(deliverTask, retryDelayMs);
+                        }
+                    } else {
+                        retryCount = 0;
+                        if (followUp) {
+                            if (burstCooldownMs > 0L) {
+                                pendingCooldown = true;
+                                scheduler.postDelayed(deliverTask, burstCooldownMs);
+                            } else {
+                                pendingImmediate = true;
+                                scheduler.post(deliverTask);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        synchronized void destroy() {
+            destroyed = true;
+            pendingImmediate = false;
+            pendingCooldown = false;
+            pendingRetry = false;
+            dirtyWhileInFlight = false;
+            externalFailureWhileInFlight = false;
+            retryCount = 0;
+            scheduler.removeCallbacks(deliverTask);
+        }
+    }
+
+    private SendOutcome reply(Messenger client, int what, Bundle data) {
         Message reply = Message.obtain(null, what);
         reply.setData(data);
-        try { client.send(reply); }
-        catch (RemoteException dead) { remove(client.getBinder()); }
+        return sendWithPolicy(() -> client.send(reply), () -> remove(client.getBinder()), what);
     }
 
     private void remove(IBinder binder) {
@@ -1623,11 +1864,21 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
     }
 
     private void publishState() {
-        main.post(() -> {
-            if (clients.isEmpty()) return;
-            Bundle snapshot = state();
-            for (Client client : new java.util.ArrayList<>(clients.values())) reply(client.messenger, STATE, snapshot);
-        });
+        statePublishCoalescer.requestPublish();
+    }
+
+    private boolean deliverStateNow() {
+        if (destroyed || clients.isEmpty()) {
+            return false;
+        }
+        Bundle snapshot = state();
+        boolean anyTransientFailure = false;
+        for (Client client : new ArrayList<>(clients.values())) {
+            if (reply(client.messenger, STATE, snapshot) == SendOutcome.TRANSIENT_FAILURE) {
+                anyTransientFailure = true;
+            }
+        }
+        return anyTransientFailure;
     }
 
     @Override public void onConnectionStateChanged(boolean connected, String name) { publishState(); }
@@ -1667,6 +1918,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
 
     @Override public void onDestroy() {
         destroyed = true;
+        statePublishCoalescer.destroy();
         iconExecutor.shutdownNow();
         appInstallFinishExecutor.shutdownNow();
         faceTransfers.close();

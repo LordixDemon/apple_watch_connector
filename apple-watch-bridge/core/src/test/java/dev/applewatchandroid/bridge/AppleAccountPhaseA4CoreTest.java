@@ -948,7 +948,7 @@ public final class AppleAccountPhaseA4CoreTest {
                                 "gsService", "https://gsa.apple.com/grandslam/GsService2",
                                 "validateCode", "https://gsa.apple.com/grandslam/GsService2/validate",
                                 "secondaryAuth", "https://gsa.apple.com/auth",
-                                "trustedDevices", "https://gsa.apple.com/auth/verify/trusteddevice")),
+                                "trustedDeviceSecondaryAuth", "https://gsa.apple.com/auth/verify/trusteddevice")),
                         16 * 1024, 8, 128);
                 return new AppleGsaHttpClient.HttpResponse(200, Map.of(), bag, leafCert);
             }

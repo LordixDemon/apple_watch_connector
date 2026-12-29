@@ -153,32 +153,7 @@ final class BoundedXmlPlistParser {
 
     static Object parseXmlPlist(byte[] xmlBytes, int maxBytes, int maxDepth, int maxNodes)
             throws IOException {
-        validateBounds(maxBytes, maxDepth, maxNodes);
-        if (xmlBytes == null || xmlBytes.length == 0 || xmlBytes.length > maxBytes) {
-            throw new IOException("Invalid XML plist size");
-        }
-        String xml = new String(xmlBytes, StandardCharsets.UTF_8);
-        if (!xml.isEmpty() && xml.charAt(0) == '\uFEFF') {
-            xml = xml.substring(1);
-        }
-        XmlPlistCursor cursor = new XmlPlistCursor(xml, maxDepth, maxNodes);
-        boolean ok = false;
-        try {
-            cursor.skipProlog();
-            XmlTag rootTag = cursor.readStartTag();
-            if (!"plist".equals(rootTag.name()) || rootTag.selfClosing()) {
-                throw new IOException("Expected non-empty <plist> root element");
-            }
-            Object value = cursor.readValue(0);
-            cursor.readEndTag("plist");
-            cursor.requireTrailingEof();
-            ok = true;
-            return value;
-        } finally {
-            if (!ok) {
-                cursor.wipeAllocatedData();
-            }
-        }
+        return parseXmlPlistInternal(xmlBytes, maxBytes, maxDepth, maxNodes, false, null);
     }
 
     /**
@@ -187,32 +162,106 @@ final class BoundedXmlPlistParser {
      */
     static Object parseXmlOrBinaryPlist(byte[] bytes, int maxBytes, int maxDepth, int maxNodes)
             throws IOException {
+        return parseXmlOrBinaryPlistInternal(bytes, maxBytes, maxDepth, maxNodes, false, null);
+    }
+
+    /**
+     * Decodes a binary plist ({@code bplist00}), an XML plist 1.0 ({@code <plist>...</plist>}),
+     * or a bare XML {@code <dict>...</dict>} fragment (as returned inside Apple GSA decrypted
+     * {@code spd} and {@code apptokens} {@code et} payloads) under strict size, depth, and node
+     * bounds.
+     */
+    static Object parseXmlOrBinaryPlistOrBareDict(byte[] bytes, int maxBytes, int maxDepth, int maxNodes)
+            throws IOException {
+        return parseXmlOrBinaryPlistInternal(bytes, maxBytes, maxDepth, maxNodes, true, null);
+    }
+
+    static Object parseXmlOrBinaryPlistOrBareDictForTest(
+            byte[] bytes, int maxBytes, int maxDepth, int maxNodes, List<byte[]> allocatedDataOut)
+            throws IOException {
+        return parseXmlOrBinaryPlistInternal(bytes, maxBytes, maxDepth, maxNodes, true, allocatedDataOut);
+    }
+
+    private static Object parseXmlOrBinaryPlistInternal(
+            byte[] bytes,
+            int maxBytes,
+            int maxDepth,
+            int maxNodes,
+            boolean allowBareDict,
+            List<byte[]> allocatedDataObserver) throws IOException {
         validateBounds(maxBytes, maxDepth, maxNodes);
         if (bytes == null || bytes.length == 0 || bytes.length > maxBytes) {
             throw new IOException("Invalid plist size");
         }
         if (hasBinaryPlistHeader(bytes)) {
-            Object decoded;
-            try {
-                decoded = AppleBinaryPropertyList.decodeBounded(bytes, maxBytes, maxNodes, true);
-            } catch (IllegalArgumentException invalid) {
-                throw new IOException("Invalid binary plist", invalid);
+            return parseBinaryPlistBounded(bytes, maxBytes, maxDepth, maxNodes);
+        }
+        return parseXmlPlistInternal(bytes, maxBytes, maxDepth, maxNodes, allowBareDict, allocatedDataObserver);
+    }
+
+    private static Object parseBinaryPlistBounded(byte[] bytes, int maxBytes, int maxDepth, int maxNodes)
+            throws IOException {
+        Object decoded;
+        try {
+            decoded = AppleBinaryPropertyList.decodeBounded(bytes, maxBytes, maxNodes, true);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("Invalid binary plist", invalid);
+        }
+        boolean ok = false;
+        try {
+            int height = computeDagHeight(decoded);
+            if (height > maxDepth) {
+                throw new IOException("Binary plist nesting limit exceeded");
             }
-            boolean ok = false;
-            try {
-                int height = computeDagHeight(decoded);
-                if (height > maxDepth) {
-                    throw new IOException("Binary plist nesting limit exceeded");
-                }
-                ok = true;
-                return decoded;
-            } finally {
-                if (!ok) {
-                    wipeDecodedGraph(decoded);
-                }
+            ok = true;
+            return decoded;
+        } finally {
+            if (!ok) {
+                wipeDecodedGraph(decoded);
             }
         }
-        return parseXmlPlist(bytes, maxBytes, maxDepth, maxNodes);
+    }
+
+    private static Object parseXmlPlistInternal(
+            byte[] xmlBytes,
+            int maxBytes,
+            int maxDepth,
+            int maxNodes,
+            boolean allowBareDict,
+            List<byte[]> allocatedDataObserver) throws IOException {
+        validateBounds(maxBytes, maxDepth, maxNodes);
+        if (xmlBytes == null || xmlBytes.length == 0 || xmlBytes.length > maxBytes) {
+            throw new IOException("Invalid XML plist size");
+        }
+        String xml = new String(xmlBytes, StandardCharsets.UTF_8);
+        if (!xml.isEmpty() && xml.charAt(0) == '\uFEFF') {
+            xml = xml.substring(1);
+        }
+        XmlPlistCursor cursor = new XmlPlistCursor(xml, maxDepth, maxNodes, allocatedDataObserver);
+        boolean ok = false;
+        try {
+            cursor.skipProlog();
+            XmlTag rootTag = cursor.readStartTag();
+            Object value;
+            if ("plist".equals(rootTag.name()) && !rootTag.selfClosing()) {
+                value = cursor.readValue(0);
+                cursor.readEndTag("plist");
+                cursor.requireTrailingEof("</plist>");
+            } else if (allowBareDict && "dict".equals(rootTag.name())) {
+                value = cursor.readDictValue(0, rootTag.selfClosing());
+                cursor.requireTrailingEof("</dict>");
+            } else {
+                throw new IOException(allowBareDict
+                        ? "Expected non-empty <plist> or <dict> root element"
+                        : "Expected non-empty <plist> root element");
+            }
+            ok = true;
+            return value;
+        } finally {
+            if (!ok) {
+                cursor.wipeAllocatedData();
+            }
+        }
     }
 
     /**
@@ -529,13 +578,22 @@ final class BoundedXmlPlistParser {
         private final int maxDepth;
         private final int maxNodes;
         private final List<byte[]> allocatedData = new ArrayList<>();
+        private final List<byte[]> allocatedDataObserver;
         private int pos;
         private int nodes;
 
-        XmlPlistCursor(String xml, int maxDepth, int maxNodes) {
+        XmlPlistCursor(String xml, int maxDepth, int maxNodes, List<byte[]> allocatedDataObserver) {
             this.xml = xml;
             this.maxDepth = maxDepth;
             this.maxNodes = maxNodes;
+            this.allocatedDataObserver = allocatedDataObserver;
+        }
+
+        private void trackAllocatedData(byte[] decoded) {
+            allocatedData.add(decoded);
+            if (allocatedDataObserver != null) {
+                allocatedDataObserver.add(decoded);
+            }
         }
 
         void wipeAllocatedData() {
@@ -573,10 +631,10 @@ final class BoundedXmlPlistParser {
             }
         }
 
-        void requireTrailingEof() throws IOException {
+        void requireTrailingEof(String closingTag) throws IOException {
             skipWhitespaceAndComments();
             if (pos < xml.length()) {
-                throw new IOException("Unexpected trailing content after </plist>");
+                throw new IOException("Unexpected trailing content after " + closingTag);
             }
         }
 
@@ -665,36 +723,19 @@ final class BoundedXmlPlistParser {
                 case "data" -> {
                     if (selfClosing) {
                         byte[] empty = new byte[0];
-                        allocatedData.add(empty);
+                        trackAllocatedData(empty);
                         yield empty;
                     }
                     String b64 = WHITESPACE_PATTERN.matcher(readScalarTextUntilEndTag("data")).replaceAll("");
                     try {
                         byte[] decoded = Base64.getDecoder().decode(b64);
-                        allocatedData.add(decoded);
+                        trackAllocatedData(decoded);
                         yield decoded;
                     } catch (IllegalArgumentException bad) {
                         throw new IOException("Invalid plist base64 data", bad);
                     }
                 }
-                case "dict" -> {
-                    Map<String, Object> dict = new LinkedHashMap<>();
-                    if (!selfClosing) {
-                        while (true) {
-                            if (tryConsumeEndTag("dict")) {
-                                break;
-                            }
-                            XmlTag keyTag = readStartTag();
-                            if (!"key".equals(keyTag.name())) {
-                                throw new IOException("Expected <key> in plist <dict>, got <" + keyTag.name() + ">");
-                            }
-                            String key = keyTag.selfClosing() ? "" : readScalarTextUntilEndTag("key");
-                            Object val = readValue(depth + 1);
-                            dict.put(key, val);
-                        }
-                    }
-                    yield dict;
-                }
+                case "dict" -> readDictEntries(depth, selfClosing);
                 case "array" -> {
                     List<Object> list = new ArrayList<>();
                     if (!selfClosing) {
@@ -709,6 +750,35 @@ final class BoundedXmlPlistParser {
                 }
                 default -> throw new IOException("Unsupported XML plist tag: " + tag);
             };
+        }
+
+        Map<String, Object> readDictValue(int depth, boolean selfClosing) throws IOException {
+            if (depth > maxDepth) {
+                throw new IOException("XML plist nesting limit exceeded");
+            }
+            if (++nodes > maxNodes) {
+                throw new IOException("XML plist node limit exceeded");
+            }
+            return readDictEntries(depth, selfClosing);
+        }
+
+        private Map<String, Object> readDictEntries(int depth, boolean selfClosing) throws IOException {
+            Map<String, Object> dict = new LinkedHashMap<>();
+            if (!selfClosing) {
+                while (true) {
+                    if (tryConsumeEndTag("dict")) {
+                        break;
+                    }
+                    XmlTag keyTag = readStartTag();
+                    if (!"key".equals(keyTag.name())) {
+                        throw new IOException("Expected <key> in plist <dict>, got <" + keyTag.name() + ">");
+                    }
+                    String key = keyTag.selfClosing() ? "" : readScalarTextUntilEndTag("key");
+                    Object val = readValue(depth + 1);
+                    dict.put(key, val);
+                }
+            }
+            return dict;
         }
 
         private String readScalarTextUntilEndTag(String tag) throws IOException {

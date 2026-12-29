@@ -44,7 +44,7 @@ final class BridgeActivityJournal implements AutoCloseable {
 
     private final Object journalLock = new Object();
 
-    private static final int MAX_UI_LOG_LINES = 120;
+    private static final int MAX_UI_LOG_LINES = 200;
 
     private final java.util.ArrayDeque<String> uiLogLines = new java.util.ArrayDeque<>();
 

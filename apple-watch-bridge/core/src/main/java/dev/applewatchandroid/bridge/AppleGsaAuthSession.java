@@ -41,6 +41,24 @@ final class AppleGsaAuthSession implements AutoCloseable {
         COMPANION_PROXIED
     }
 
+    enum DiagnosticPhase {
+        IDLE,
+        URL_BAG,
+        WATCH_ANISETTE,
+        COMPANION_ANISETTE,
+        SRP_INIT_HTTP,
+        SRP_INIT_PARSE,
+        SRP_COMPLETE_HTTP,
+        SRP_COMPLETE_PARSE,
+        SPD_DECRYPT,
+        APP_TOKENS_HTTP,
+        APP_TOKENS_PARSE,
+        TWO_FACTOR_TRIGGER,
+        TWO_FACTOR_SUBMIT,
+        SMS_REQUEST,
+        SMS_SUBMIT
+    }
+
     enum State {
         IDLE,
         AWAITING_SECOND_FACTOR,
@@ -260,10 +278,12 @@ final class AppleGsaAuthSession implements AutoCloseable {
     private final AppleGsaHttpClient.HttpTransport transport;
 
     private State state = State.IDLE;
+    private volatile DiagnosticPhase lastPhase = DiagnosticPhase.IDLE;
     private boolean operationInFlight;
     private AppleGsaHttpClient.UrlBag urlBag;
     private long serverClockOffsetMs;
     private String secondaryActionBagKey;
+    private String secondaryActionDiagTag;
     private String authType;
     private long updatedAtEpochMs;
     private boolean sessionCookieIsString;
@@ -407,9 +427,13 @@ final class AppleGsaAuthSession implements AutoCloseable {
 
     private record SecondFactorInvocation(URI targetUri, RequestSnapshot snapshot) { }
 
-    private record JsonSecondFactorResult(
-            List<TrustedPhoneNumber> trustedPhones,
-            AuthOutcome.Authenticated authenticated) { }
+    enum TrustedDeviceBodyKind {
+        EMPTY,
+        PLIST,
+        JSON_OBJECT,
+        XMLUI_ERROR_ALERT,
+        OTHER
+    }
 
     AppleGsaAuthSession(Config config) {
         if (config == null) {
@@ -459,9 +483,23 @@ final class AppleGsaAuthSession implements AutoCloseable {
         }
     }
 
+    DiagnosticPhase lastDiagnosticPhase() {
+        return lastPhase;
+    }
+
+    AnisetteMode anisetteMode() {
+        return anisetteMode;
+    }
+
     long serverClockOffsetMs() {
         synchronized (stateLock) {
             return serverClockOffsetMs;
+        }
+    }
+
+    String secondaryActionDiagnosticTag() {
+        synchronized (stateLock) {
+            return secondaryActionDiagTag;
         }
     }
 
@@ -479,6 +517,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
             requireNotInFlightLocked();
             clearSessionTokensOnlyLocked();
             state = State.IDLE;
+            lastPhase = DiagnosticPhase.IDLE;
             operationInFlight = true;
             try {
                 snap = captureSnapshotLocked();
@@ -490,6 +529,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
 
         try (RequestSnapshot s = snap) {
             if (s.urlBag == null) {
+                lastPhase = DiagnosticPhase.URL_BAG;
                 s.urlBag = AppleGsaHttpClient.fetchUrlBag(
                         transport,
                         null,
@@ -516,6 +556,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                                 "GSA URL switch retry limit exceeded");
                     }
                     checkNotClosed();
+                    lastPhase = DiagnosticPhase.URL_BAG;
                     s.urlBag = AppleGsaHttpClient.fetchUrlBag(
                             transport,
                             s.altDsidUtf8,
@@ -627,14 +668,12 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 reqDict.put("dch", Long.valueOf(1L));
             }
             Map<String, List<String>> headers = buildAuthKitHeaders(snap, anisette, false);
+            lastPhase = DiagnosticPhase.SRP_INIT_HTTP;
             try (AppleGsaHttpClient.HttpResponse neg1Resp = postGsaPlist(gsUri, headers, reqDict)) {
                 checkNotClosed();
-                if (neg1Resp.statusCode() == 503 && neg1Resp.bodyLength() == 0) {
-                    throw new AuthException(
-                            AuthErrorCode.SERVER_BACKOFF, null, null, 503,
-                            "GSA server requested backoff");
-                }
-                Object parsedNeg1 = parsePlistBody(neg1Resp);
+                lastPhase = DiagnosticPhase.SRP_INIT_PARSE;
+                Object parsedNeg1 = parseGsaPlistResponse(
+                        neg1Resp, "gsInit", "GSA server requested backoff");
                 try {
                     Map<?, ?> respMap = AppleGsaProtocolSupport.requireResponseDict(parsedNeg1);
                     RetryDirective statusRetry = inspectStatusAndMaybeRetry(
@@ -749,6 +788,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 reqDict.put("sc", init.channelBindingSc.clone());
             }
             Map<String, List<String>> headers = buildAuthKitHeaders(snap, anisette, false);
+            lastPhase = DiagnosticPhase.SRP_COMPLETE_HTTP;
             try (AppleGsaHttpClient.HttpResponse neg2Resp = postGsaPlist(gsUri, headers, reqDict)) {
                 checkNotClosed();
                 if (!disregardChannelBindings) {
@@ -763,13 +803,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         BridgeCodecSupport.wipe(neg2Cert);
                     }
                 }
-                if (neg2Resp.statusCode() == 503 && neg2Resp.bodyLength() == 0) {
-                    throw new AuthException(
-                            AuthErrorCode.SERVER_BACKOFF, null, null, 503,
-                            "GSA server requested backoff");
-                }
-
-                Object parsedNeg2 = parsePlistBody(neg2Resp);
+                lastPhase = DiagnosticPhase.SRP_COMPLETE_PARSE;
+                Object parsedNeg2 = parseGsaPlistResponse(
+                        neg2Resp, "gsComplete", "GSA server requested backoff");
                 try {
                     Map<?, ?> respMap = AppleGsaProtocolSupport.requireResponseDict(parsedNeg2);
                     // Check error/retry Status BEFORE requiring M2/np/spd.
@@ -824,6 +860,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
             Map<?, ?> statusSource,
             RequestSnapshot snap) throws IOException {
         byte[] spdPlaintext = null;
+        lastPhase = DiagnosticPhase.SPD_DECRYPT;
         try {
             // Verify M2 and np BEFORE decrypting spd; srp destroys keys immediately on error.
             try {
@@ -862,13 +899,24 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 }
 
                 String nextSecondaryBagKey = null;
+                String nextSecondaryDiagTag = null;
                 State targetState;
                 if (effectiveHsc == 409) {
+                    Object rawAu = statusSource.get("au");
                     String au = null;
-                    if (statusSource.get("au") instanceof String auText
+                    if (rawAu instanceof String auText
                             && !auText.isEmpty() && auText.length() <= 64
                             && !BridgeCodecSupport.hasControlChar(auText)) {
                         au = auText;
+                    }
+                    if (rawAu == null) {
+                        nextSecondaryDiagTag = "absent";
+                    } else if ("trustedDeviceSecondaryAuth".equals(rawAu)) {
+                        nextSecondaryDiagTag = "trustedDeviceSecondaryAuth";
+                    } else if ("secondaryAuth".equals(rawAu)) {
+                        nextSecondaryDiagTag = "secondaryAuth";
+                    } else {
+                        nextSecondaryDiagTag = "other";
                     }
                     nextSecondaryBagKey = au != null ? au : "secondaryAuth";
                     targetState = State.AWAITING_SECOND_FACTOR;
@@ -887,6 +935,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                     commitHarvestedLocked(harvested);
                     updatedAtEpochMs = wallClockMs.getAsLong();
                     secondaryActionBagKey = nextSecondaryBagKey;
+                    secondaryActionDiagTag = nextSecondaryDiagTag;
                     state = targetState;
                     if (targetState == State.AWAITING_SECOND_FACTOR) {
                         return RetryDirective.done(
@@ -905,11 +954,13 @@ final class AppleGsaAuthSession implements AutoCloseable {
     // Step 2: HSA2 Second-Factor Flows (Trusted Device & SMS)
     // -------------------------------------------------------------------------
 
-    private SecondFactorInvocation acquireSecondFactorSnapshotLocked(LockedUriSupplier uriSupplier)
+    private SecondFactorInvocation acquireSecondFactorSnapshotLocked(
+            DiagnosticPhase entryPhase, LockedUriSupplier uriSupplier)
             throws AuthException {
         synchronized (stateLock) {
             requireStateLocked(State.AWAITING_SECOND_FACTOR);
             requireNotInFlightLocked();
+            lastPhase = entryPhase;
             URI resolved = uriSupplier != null ? uriSupplier.resolve() : null;
             operationInFlight = true;
             try {
@@ -921,17 +972,18 @@ final class AppleGsaAuthSession implements AutoCloseable {
         }
     }
 
-    private JsonSecondFactorResult executeJsonSecondFactorCall(
+    private AuthOutcome.Authenticated executeJsonSecondFactorCall(
+            DiagnosticPhase phase,
             RequestSnapshot snap,
             String method,
             URI targetUri,
             String contentType,
             byte[] requestBody,
-            boolean requireJsonObjectBody,
             boolean transitionToAuthenticated,
             String backoffMessage,
             String httpErrorPrefix) throws IOException {
-        try (AnisettePair anisette = fetchAnisettePair(snap)) {
+        try (AnisettePair anisette = fetchAnisettePair(snap, false)) {
+            lastPhase = phase;
             Map<String, List<String>> headers = buildAuthKitHeaders(snap, anisette, true);
             headers.put("Accept", List.of("application/json"));
             try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
@@ -945,14 +997,12 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 AppleGsaResponseHarvester.harvestContinuationHeadersOnlyInto(resp, contHarvested);
                 int status = resp.statusCode();
                 byte[] respBody = resp.body();
-                List<TrustedPhoneNumber> phones = List.of();
                 try {
                     if (status == 503) {
                         commitContinuationAndCheckClosed(contHarvested);
                         throw new AuthException(
                                 AuthErrorCode.SERVER_BACKOFF, null, null, 503, backoffMessage);
                     }
-                    Map<?, ?> responseMap = null;
                     if (respBody.length > 0) {
                         Object decoded;
                         try {
@@ -960,6 +1010,11 @@ final class AppleGsaAuthSession implements AutoCloseable {
                                     respBody, AppleGsaProtocolSupport.MAX_JSON_BYTES, 1024);
                         } catch (IOException parseFailure) {
                             commitContinuationAndCheckClosed(contHarvested);
+                            if (status < 200 || status >= 300) {
+                                throw new AuthException(
+                                        AuthErrorCode.SERVER_ERROR, null, null, status,
+                                        httpErrorPrefix + status);
+                            }
                             throw parseFailure;
                         }
                         if (decoded instanceof Map<?, ?> map) {
@@ -969,12 +1024,6 @@ final class AppleGsaAuthSession implements AutoCloseable {
                                 commitContinuationAndCheckClosed(contHarvested);
                                 throw serviceErr;
                             }
-                            responseMap = map;
-                        } else if (requireJsonObjectBody) {
-                            commitContinuationAndCheckClosed(contHarvested);
-                            throw new AuthException(
-                                    AuthErrorCode.PROTOCOL_ERROR, null, null, status,
-                                    "Trusted-device challenge response is not a JSON object");
                         }
                     }
                     if (status < 200 || status >= 300) {
@@ -982,9 +1031,6 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         throw new AuthException(
                                 AuthErrorCode.SERVER_ERROR, null, null, status,
                                 httpErrorPrefix + status);
-                    }
-                    if (requireJsonObjectBody && responseMap != null) {
-                        phones = AppleGsaProtocolSupport.parseTrustedPhoneNumbers(responseMap);
                     }
                 } finally {
                     BridgeCodecSupport.wipe(respBody);
@@ -998,29 +1044,180 @@ final class AppleGsaAuthSession implements AutoCloseable {
                     if (transitionToAuthenticated) {
                         updatedAtEpochMs = wallClockMs.getAsLong();
                         state = State.AUTHENTICATED;
-                        return new JsonSecondFactorResult(
-                                phones, new AuthOutcome.Authenticated(sanitizedStatusLocked()));
+                        return new AuthOutcome.Authenticated(sanitizedStatusLocked());
                     }
-                    return new JsonSecondFactorResult(phones, null);
+                    return null;
                 }
             }
         }
     }
 
     List<TrustedPhoneNumber> triggerTrustedDeviceChallenge() throws IOException {
-        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(this::resolveSecondaryAuthUriLocked);
-        try (RequestSnapshot s = inv.snapshot()) {
-            return executeJsonSecondFactorCall(
-                    s,
-                    "GET",
-                    inv.targetUri(),
-                    null,
-                    null,
-                    true,
-                    false,
-                    "HSA2 server requested backoff",
-                    "Trusted-device challenge failed with HTTP ")
-                    .trustedPhones();
+        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(
+                DiagnosticPhase.TWO_FACTOR_TRIGGER, this::resolveTrustedDeviceTriggerUriLocked);
+        try (RequestSnapshot s = inv.snapshot();
+             AnisettePair anisette = fetchAnisettePair(s, false)) {
+            lastPhase = DiagnosticPhase.TWO_FACTOR_TRIGGER;
+            Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, true);
+            headers.put("Accept", List.of("text/x-xml-plist"));
+            headers.put("Content-Type", List.of("text/x-xml-plist"));
+            try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
+                    "GET", inv.targetUri(), AppleGsaHttpClient.EndpointPolicy.APPLE_GSA,
+                    headers, null, null, AppleGsaProtocolSupport.MAX_PLIST_BYTES);
+                 AppleGsaHttpClient.HttpResponse resp = transport.execute(req);
+                 AppleGsaResponseHarvester.HarvestedData contHarvested =
+                         new AppleGsaResponseHarvester.HarvestedData();
+                 AppleGsaResponseHarvester.HarvestedData fullHarvested =
+                         new AppleGsaResponseHarvester.HarvestedData()) {
+                AppleGsaResponseHarvester.harvestContinuationHeadersOnlyInto(resp, contHarvested);
+                int status = resp.statusCode();
+                byte[] respBody = resp.body();
+                List<TrustedPhoneNumber> phones = List.of();
+                try {
+                    if (status == 503) {
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_BACKOFF, null, null, 503,
+                                "HSA2 server requested backoff");
+                    }
+                    TrustedDeviceBodyKind kind = classifyTrustedDeviceBody(respBody);
+                    if (status < 200 || status >= 300) {
+                        if (kind == TrustedDeviceBodyKind.JSON_OBJECT) {
+                            Object decoded = null;
+                            try {
+                                decoded = AppleGsaHttpClient.decodeJsonBounded(
+                                        respBody, AppleGsaProtocolSupport.MAX_JSON_BYTES, 1024);
+                            } catch (IOException ignored) {
+                                // Ignore unparseable error body; fall through to HTTP SERVER_ERROR.
+                            }
+                            if (decoded instanceof Map<?, ?> map) {
+                                try {
+                                    AppleGsaProtocolSupport.checkJsonServiceErrors(map, status);
+                                } catch (AuthException serviceErr) {
+                                    commitContinuationAndCheckClosed(contHarvested);
+                                    throw serviceErr;
+                                }
+                            }
+                        } else if (kind == TrustedDeviceBodyKind.PLIST) {
+                            Object parsed = null;
+                            try {
+                                parsed = BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                                        respBody,
+                                        AppleGsaProtocolSupport.MAX_PLIST_BYTES,
+                                        AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
+                                        AppleGsaProtocolSupport.MAX_PLIST_NODES);
+                            } catch (IOException ignored) {
+                                // Ignore unparseable error body; fall through to HTTP SERVER_ERROR.
+                            }
+                            if (parsed != null) {
+                                try {
+                                    if (parsed instanceof Map<?, ?> rootMap) {
+                                        Object rawResp = rootMap.get("Response");
+                                        Map<?, ?> respMap = rawResp == null
+                                                ? rootMap
+                                                : (rawResp instanceof Map<?, ?> rm ? rm : null);
+                                        if (respMap != null) {
+                                            try {
+                                                AppleGsaProtocolSupport.inspectNonRetryStatus(
+                                                        respMap, status);
+                                            } catch (AuthException statusErr) {
+                                                commitContinuationAndCheckClosed(contHarvested);
+                                                throw statusErr;
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    BoundedXmlPlistParser.wipeDecodedGraph(parsed);
+                                }
+                            }
+                        }
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, status,
+                                "Trusted-device challenge failed with HTTP " + status);
+                    }
+
+                    if (kind == TrustedDeviceBodyKind.JSON_OBJECT) {
+                        Object decoded;
+                        try {
+                            decoded = AppleGsaHttpClient.decodeJsonBounded(
+                                    respBody, AppleGsaProtocolSupport.MAX_JSON_BYTES, 1024);
+                        } catch (IOException parseFailure) {
+                            commitContinuationAndCheckClosed(contHarvested);
+                            throw parseFailure;
+                        }
+                        if (!(decoded instanceof Map<?, ?> map)) {
+                            commitContinuationAndCheckClosed(contHarvested);
+                            throw new AuthException(
+                                    AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                    "Trusted-device challenge response is not a JSON object");
+                        }
+                        try {
+                            AppleGsaProtocolSupport.checkJsonServiceErrors(map, status);
+                        } catch (AuthException serviceErr) {
+                            commitContinuationAndCheckClosed(contHarvested);
+                            throw serviceErr;
+                        }
+                        phones = AppleGsaProtocolSupport.parseTrustedPhoneNumbers(map);
+                    } else if (kind == TrustedDeviceBodyKind.PLIST) {
+                        Object parsed;
+                        try {
+                            parsed = BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                                    respBody,
+                                    AppleGsaProtocolSupport.MAX_PLIST_BYTES,
+                                    AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
+                                    AppleGsaProtocolSupport.MAX_PLIST_NODES);
+                        } catch (IOException parseFailure) {
+                            commitContinuationAndCheckClosed(contHarvested);
+                            throw parseFailure;
+                        }
+                        try {
+                            if (!(parsed instanceof Map<?, ?> rootMap)) {
+                                commitContinuationAndCheckClosed(contHarvested);
+                                throw new AuthException(
+                                        AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                        "Unexpected non-dictionary trusted-device plist response");
+                            }
+                            Object rawResp = rootMap.get("Response");
+                            Map<?, ?> respMap;
+                            if (rawResp == null) {
+                                respMap = rootMap;
+                            } else if (rawResp instanceof Map<?, ?> rm) {
+                                respMap = rm;
+                            } else {
+                                commitContinuationAndCheckClosed(contHarvested);
+                                throw new AuthException(
+                                        AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                        "Unexpected non-dictionary Response in trusted-device plist");
+                            }
+                            try {
+                                AppleGsaProtocolSupport.inspectNonRetryStatus(respMap, status);
+                            } catch (AuthException statusErr) {
+                                commitContinuationAndCheckClosed(contHarvested);
+                                throw statusErr;
+                            }
+                            phones = AppleGsaProtocolSupport.parseTrustedPhoneNumbers(respMap);
+                        } finally {
+                            BoundedXmlPlistParser.wipeDecodedGraph(parsed);
+                        }
+                    } else if (kind == TrustedDeviceBodyKind.XMLUI_ERROR_ALERT) {
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, status,
+                                "Trusted-device challenge returned error alert");
+                    }
+                } finally {
+                    BridgeCodecSupport.wipe(respBody);
+                }
+
+                // Direct post-2FA HTTP response header harvesting (stay in AWAITING_SECOND_FACTOR).
+                AppleGsaResponseHarvester.harvestResponseHeadersInto(resp, fullHarvested);
+                synchronized (stateLock) {
+                    requireNotClosedLocked();
+                    commitHarvestedLocked(fullHarvested);
+                    return phones;
+                }
+            }
         } finally {
             synchronized (stateLock) {
                 operationInFlight = false;
@@ -1028,23 +1225,258 @@ final class AppleGsaAuthSession implements AutoCloseable {
         }
     }
 
+    static TrustedDeviceBodyKind classifyTrustedDeviceBody(byte[] body) {
+        if (body == null || body.length == 0) {
+            return TrustedDeviceBodyKind.EMPTY;
+        }
+        int len = body.length;
+        if (len >= 8
+                && body[0] == 'b' && body[1] == 'p' && body[2] == 'l' && body[3] == 'i'
+                && body[4] == 's' && body[5] == 't' && body[6] == '0' && body[7] == '0') {
+            return TrustedDeviceBodyKind.PLIST;
+        }
+        int pos = 0;
+        if (len >= 3
+                && (body[0] & 0xFF) == 0xEF
+                && (body[1] & 0xFF) == 0xBB
+                && (body[2] & 0xFF) == 0xBF) {
+            pos = 3;
+        }
+        pos = skipAsciiWhitespace(body, pos, len);
+        if (pos >= len) {
+            return TrustedDeviceBodyKind.EMPTY;
+        }
+        if (body[pos] == '{') {
+            return TrustedDeviceBodyKind.JSON_OBJECT;
+        }
+        if (body[pos] != '<') {
+            return TrustedDeviceBodyKind.OTHER;
+        }
+
+        while (pos < len) {
+            pos = skipAsciiWhitespace(body, pos, len);
+            if (pos >= len || body[pos] != '<') {
+                return TrustedDeviceBodyKind.OTHER;
+            }
+            if (startsWithAscii(body, pos, len, "<?")) {
+                int end = indexOfAscii2(body, pos + 2, len, '?', '>');
+                if (end < 0) {
+                    return TrustedDeviceBodyKind.OTHER;
+                }
+                pos = end + 2;
+            } else if (startsWithAscii(body, pos, len, "<!--")) {
+                int end = indexOfAscii3(body, pos + 4, len, '-', '-', '>');
+                if (end < 0) {
+                    return TrustedDeviceBodyKind.OTHER;
+                }
+                pos = end + 3;
+            } else if (startsWithAsciiIgnoreCase(body, pos, len, "<!DOCTYPE")) {
+                int end = indexOfByte(body, pos + 9, len, (byte) '>');
+                int limit = end < 0 ? len : end;
+                if (indexOfByte(body, pos + 9, limit, (byte) '[') >= 0) {
+                    // Fail closed: route internal DTD subset to BoundedXmlPlistParser for rejection.
+                    return TrustedDeviceBodyKind.PLIST;
+                }
+                if (end < 0) {
+                    return TrustedDeviceBodyKind.OTHER;
+                }
+                pos = end + 1;
+            } else {
+                break;
+            }
+        }
+        if (pos >= len || body[pos] != '<') {
+            return TrustedDeviceBodyKind.OTHER;
+        }
+        int tagStart = skipAsciiWhitespace(body, pos + 1, len);
+        if (startsWithAscii(body, tagStart, len, "plist")) {
+            int after = tagStart + 5;
+            if (after < len) {
+                byte next = body[after];
+                if (next == '>' || next == '/' || isAsciiWhitespace(next)) {
+                    return TrustedDeviceBodyKind.PLIST;
+                }
+            }
+        }
+        if (startsWithAsciiIgnoreCase(body, tagStart, len, "xmlui")) {
+            int after = tagStart + 5;
+            if (after < len) {
+                byte next = body[after];
+                if (next == '>' || next == '/' || isAsciiWhitespace(next)) {
+                    return classifyXmluiBody(body, pos, len);
+                }
+            }
+        }
+        return TrustedDeviceBodyKind.OTHER;
+    }
+
+    private static TrustedDeviceBodyKind classifyXmluiBody(byte[] body, int startPos, int len) {
+        boolean hasAlert = false;
+        int i = startPos;
+        while (i < len) {
+            int lt = indexOfByte(body, i, len, (byte) '<');
+            if (lt < 0) {
+                break;
+            }
+            i = lt;
+            if (startsWithAscii(body, i, len, "<!--")) {
+                int end = indexOfAscii3(body, i + 4, len, '-', '-', '>');
+                if (end < 0) {
+                    break;
+                }
+                i = end + 3;
+                continue;
+            }
+            if (startsWithAscii(body, i, len, "<?")) {
+                int end = indexOfAscii2(body, i + 2, len, '?', '>');
+                if (end < 0) {
+                    break;
+                }
+                i = end + 2;
+                continue;
+            }
+            if (startsWithAscii(body, i, len, "<![CDATA[")) {
+                int end = indexOfAscii3(body, i + 9, len, ']', ']', '>');
+                if (end < 0) {
+                    break;
+                }
+                i = end + 3;
+                continue;
+            }
+            int nameStart = i + 1;
+            if (startsWithAsciiIgnoreCase(body, nameStart, len, "page")) {
+                int after = nameStart + 4;
+                if (after < len) {
+                    byte next = body[after];
+                    if (next == '>' || next == '/' || isAsciiWhitespace(next)) {
+                        return TrustedDeviceBodyKind.OTHER;
+                    }
+                }
+            } else if (startsWithAsciiIgnoreCase(body, nameStart, len, "alert")) {
+                int after = nameStart + 5;
+                if (after < len) {
+                    byte next = body[after];
+                    if (next == '>' || next == '/' || isAsciiWhitespace(next)) {
+                        hasAlert = true;
+                    }
+                }
+            }
+            int j = i + 1;
+            byte quote = 0;
+            while (j < len) {
+                byte b = body[j];
+                if (quote == 0) {
+                    if (b == '\'' || b == '"') {
+                        quote = b;
+                    } else if (b == '>') {
+                        break;
+                    }
+                } else if (b == quote) {
+                    quote = 0;
+                }
+                j++;
+            }
+            if (j >= len) {
+                break;
+            }
+            i = j + 1;
+        }
+        return hasAlert ? TrustedDeviceBodyKind.XMLUI_ERROR_ALERT : TrustedDeviceBodyKind.OTHER;
+    }
+
+    private static boolean isAsciiWhitespace(byte b) {
+        return b == ' ' || b == '\t' || b == '\r' || b == '\n';
+    }
+
+    private static int skipAsciiWhitespace(byte[] bytes, int pos, int len) {
+        while (pos < len && isAsciiWhitespace(bytes[pos])) {
+            pos++;
+        }
+        return pos;
+    }
+
+    private static boolean startsWithAscii(byte[] bytes, int pos, int len, String ascii) {
+        int n = ascii.length();
+        if (pos + n > len) {
+            return false;
+        }
+        for (int i = 0; i < n; i++) {
+            if (bytes[pos + i] != (byte) ascii.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean startsWithAsciiIgnoreCase(byte[] bytes, int pos, int len, String ascii) {
+        int n = ascii.length();
+        if (pos + n > len) {
+            return false;
+        }
+        for (int i = 0; i < n; i++) {
+            int b = bytes[pos + i] & 0xFF;
+            int expected = ascii.charAt(i);
+            if (b >= 'a' && b <= 'z') {
+                b -= ('a' - 'A');
+            }
+            if (expected >= 'a' && expected <= 'z') {
+                expected -= ('a' - 'A');
+            }
+            if (b != expected) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int indexOfByte(byte[] bytes, int from, int to, byte target) {
+        for (int i = from; i < to; i++) {
+            if (bytes[i] == target) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int indexOfAscii2(byte[] bytes, int from, int to, char c0, char c1) {
+        for (int i = from; i + 1 < to; i++) {
+            if (bytes[i] == (byte) c0 && bytes[i + 1] == (byte) c1) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int indexOfAscii3(byte[] bytes, int from, int to, char c0, char c1, char c2) {
+        for (int i = from; i + 2 < to; i++) {
+            if (bytes[i] == (byte) c0 && bytes[i + 1] == (byte) c1 && bytes[i + 2] == (byte) c2) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     AuthOutcome.Authenticated submitTrustedDeviceCode(char[] code) throws IOException {
         AppleGsaProtocolSupport.validateSixDigitCode(code);
-        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(() -> {
-            URI validateUri = urlBag != null
-                    ? urlBag.validateCodeUrl()
-                    : AppleGsaHttpClient.DEFAULT_VALIDATE_CODE_URI;
-            if (!AppleGsaHttpClient.isAllowedAppleHttpsUri(validateUri)) {
-                throw new AuthException(AuthErrorCode.PROTOCOL_ERROR, null, null, null,
-                        "Blocked validateCode URL");
-            }
-            return validateUri;
-        });
+        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(
+                DiagnosticPhase.TWO_FACTOR_SUBMIT,
+                () -> {
+                    URI validateUri = urlBag != null
+                            ? urlBag.validateCodeUrl()
+                            : AppleGsaHttpClient.DEFAULT_VALIDATE_CODE_URI;
+                    if (!AppleGsaHttpClient.isAllowedAppleHttpsUri(validateUri)) {
+                        throw new AuthException(AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                                "Blocked validateCode URL");
+                    }
+                    return validateUri;
+                });
 
         try (RequestSnapshot s = inv.snapshot();
              AnisettePair anisette = fetchAnisettePair(s)) {
+            lastPhase = DiagnosticPhase.TWO_FACTOR_SUBMIT;
             Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, true);
             headers.put("security-code", List.of(new String(code)));
+            headers.put("Accept", List.of("*/*"));
 
             String method;
             String contentType;
@@ -1066,7 +1498,6 @@ final class AppleGsaAuthSession implements AutoCloseable {
             } else {
                 method = "GET";
                 contentType = null;
-                headers.put("Accept", List.of("*/*"));
             }
 
             try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
@@ -1091,6 +1522,11 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         parsed = parsePlistBody(resp);
                     } catch (IOException parseFailure) {
                         commitContinuationAndCheckClosed(contHarvested);
+                        if (status < 200 || status >= 300) {
+                            throw new AuthException(
+                                    AuthErrorCode.SERVER_ERROR, null, null, status,
+                                    "Trusted-device code validation failed with HTTP " + status);
+                        }
                         throw parseFailure;
                     }
                     try {
@@ -1152,17 +1588,17 @@ final class AppleGsaAuthSession implements AutoCloseable {
         if (phoneNumberId < 0) {
             throw new IllegalArgumentException("Invalid phoneNumberId");
         }
-        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(null);
+        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(DiagnosticPhase.SMS_REQUEST, null);
         String json = "{\"phoneNumber\":{\"id\":" + phoneNumberId + "},\"mode\":\"sms\"}";
         byte[] bodyBytes = json.getBytes(StandardCharsets.UTF_8);
         try (RequestSnapshot s = inv.snapshot()) {
             executeJsonSecondFactorCall(
+                    DiagnosticPhase.SMS_REQUEST,
                     s,
                     "PUT",
                     AppleGsaHttpClient.DEFAULT_SMS_REQUEST_URI,
                     "application/json",
                     bodyBytes,
-                    false,
                     false,
                     "SMS challenge server requested backoff",
                     "SMS code request failed with HTTP ");
@@ -1179,7 +1615,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
             throw new IllegalArgumentException("Invalid phoneNumberId");
         }
         AppleGsaProtocolSupport.validateSixDigitCode(code);
-        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(null);
+        SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(DiagnosticPhase.SMS_SUBMIT, null);
         byte[] bodyBytes = null;
         try (RequestSnapshot s = inv.snapshot()) {
             try (BoundedXmlPlistParser.WipeableByteBuffer buf =
@@ -1194,16 +1630,15 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 bodyBytes = buf.toExactByteArrayAndWipe();
             }
             return executeJsonSecondFactorCall(
+                    DiagnosticPhase.SMS_SUBMIT,
                     s,
                     "POST",
                     AppleGsaHttpClient.DEFAULT_SMS_SUBMIT_URI,
                     "application/json",
                     bodyBytes,
-                    false,
                     true,
                     "SMS verification server requested backoff",
-                    "SMS code verification failed with HTTP ")
-                    .authenticated();
+                    "SMS code verification failed with HTTP ");
         } finally {
             BridgeCodecSupport.wipe(bodyBytes);
             synchronized (stateLock) {
@@ -1234,6 +1669,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
         synchronized (stateLock) {
             requireStateLocked(State.AUTHENTICATED);
             requireNotInFlightLocked();
+            lastPhase = DiagnosticPhase.IDLE;
             if (altDsidUtf8 == null || altDsidUtf8.length == 0
                     || gsIdmsTokenUtf8 == null || gsIdmsTokenUtf8.length == 0
                     || sessionKeySk == null || sessionKeySk.length != AppleGsaSrpClient.SESSION_KEY_LEN
@@ -1259,6 +1695,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
              AppleGsaResponseHarvester.HarvestedData harvested =
                      new AppleGsaResponseHarvester.HarvestedData()) {
             if (s.urlBag == null) {
+                lastPhase = DiagnosticPhase.URL_BAG;
                 s.urlBag = AppleGsaHttpClient.fetchUrlBag(
                         transport, s.altDsidUtf8, null,
                         companionClientInfo, s.localDeviceUuidUtf8, locale, timeZone);
@@ -1291,14 +1728,12 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 reqDict.put("cpd", cpd);
 
                 Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, false);
+                lastPhase = DiagnosticPhase.APP_TOKENS_HTTP;
                 try (AppleGsaHttpClient.HttpResponse resp = postGsaPlist(gsUri, headers, reqDict)) {
                     checkNotClosed();
-                    if (resp.statusCode() == 503 && resp.bodyLength() == 0) {
-                        throw new AuthException(
-                                AuthErrorCode.SERVER_BACKOFF, null, null, 503,
-                                "GSA apptokens server requested backoff");
-                    }
-                    Object parsedResp = parsePlistBody(resp);
+                    lastPhase = DiagnosticPhase.APP_TOKENS_PARSE;
+                    Object parsedResp = parseGsaPlistResponse(
+                            resp, "gsAppTokens", "GSA apptokens server requested backoff");
                     try {
                         Map<?, ?> respMap = AppleGsaProtocolSupport.requireResponseDict(parsedResp);
                         AppleGsaProtocolSupport.inspectNonRetryStatus(respMap, resp.statusCode());
@@ -1324,7 +1759,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         cryptoFailure);
             }
 
-            parsedEt = BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+            parsedEt = BoundedXmlPlistParser.parseXmlOrBinaryPlistOrBareDict(
                     etPlain,
                     AppleGsaSrpClient.MAX_ET_BYTES,
                     AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
@@ -1651,7 +2086,13 @@ final class AppleGsaAuthSession implements AutoCloseable {
     }
 
     private AnisettePair fetchAnisettePair(RequestSnapshot snap) throws IOException {
+        return fetchAnisettePair(snap, true);
+    }
+
+    private AnisettePair fetchAnisettePair(
+            RequestSnapshot snap, boolean includeProxiedWatch) throws IOException {
         if (anisetteMode == AnisetteMode.WATCH_DIRECT) {
+            lastPhase = DiagnosticPhase.WATCH_ANISETTE;
             WatchAnisetteCodec.AnisetteData watchData = watchAnisetteSource.fetchFresh();
             if (watchData == null || watchData.isDestroyed()) {
                 throw new IOException("Watch Anisette source returned empty data");
@@ -1662,7 +2103,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 watchData.destroy();
                 throw invalid;
             }
-            AnisettePair pair = new AnisettePair(watchData, snap.watchDevice != null ? watchData : null, true);
+            WatchAnisetteCodec.AnisetteData proxied =
+                    (includeProxiedWatch && snap.watchDevice != null) ? watchData : null;
+            AnisettePair pair = new AnisettePair(watchData, proxied, proxied != null);
             try {
                 checkNotClosed();
                 return pair;
@@ -1671,6 +2114,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 throw closed;
             }
         }
+        lastPhase = DiagnosticPhase.COMPANION_ANISETTE;
         WatchAnisetteCodec.AnisetteData companionData = companionAnisetteSource.fetchFresh();
         if (companionData == null || companionData.isDestroyed()) {
             throw new IOException("Companion Anisette source returned empty data");
@@ -1682,8 +2126,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
             throw invalid;
         }
         WatchAnisetteCodec.AnisetteData watchData = null;
-        if (snap.watchDevice != null && watchAnisetteSource != null) {
+        if (includeProxiedWatch && snap.watchDevice != null && watchAnisetteSource != null) {
             try {
+                lastPhase = DiagnosticPhase.WATCH_ANISETTE;
                 watchData = watchAnisetteSource.fetchFresh();
                 if (watchData != null) {
                     if (watchData.isDestroyed()) {
@@ -1716,7 +2161,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
         return AppleGsaProtocolSupport.buildAuthKitHeaders(
                 snap.localDeviceUuidUtf8,
                 snap.localUserUuidHashUpperHexUtf8,
-                snap.watchDevice,
+                anisette.proxiedWatch != null ? snap.watchDevice : null,
                 snap.altDsidUtf8,
                 snap.gsIdmsTokenUtf8,
                 snap.idmsDataUtf8,
@@ -1735,7 +2180,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
         return AppleGsaProtocolSupport.buildCpd(
                 snap.localDeviceUuidUtf8,
                 snap.localUserUuidHashUpperHexUtf8,
-                snap.watchDevice,
+                anisette.proxiedWatch != null ? snap.watchDevice : null,
                 anisette.primary,
                 anisette.proxiedWatch,
                 companionClientInfo,
@@ -1804,26 +2249,55 @@ final class AppleGsaAuthSession implements AutoCloseable {
         return null;
     }
 
-    private URI resolveSecondaryAuthUriLocked() throws AuthException {
+    private URI resolveTrustedDeviceTriggerUriLocked() throws AuthException {
         if (urlBag != null) {
-            if (secondaryActionBagKey != null) {
+            if (secondaryActionBagKey != null && !"secondaryAuth".equals(secondaryActionBagKey)) {
                 if (urlBag.wasKeyRejected(secondaryActionBagKey)) {
                     throw new AuthException(
                             AuthErrorCode.PROTOCOL_ERROR, null, null, null,
                             "Blocked non-Apple URL for secondary auth bag key");
                 }
-                URI primary = urlBag.resolveKey(secondaryActionBagKey);
-                if (primary != null) {
-                    return primary;
+                if (!"trustedDeviceSecondaryAuth".equals(secondaryActionBagKey)) {
+                    URI custom = urlBag.resolveKey(secondaryActionBagKey);
+                    if (custom != null) {
+                        return custom;
+                    }
                 }
             }
-            URI trusted = urlBag.resolveKey("trustedDevices");
+            if (urlBag.wasKeyRejected("trustedDeviceSecondaryAuth")) {
+                throw new AuthException(
+                        AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                        "Blocked non-Apple URL for trustedDeviceSecondaryAuth bag key");
+            }
+            URI trusted = urlBag.resolveKey("trustedDeviceSecondaryAuth");
             if (trusted != null) {
                 return trusted;
             }
-            return urlBag.secondaryAuthUrl();
         }
         return AppleGsaHttpClient.DEFAULT_TRUSTED_DEVICES_URI;
+    }
+
+    private Object parseGsaPlistResponse(
+            AppleGsaHttpClient.HttpResponse resp,
+            String endpointTag,
+            String backoffMessage) throws IOException {
+        int status = resp.statusCode();
+        if (status == 503 && resp.bodyLength() == 0) {
+            throw new AuthException(
+                    AuthErrorCode.SERVER_BACKOFF, null, null, 503, backoffMessage);
+        }
+        try {
+            return parsePlistBody(resp);
+        } catch (IOException parseFailure) {
+            if (status == 503) {
+                throw new AuthException(
+                        AuthErrorCode.SERVER_BACKOFF, null, null, 503, backoffMessage);
+            }
+            if (status != 200) {
+                throw new AppleGsaHttpClient.HttpStatusException(status, endpointTag);
+            }
+            throw parseFailure;
+        }
     }
 
     private Object parsePlistBody(AppleGsaHttpClient.HttpResponse resp) throws IOException {
@@ -1854,6 +2328,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
 
     private void clearSessionTokensOnlyLocked() {
         secondaryActionBagKey = null;
+        secondaryActionDiagTag = null;
         authType = null;
         updatedAtEpochMs = 0L;
         sessionCookieIsString = false;

@@ -16,9 +16,11 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
+import okhttp3.ConnectionPool;
 import okhttp3.Handshake;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -40,6 +42,10 @@ final class AppleGsaHttpClient {
     static final int MAX_BAG_BYTES = 512 * 1024;
     static final int MAX_COMPANION_ANISETTE_BYTES = 16 * 1024;
     static final int MAX_HEADER_FIELD_BYTES = 1024;
+    // Modern iOS 26.2 AuthKit User-Agent aligned with DEFAULT_COMPANION_CLIENT_INFO.
+    // Older CFNetwork/1404..1498 (Darwin/22..23) strings are actively tarpitted/reset
+    // by Apple's GSA frontend on POST /grandslam/GsService2.
+    static final String APPLE_AUTHKIT_USER_AGENT = "akd/1.0 CFNetwork/3860.300.31 Darwin/25.2.0";
 
     static final URI DEFAULT_GS_SERVICE_URI =
             URI.create("https://gsa.apple.com/grandslam/GsService2");
@@ -70,13 +76,34 @@ final class AppleGsaHttpClient {
             "gsService",
             "validateCode",
             "secondaryAuth",
-            "trustedDevices");
+            "trustedDeviceSecondaryAuth");
 
     private static final char[] UPPER_HEX = "0123456789ABCDEF".toCharArray();
 
-    private static volatile OkHttpClient sharedDirectClient;
+    private static volatile OkHttpClient sharedAppleGsaDirectClient;
+    private static volatile OkHttpClient sharedSystemDirectClient;
 
     private AppleGsaHttpClient() {
+    }
+
+    static final class HttpStatusException extends IOException {
+        private final int statusCode;
+        private final String endpointTag;
+
+        HttpStatusException(int statusCode, String endpointTag) {
+            super("HTTP request failed with status " + statusCode
+                    + (endpointTag != null && !endpointTag.isEmpty() ? (" (" + endpointTag + ")") : ""));
+            this.statusCode = statusCode;
+            this.endpointTag = endpointTag;
+        }
+
+        int statusCode() {
+            return statusCode;
+        }
+
+        String endpointTag() {
+            return endpointTag;
+        }
     }
 
     enum EndpointPolicy {
@@ -283,7 +310,7 @@ final class AppleGsaHttpClient {
         }
 
         URI trustedDevicesUrl() {
-            URI u = resolveKey("trustedDevices");
+            URI u = resolveKey("trustedDeviceSecondaryAuth");
             return u != null ? u : DEFAULT_TRUSTED_DEVICES_URI;
         }
 
@@ -433,28 +460,11 @@ final class AppleGsaHttpClient {
                 }
             }
 
-            OkHttpClient client = clientForHost(uri.getHost());
-            Request.Builder builder = new Request.Builder()
-                    .url(uri.toASCIIString());
-            for (Map.Entry<String, List<String>> entry : request.headers().entrySet()) {
-                for (String value : entry.getValue()) {
-                    builder.addHeader(entry.getKey(), value);
-                }
-            }
-
+            OkHttpClient client = clientForHost(uri.getHost(), request.policy());
             byte[] reqBodyBytes = request.body();
             try {
-                if ("GET".equals(request.method())) {
-                    builder.get();
-                } else {
-                    MediaType mediaType = request.contentType() != null
-                            ? MediaType.parse(request.contentType())
-                            : null;
-                    byte[] payload = reqBodyBytes != null ? reqBodyBytes : new byte[0];
-                    builder.method(request.method(), RequestBody.create(payload, mediaType));
-                }
-
-                try (Response response = client.newCall(builder.build()).execute()) {
+                Request okHttpRequest = buildOkHttpRequest(request, reqBodyBytes);
+                try (Response response = client.newCall(okHttpRequest).execute()) {
                     byte[] leafCertSha256 = extractLeafCertSha256(response.handshake());
                     Map<String, List<String>> respHeaders = response.headers().toMultimap();
                     byte[] respBody = null;
@@ -484,6 +494,32 @@ final class AppleGsaHttpClient {
                 }
             }
         };
+    }
+
+    static Request buildOkHttpRequest(HttpRequest request, byte[] reqBodyBytes) {
+        Objects.requireNonNull(request, "Missing HTTP request");
+        Request.Builder builder = new Request.Builder()
+                .url(request.uri().toASCIIString());
+        for (Map.Entry<String, List<String>> entry : request.headers().entrySet()) {
+            for (String value : entry.getValue()) {
+                builder.addHeader(entry.getKey(), value);
+            }
+        }
+        if (request.policy() == EndpointPolicy.APPLE_GSA) {
+            // Force a fresh socket per GSA request so Apple's 2-request keep-alive edge limit
+            // never drops mid-flow requests on a reused HTTP/1.1 or HTTP/2 connection.
+            builder.header("Connection", "close");
+        }
+        if ("GET".equals(request.method())) {
+            builder.get();
+        } else {
+            MediaType mediaType = request.contentType() != null
+                    ? MediaType.parse(request.contentType())
+                    : null;
+            byte[] payload = reqBodyBytes != null ? reqBodyBytes : new byte[0];
+            builder.method(request.method(), RequestBody.create(payload, mediaType));
+        }
+        return builder.build();
     }
 
     static byte[] readBounded(InputStream in, int maxBytes) throws IOException {
@@ -530,7 +566,8 @@ final class AppleGsaHttpClient {
         }
     }
 
-    private static OkHttpClient clientForHost(String host) throws IOException {
+    static OkHttpClient clientForHost(String host, EndpointPolicy policy) throws IOException {
+        Objects.requireNonNull(policy, "EndpointPolicy is required");
         WatchInternetRelaySession.SocksProxyConfig socksCfg =
                 WatchInternetRelaySession.SocksProxyConfig.fromSystemProperties();
         Proxy socks = socksCfg.proxyFor(host);
@@ -539,34 +576,53 @@ final class AppleGsaHttpClient {
                 throw new IOException("Blocked non-public GSA host");
             }
             // Keep SAFE_PUBLIC_DNS so local DNS poisoning can never probe private/loopback IPs.
-            return directClient().newBuilder()
+            return directClientForPolicy(policy).newBuilder()
                     .proxy(socks)
                     .build();
         }
-        return directClient();
+        return directClientForPolicy(policy);
     }
 
-    private static OkHttpClient directClient() {
-        OkHttpClient client = sharedDirectClient;
+    static OkHttpClient directClientForPolicy(EndpointPolicy policy) {
+        Objects.requireNonNull(policy, "EndpointPolicy is required");
+        if (policy == EndpointPolicy.APPLE_GSA) {
+            OkHttpClient client = sharedAppleGsaDirectClient;
+            if (client == null) {
+                synchronized (AppleGsaHttpClient.class) {
+                    client = sharedAppleGsaDirectClient;
+                    if (client == null) {
+                        client = AppleRootCaTrust.configureSsl(baseDirectClientBuilder())
+                                .connectionPool(new ConnectionPool(0, 5, TimeUnit.MINUTES))
+                                .build();
+                        sharedAppleGsaDirectClient = client;
+                    }
+                }
+            }
+            return client;
+        }
+        OkHttpClient client = sharedSystemDirectClient;
         if (client == null) {
             synchronized (AppleGsaHttpClient.class) {
-                client = sharedDirectClient;
+                client = sharedSystemDirectClient;
                 if (client == null) {
-                    client = new OkHttpClient.Builder()
-                            .proxy(Proxy.NO_PROXY)
-                            .dns(NsurlSessionProxySession.SAFE_PUBLIC_DNS)
-                            .followRedirects(false)
-                            .followSslRedirects(false)
-                            .connectTimeout(15, TimeUnit.SECONDS)
-                            .readTimeout(30, TimeUnit.SECONDS)
-                            .writeTimeout(30, TimeUnit.SECONDS)
-                            .callTimeout(45, TimeUnit.SECONDS)
-                            .build();
-                    sharedDirectClient = client;
+                    client = baseDirectClientBuilder().build();
+                    sharedSystemDirectClient = client;
                 }
             }
         }
         return client;
+    }
+
+    private static OkHttpClient.Builder baseDirectClientBuilder() {
+        return new OkHttpClient.Builder()
+                .proxy(Proxy.NO_PROXY)
+                .dns(NsurlSessionProxySession.SAFE_PUBLIC_DNS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .callTimeout(45, TimeUnit.SECONDS);
     }
 
     // -------------------------------------------------------------------------
@@ -590,6 +646,8 @@ final class AppleGsaHttpClient {
         }
 
         LinkedHashMap<String, List<String>> headers = new LinkedHashMap<>();
+        headers.put("User-Agent", List.of(APPLE_AUTHKIT_USER_AGENT));
+        headers.put("Accept", List.of("*/*"));
         if (clientInfo != null && !clientInfo.isEmpty()) {
             headers.put("X-MMe-Client-Info", List.of(clientInfo));
         }
@@ -607,7 +665,7 @@ final class AppleGsaHttpClient {
                 "GET", uri, EndpointPolicy.APPLE_GSA, headers, null, null, MAX_BAG_BYTES);
              HttpResponse resp = transport.execute(req)) {
             if (resp.statusCode() != 200) {
-                throw new IOException("URL bag lookup failed with HTTP status " + resp.statusCode());
+                throw new HttpStatusException(resp.statusCode(), "urlBag");
             }
             byte[] body = resp.body();
             try {
@@ -755,7 +813,7 @@ final class AppleGsaHttpClient {
                 MAX_COMPANION_ANISETTE_BYTES);
              HttpResponse resp = transport.execute(req)) {
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
-                throw new IOException("Companion Anisette HTTP status " + resp.statusCode());
+                throw new HttpStatusException(resp.statusCode(), "companionAnisette");
             }
             byte[] body = resp.body();
             try {

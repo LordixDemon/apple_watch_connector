@@ -1576,11 +1576,18 @@ public final class OperationalWatchService extends Service implements Operationa
                         WatchAccountSyncCodec.SyncSnapshot::pair,
                         WatchAccountSyncCodec.SyncSnapshot::epoch);
                 BridgeIpcDispatcher.getInstance().observeWatchAccountSync(snapshot);
-                log("OPERATIONAL Watch account sync: rev=" + snapshot.revision()
-                        + " state=" + snapshot.state()
-                        + (snapshot.lastOperation() != null ? " op=" + snapshot.lastOperation() : "")
-                        + (snapshot.lastErrorReason() != null ? " error=" + snapshot.lastErrorReason() : "")
-                        + "; values logged=false.");
+                String summary = formatWatchAccountSyncLog(snapshot);
+                log("OPERATIONAL Watch account sync: " + summary);
+                try {
+                    if (snapshot.state() == WatchAccountSyncCodec.SyncState.FAILED
+                            || snapshot.lastErrorReason() != null) {
+                        android.util.Log.w("WatchAccountSync", summary);
+                    } else if (snapshot.state() == WatchAccountSyncCodec.SyncState.SYNCED
+                            || snapshot.state() == WatchAccountSyncCodec.SyncState.PROMPT_PENDING) {
+                        android.util.Log.i("WatchAccountSync", summary);
+                    }
+                } catch (RuntimeException ignored) {
+                }
             } catch (IllegalArgumentException invalid) {
                 log("OPERATIONAL Watch account sync IPC rejected; values logged=false.");
             }
@@ -1924,6 +1931,17 @@ public final class OperationalWatchService extends Service implements Operationa
         WatchAuthMaterialAwaiter.drainAndFailAll(pendingAuthMaterial, pendingAuthMaterial, reason);
     }
 
+    static String authMaterialErrorCodeForStage(BridgeCommandCodec.Stage stage) {
+        if (stage == null) {
+            return "ANISETTE_FAILED";
+        }
+        return switch (stage) {
+            case EXPIRED -> "ANISETTE_TIMEOUT";
+            case REJECTED -> "ANISETTE_BUSY";
+            default -> "ANISETTE_FAILED";
+        };
+    }
+
     private void operationStatus(BridgeCommandCodec.Status status) {
         if (status.stage() == BridgeCommandCodec.Stage.REJECTED
                 || status.stage() == BridgeCommandCodec.Stage.EXPIRED
@@ -1933,7 +1951,7 @@ public final class OperationalWatchService extends Service implements Operationa
                     pendingAuthMaterial,
                     pendingAuthMaterial,
                     status.id(),
-                    new IOException("Watch auth material request " + status.stage()));
+                    new IOException(authMaterialErrorCodeForStage(status.stage())));
         }
         main.post(() -> {
             if (!status.epoch().equals(transportEpoch)) return;
@@ -2023,6 +2041,27 @@ public final class OperationalWatchService extends Service implements Operationa
         sendBroadcast(new Intent(UI_EVENT).setPackage(getPackageName()).putExtra("entry", entry)
                 .putExtra("running", !stopping).putExtra("connected", connected));
     }
+    static String formatWatchAccountSyncLog(WatchAccountSyncCodec.SyncSnapshot snapshot) {
+        java.util.Objects.requireNonNull(snapshot, "snapshot");
+        StringBuilder out = new StringBuilder(128);
+        out.append("rev=").append(snapshot.revision())
+                .append(" state=").append(snapshot.state());
+        if (snapshot.lastOperation() != null) {
+            out.append(" op=").append(snapshot.lastOperation());
+        }
+        if (snapshot.lastErrorReason() != null) {
+            out.append(" error=").append(snapshot.lastErrorReason());
+        }
+        if (snapshot.lastErrorDomain() != null) {
+            out.append(" domain=").append(snapshot.lastErrorDomain());
+        }
+        if (snapshot.lastErrorCode() != null) {
+            out.append(" code=").append(snapshot.lastErrorCode());
+        }
+        out.append("; values logged=false.");
+        return out.toString();
+    }
+
     private static String text(Intent intent, String key, String fallback) {
         String value = intent.getStringExtra(key);
         return value == null ? fallback : value;

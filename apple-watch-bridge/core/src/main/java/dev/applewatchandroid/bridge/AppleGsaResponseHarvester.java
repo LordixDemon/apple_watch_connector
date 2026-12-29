@@ -113,7 +113,7 @@ final class AppleGsaResponseHarvester {
     // -------------------------------------------------------------------------
 
     static void extractVerifiedSpdInto(byte[] spdPlaintext, HarvestedData target) throws IOException {
-        Object parsedSpd = BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+        Object parsedSpd = BoundedXmlPlistParser.parseXmlOrBinaryPlistOrBareDict(
                 spdPlaintext,
                 AppleGsaSrpClient.MAX_SPD_BYTES,
                 AppleGsaProtocolSupport.MAX_PLIST_DEPTH,

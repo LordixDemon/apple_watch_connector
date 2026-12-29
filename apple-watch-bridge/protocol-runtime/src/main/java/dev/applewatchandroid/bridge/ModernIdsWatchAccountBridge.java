@@ -77,8 +77,8 @@ final class ModernIdsWatchAccountBridge {
             }
         }
         if (rejectedBusy) {
-            OPERATIONAL_REQUESTS.failed(msg.request);
             deliverAuthMaterial(reqId, ctx, false, "ANISETTE_BUSY", null, null);
+            OPERATIONAL_REQUESTS.failed(msg.request);
             log("WATCH AUTH MATERIAL rejected: pending limit reached; values logged=false.");
             return;
         }
@@ -275,7 +275,6 @@ final class ModernIdsWatchAccountBridge {
                 WatchAccountSession.AnisetteOutcome outcome =
                         acct.recordAnisetteReply(reply, nowElapsed, nowWall);
                 for (UUID reqId : outcome.completedRequestIds()) {
-                    OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, outcome.success(), nowElapsed);
                     PendingMaterialContext ctx = removePendingMaterial(reqId);
                     if (ctx != null) {
                         WatchAccountsInfoCodec.WatchAkDevice deviceCopy = null;
@@ -297,6 +296,7 @@ final class ModernIdsWatchAccountBridge {
                             }
                         }
                     }
+                    OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, outcome.success(), nowElapsed);
                 }
                 if (outcome.matched()) {
                     publishWatchAccounts();
@@ -308,11 +308,11 @@ final class ModernIdsWatchAccountBridge {
                 WatchAccountSession.AnisetteOutcome outcome =
                         acct.recordAnisetteMalformed(event.peerResponseIdentifier, nowWall);
                 for (UUID reqId : outcome.completedRequestIds()) {
-                    OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, false, nowElapsed);
                     PendingMaterialContext ctx = removePendingMaterial(reqId);
                     if (ctx != null) {
                         deliverAuthMaterial(reqId, ctx, false, "ANISETTE_MALFORMED", null, null);
                     }
+                    OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, false, nowElapsed);
                 }
                 if (outcome.matched()) {
                     publishWatchAccounts();
@@ -355,11 +355,11 @@ final class ModernIdsWatchAccountBridge {
             OPERATIONAL_REQUESTS.completeNssAccountsRequest(reqId, epoch, false, nowElapsed);
         }
         for (UUID reqId : outcome.timedOutAnisetteRequestIds()) {
-            OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, false, nowElapsed);
             PendingMaterialContext ctx = removePendingMaterial(reqId);
             if (ctx != null) {
                 deliverAuthMaterial(reqId, ctx, false, "ANISETTE_TIMEOUT", null, null);
             }
+            OPERATIONAL_REQUESTS.completeAnisetteRequest(reqId, epoch, false, nowElapsed);
         }
         if (outcome.snapshotChanged()) {
             publishWatchAccounts();

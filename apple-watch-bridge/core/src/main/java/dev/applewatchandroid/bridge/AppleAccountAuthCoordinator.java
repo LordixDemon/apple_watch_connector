@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -19,6 +20,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 
 /**
@@ -118,6 +120,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
     private final AppleGsaHttpClient.HttpTransport httpTransport;
     private final LongSupplier wallClockMs;
     private final SecureRandom random;
+    private final Consumer<String> diagnosticLogger;
     private final ExecutorService executor;
 
     private final Object stateLock = new Object();
@@ -143,7 +146,23 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 statusListener,
                 AppleGsaHttpClient.defaultTransport(),
                 System::currentTimeMillis,
-                new SecureRandom());
+                new SecureRandom(),
+                null);
+    }
+
+    AppleAccountAuthCoordinator(
+            VaultBackend vault,
+            WatchMaterialProvider watchMaterialProvider,
+            StatusListener statusListener,
+            Consumer<String> diagnosticLogger) {
+        this(
+                vault,
+                watchMaterialProvider,
+                statusListener,
+                AppleGsaHttpClient.defaultTransport(),
+                System::currentTimeMillis,
+                new SecureRandom(),
+                diagnosticLogger);
     }
 
     AppleAccountAuthCoordinator(
@@ -153,6 +172,24 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             AppleGsaHttpClient.HttpTransport httpTransport,
             LongSupplier wallClockMs,
             SecureRandom random) {
+        this(
+                vault,
+                watchMaterialProvider,
+                statusListener,
+                httpTransport,
+                wallClockMs,
+                random,
+                null);
+    }
+
+    AppleAccountAuthCoordinator(
+            VaultBackend vault,
+            WatchMaterialProvider watchMaterialProvider,
+            StatusListener statusListener,
+            AppleGsaHttpClient.HttpTransport httpTransport,
+            LongSupplier wallClockMs,
+            SecureRandom random,
+            Consumer<String> diagnosticLogger) {
         this.vault = Objects.requireNonNull(vault, "VaultBackend is required");
         this.watchMaterialProvider = Objects.requireNonNull(
                 watchMaterialProvider, "WatchMaterialProvider is required");
@@ -160,6 +197,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         this.httpTransport = httpTransport == null ? AppleGsaHttpClient.defaultTransport() : httpTransport;
         this.wallClockMs = wallClockMs == null ? System::currentTimeMillis : wallClockMs;
         this.random = random == null ? new SecureRandom() : random;
+        this.diagnosticLogger = diagnosticLogger;
         this.executor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "apple-account-auth");
             t.setDaemon(true);
@@ -195,6 +233,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             summary = vault.loadSummary();
         } catch (Exception failure) {
             loadFailed = true;
+            logDiagnostic("refreshFromVault", "VAULT_UNAVAILABLE", failure, null, null, null);
         }
         AppleAccountAuthStatusCodec.Snapshot next;
         synchronized (stateLock) {
@@ -404,17 +443,22 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 finalizeAuthenticatedSession(gen, session, companionUrlUtf8);
             }
         } catch (AppleGsaAuthSession.AuthException authError) {
+            logDiagnostic("beginSignIn", authError.errorCode().name(), authError,
+                    authError.httpStatusCode(), authError.appleErrorCode(), null,
+                    mode, session != null ? session.lastDiagnosticPhase() : null);
             publishAuthErrorIfCurrent(
                     gen,
                     authError.errorCode().name(),
                     authError.appleErrorCode(),
                     true);
         } catch (IOException ioError) {
-            String errCode = mode == AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT
-                    ? mapWatchOrNetworkError(ioError)
-                    : "NETWORK_ERROR";
+            String errCode = mapSessionIoError(mode, ioError);
+            logDiagnostic("beginSignIn", errCode, ioError, null, null, null,
+                    mode, session != null ? session.lastDiagnosticPhase() : null);
             publishAuthErrorIfCurrent(gen, errCode, null, true);
         } catch (Exception unexpected) {
+            logDiagnostic("beginSignIn", "AUTH_FAILED", unexpected, null, null, null,
+                    mode, session != null ? session.lastDiagnosticPhase() : null);
             publishAuthErrorIfCurrent(gen, "AUTH_FAILED", null, true);
         } finally {
             BridgeCodecSupport.wipe(appleIdUtf8);
@@ -453,7 +497,8 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             if (existing != null) {
                 localDeviceUuidUtf8 = existing.localDeviceUuidUtf8();
             }
-        } catch (Exception ignored) {
+        } catch (Exception loadFailure) {
+            logDiagnostic("loadLocalDeviceUuid", "VAULT_UNAVAILABLE", loadFailure, null, null, null);
             localDeviceUuidUtf8 = null;
         }
         if (localDeviceUuidUtf8 == null || localDeviceUuidUtf8.length == 0) {
@@ -477,7 +522,10 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                         null,
                         null);
             } catch (IOException watchError) {
-                return new ResolvedAnisetteSources(null, null, null, mapWatchMaterialError(watchError));
+                String errCode = mapWatchMaterialError(watchError);
+                logDiagnostic("resolveAnisetteSources", errCode, watchError, null, null, null,
+                        mode, null);
+                return new ResolvedAnisetteSources(null, null, null, errCode);
             }
         }
         AppleGsaAuthSession.AnisetteSource companionSource = () -> {
@@ -490,7 +538,10 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         if (watchMaterialProvider.isWatchConnected()) {
             try {
                 watchDevice = watchMaterialProvider.fetchWatchAkDevice(WATCH_PROXIED_BEST_EFFORT_TIMEOUT_MS);
-            } catch (IOException ignored) {
+            } catch (IOException watchError) {
+                logDiagnostic("resolveAnisetteSources_watchAkDevice",
+                        mapWatchMaterialError(watchError), watchError, null, null, null,
+                        mode, null);
                 watchDevice = null;
             }
         }
@@ -501,7 +552,10 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                     try {
                         return watchMaterialProvider.fetchFreshWatchAnisette(
                                 WATCH_PROXIED_BEST_EFFORT_TIMEOUT_MS);
-                    } catch (IOException ignored) {
+                    } catch (IOException watchError) {
+                        logDiagnostic("resolveAnisetteSources_watchAnisette",
+                                mapWatchMaterialError(watchError), watchError, null, null, null,
+                                mode, null);
                         return null;
                     }
                 };
@@ -535,8 +589,21 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                     session.triggerTrustedDeviceChallenge();
             challengeSent = true;
             mappedPhones = mapTrustedPhones(rawPhones);
-        } catch (IOException | RuntimeException ignored) {
-            // User can still submit code or manually retry trigger/SMS.
+        } catch (AppleGsaAuthSession.AuthException authError) {
+            logDiagnostic("autoTriggerTwoFactor", authError.errorCode().name(), authError,
+                    authError.httpStatusCode(), authError.appleErrorCode(), null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
+        } catch (IOException ioError) {
+            String errCode = mapSessionIoError(session.anisetteMode(), ioError);
+            logDiagnostic("autoTriggerTwoFactor", errCode, ioError, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
+        } catch (RuntimeException unexpected) {
+            logDiagnostic("autoTriggerTwoFactor", "TWO_FACTOR_CHALLENGE_FAILED", unexpected,
+                    null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         }
         AppleAccountAuthStatusCodec.Snapshot awaitingUpdated;
         synchronized (stateLock) {
@@ -631,10 +698,20 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (AppleGsaAuthSession.AuthException authError) {
             errorCode = authError.errorCode().name();
             serverErrorCode = authError.appleErrorCode();
+            logDiagnostic("triggerTwoFactor", errorCode, authError,
+                    authError.httpStatusCode(), serverErrorCode, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         } catch (IOException ioError) {
-            errorCode = "NETWORK_ERROR";
+            errorCode = mapSessionIoError(session.anisetteMode(), ioError);
+            logDiagnostic("triggerTwoFactor", errorCode, ioError, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         } catch (Exception unexpected) {
             errorCode = "TWO_FACTOR_CHALLENGE_FAILED";
+            logDiagnostic("triggerTwoFactor", errorCode, unexpected, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         }
         publishAwaitingTwoFactorOutcome(gen, sent, phones, errorCode, serverErrorCode);
     }
@@ -661,10 +738,20 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         } catch (AppleGsaAuthSession.AuthException authError) {
             errorCode = authError.errorCode().name();
             serverErrorCode = authError.appleErrorCode();
+            logDiagnostic("requestSmsCode", errorCode, authError,
+                    authError.httpStatusCode(), serverErrorCode, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         } catch (IOException ioError) {
-            errorCode = "NETWORK_ERROR";
+            errorCode = mapSessionIoError(session.anisetteMode(), ioError);
+            logDiagnostic("requestSmsCode", errorCode, ioError, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         } catch (Exception unexpected) {
             errorCode = "SMS_REQUEST_FAILED";
+            logDiagnostic("requestSmsCode", errorCode, unexpected, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
         }
         publishAwaitingTwoFactorOutcome(gen, false, null, errorCode, serverErrorCode);
     }
@@ -749,6 +836,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             byte[] codeUtf8,
             byte[] companionUrlUtf8) {
         char[] codeChars = null;
+        String diagStage = smsMode ? "submitSmsCode" : "submitTwoFactorCode";
         try {
             if (!isCurrentGeneration(gen)) {
                 return;
@@ -767,6 +855,10 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             }
             finalizeAuthenticatedSession(gen, session, companionUrlUtf8);
         } catch (AppleGsaAuthSession.AuthException authError) {
+            logDiagnostic(diagStage, authError.errorCode().name(), authError,
+                    authError.httpStatusCode(), authError.appleErrorCode(), null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
             boolean retryableCode =
                     authError.errorCode() == AppleGsaAuthSession.AuthErrorCode.INVALID_SECOND_FACTOR_CODE
                             || Long.valueOf(-21669L).equals(authError.appleErrorCode())
@@ -779,8 +871,15 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                         gen, authError.errorCode().name(), authError.appleErrorCode(), true);
             }
         } catch (IOException ioError) {
-            publishAuthErrorIfCurrent(gen, "NETWORK_ERROR", null, true);
+            String errCode = mapSessionIoError(session.anisetteMode(), ioError);
+            logDiagnostic(diagStage, errCode, ioError, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
+            publishAuthErrorIfCurrent(gen, errCode, null, true);
         } catch (Exception unexpected) {
+            logDiagnostic(diagStage, "TWO_FACTOR_VERIFY_FAILED", unexpected, null, null, null,
+                    session.anisetteMode(), session.lastDiagnosticPhase(),
+                    session.secondaryActionDiagnosticTag());
             publishAuthErrorIfCurrent(gen, "TWO_FACTOR_VERIFY_FAILED", null, true);
         } finally {
             BridgeCodecSupport.wipe(codeUtf8);
@@ -822,8 +921,17 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 }
                 try {
                     session.fetchAppTokens(List.of(wanted[i]));
-                } catch (IOException | RuntimeException ignored) {
-                    // Isolated per-token: one rejected appId never blocks other tokens or vault save.
+                } catch (AppleGsaAuthSession.AuthException authError) {
+                    logDiagnostic("fetchAppTokens", authError.errorCode().name(), authError,
+                            authError.httpStatusCode(), authError.appleErrorCode(), wanted[i],
+                            session.anisetteMode(), session.lastDiagnosticPhase());
+                } catch (IOException ioError) {
+                    String errCode = mapSessionIoError(session.anisetteMode(), ioError);
+                    logDiagnostic("fetchAppTokens", errCode, ioError, null, null, wanted[i],
+                            session.anisetteMode(), session.lastDiagnosticPhase());
+                } catch (RuntimeException unexpected) {
+                    logDiagnostic("fetchAppTokens", "APP_TOKEN_FAILED", unexpected, null, null, wanted[i],
+                            session.anisetteMode(), session.lastDiagnosticPhase());
                 }
             }
         }
@@ -842,6 +950,8 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             vault.save(record);
             savedSummary = new VaultSummary(record.sanitizedStatus(), record.hasCompanionAnisetteUrl());
         } catch (Exception saveFailure) {
+            logDiagnostic("saveVault", "VAULT_SAVE_FAILED", saveFailure, null, null, null,
+                    session.anisetteMode(), null);
             publishAuthErrorIfCurrent(gen, "VAULT_SAVE_FAILED", null, true);
             return;
         }
@@ -933,8 +1043,9 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             if (beforeVaultClearHook != null) {
                 try {
                     beforeVaultClearHook.run();
-                } catch (RuntimeException ignored) {
-                    // Unconditionally proceed to vault clear even if hook fails.
+                } catch (RuntimeException hookFailure) {
+                    logDiagnostic("signOutBeforeHook", "SIGN_OUT_HOOK_FAILED", hookFailure,
+                            null, null, null);
                 }
             }
         } finally {
@@ -942,12 +1053,14 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 vault.clear();
             } catch (Exception failure) {
                 clearError = "VAULT_CLEAR_FAILED";
+                logDiagnostic("signOut", clearError, failure, null, null, null);
             } finally {
                 if (afterVaultClearHook != null) {
                     try {
                         afterVaultClearHook.run();
-                    } catch (RuntimeException ignored) {
-                        // Never suppress status publication if post-clear hook fails.
+                    } catch (RuntimeException hookFailure) {
+                        logDiagnostic("signOutAfterHook", "SIGN_OUT_HOOK_FAILED", hookFailure,
+                                null, null, null);
                     }
                 }
             }
@@ -1326,17 +1439,31 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         return mapWatchErrorOrDefault(error, "NETWORK_ERROR");
     }
 
+    private static String mapSessionIoError(
+            AppleGsaAuthSession.AnisetteMode mode, IOException error) {
+        return mode == AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT
+                ? mapWatchOrNetworkError(error)
+                : "NETWORK_ERROR";
+    }
+
     private static String mapWatchErrorOrDefault(IOException error, String fallback) {
         String msg = error.getMessage();
-        if (msg != null && ("WATCH_NOT_CONNECTED".equals(msg)
-                || "ANISETTE_TIMEOUT".equals(msg)
-                || "ANISETTE_FAILED".equals(msg)
-                || "ANISETTE_BUSY".equals(msg)
-                || "ANISETTE_MALFORMED".equals(msg)
-                || "SESSION_RESET".equals(msg))) {
-            return msg;
+        if (msg == null) {
+            return fallback;
         }
-        return fallback;
+        return switch (msg) {
+            case "WATCH_NOT_CONNECTED",
+                    "WATCH_ANISETTE_UNAVAILABLE",
+                    "ANISETTE_TIMEOUT",
+                    "ANISETTE_FAILED",
+                    "ANISETTE_BUSY",
+                    "ANISETTE_MALFORMED",
+                    "SESSION_RESET" -> msg;
+            case "ANISETTE_SEND_FAILED",
+                    "Watch Anisette source returned empty data",
+                    "Watch Anisette source returned destroyed data" -> "ANISETTE_FAILED";
+            default -> fallback;
+        };
     }
 
     private long clampedNowMs() {
@@ -1351,5 +1478,340 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 // Never allow listener exceptions to break coordinator state transitions.
             }
         }
+    }
+
+    private void logDiagnostic(
+            String stage,
+            String errorCode,
+            Throwable error,
+            Integer httpStatus,
+            Long appleEc,
+            String tokenName) {
+        logDiagnostic(stage, errorCode, error, httpStatus, appleEc, tokenName, null, null, null);
+    }
+
+    private void logDiagnostic(
+            String stage,
+            String errorCode,
+            Throwable error,
+            Integer httpStatus,
+            Long appleEc,
+            String tokenName,
+            AppleGsaAuthSession.AnisetteMode mode,
+            AppleGsaAuthSession.DiagnosticPhase phase) {
+        logDiagnostic(stage, errorCode, error, httpStatus, appleEc, tokenName, mode, phase, null);
+    }
+
+    private void logDiagnostic(
+            String stage,
+            String errorCode,
+            Throwable error,
+            Integer httpStatus,
+            Long appleEc,
+            String tokenName,
+            AppleGsaAuthSession.AnisetteMode mode,
+            AppleGsaAuthSession.DiagnosticPhase phase,
+            String secondaryActionTag) {
+        if (diagnosticLogger == null) {
+            return;
+        }
+        String safeStage = sanitizeDiagToken(stage);
+        String safeCode = sanitizeDiagToken(errorCode);
+        Integer resolvedHttpStatus = httpStatus;
+        Long resolvedAppleEc = appleEc;
+        String endpoint = null;
+        String causeName = null;
+        String rootCauseName = null;
+        String safeReason = null;
+        if (error != null) {
+            causeName = safeExceptionClassName(error);
+            if (error instanceof AppleGsaHttpClient.HttpStatusException hse) {
+                if (resolvedHttpStatus == null) {
+                    resolvedHttpStatus = Integer.valueOf(hse.statusCode());
+                }
+                endpoint = hse.endpointTag();
+            } else if (error instanceof AppleGsaAuthSession.AuthException ae) {
+                if (resolvedHttpStatus == null) {
+                    resolvedHttpStatus = ae.httpStatusCode();
+                }
+                if (resolvedAppleEc == null) {
+                    resolvedAppleEc = ae.appleErrorCode();
+                }
+            }
+            Throwable cur = error;
+            for (int depth = 0; depth < 4; depth++) {
+                Throwable next = cur.getCause();
+                if (next == null || next == cur) {
+                    break;
+                }
+                cur = next;
+                if (cur instanceof AppleGsaHttpClient.HttpStatusException hse) {
+                    if (resolvedHttpStatus == null) {
+                        resolvedHttpStatus = Integer.valueOf(hse.statusCode());
+                    }
+                    if (endpoint == null) {
+                        endpoint = hse.endpointTag();
+                    }
+                }
+            }
+            String leafName = safeExceptionClassName(cur);
+            if (!leafName.equals(causeName)) {
+                rootCauseName = leafName;
+            }
+            safeReason = classifySafeIoReason(error);
+        }
+
+        // Strictly zero-secret structured metadata: NEVER log error.getMessage(), URLs, emails,
+        // passwords, 2FA codes, or token values.
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("stage=").append(safeStage)
+                .append(" error=").append(safeCode);
+        if (mode != null) {
+            sb.append(" mode=").append(mode.name());
+        }
+        if (phase != null) {
+            sb.append(" phase=").append(phase.name());
+        }
+        if (causeName != null) {
+            sb.append(" cause=").append(causeName);
+        }
+        if (rootCauseName != null) {
+            sb.append(" rootCause=").append(rootCauseName);
+        }
+        if (safeReason != null) {
+            sb.append(" reason=").append(safeReason);
+        }
+        if (endpoint != null && !endpoint.isEmpty()) {
+            sb.append(" endpoint=").append(sanitizeDiagToken(endpoint));
+        }
+        if (resolvedHttpStatus != null) {
+            sb.append(" httpStatus=").append(resolvedHttpStatus.intValue());
+        }
+        if (resolvedAppleEc != null) {
+            sb.append(" appleEc=").append(resolvedAppleEc.longValue());
+        }
+        if (tokenName != null && !tokenName.isEmpty()) {
+            sb.append(" token=").append(sanitizeDiagToken(tokenName));
+        }
+        String safeAuTag = allowlistedSecondaryActionTag(secondaryActionTag);
+        if (safeAuTag != null) {
+            sb.append(" au=").append(safeAuTag);
+        }
+        sb.append("; values logged=false.");
+        try {
+            diagnosticLogger.accept(sb.toString());
+        } catch (RuntimeException ignored) {
+            // Never allow diagnostic logger failures to affect auth state transitions.
+        }
+    }
+
+    /**
+     * Maps known OkHttp, JDK, plist/JSON parser, URI policy, and Anisette I/O failures to a
+     * closed allowlist of compile-time constant diagnostic tokens. Never returns or copies any
+     * part of {@code error.getMessage()}.
+     */
+    static String classifySafeIoReason(Throwable error) {
+        if (error == null
+                || error instanceof AppleGsaAuthSession.AuthException
+                || error instanceof AppleGsaHttpClient.HttpStatusException) {
+            return null;
+        }
+        IdentityHashMap<Throwable, Boolean> seen = new IdentityHashMap<>(6);
+        Throwable cur = error;
+        for (int depth = 0; depth <= 4 && cur != null; depth++) {
+            if (seen.put(cur, Boolean.TRUE) != null) {
+                break;
+            }
+            if (!(cur instanceof AppleGsaAuthSession.AuthException)
+                    && !(cur instanceof AppleGsaHttpClient.HttpStatusException)) {
+                String msg = cur.getMessage();
+                if (msg != null && !msg.isEmpty()) {
+                    if (isCanonicalWatchMaterialCode(msg)) {
+                        return null;
+                    }
+                    String token = classifySafeIoMessage(msg);
+                    if (token != null) {
+                        return token;
+                    }
+                }
+            }
+            cur = cur.getCause();
+        }
+        return null;
+    }
+
+    private static boolean isCanonicalWatchMaterialCode(String msg) {
+        return switch (msg) {
+            case "WATCH_NOT_CONNECTED",
+                    "WATCH_ANISETTE_UNAVAILABLE",
+                    "ANISETTE_TIMEOUT",
+                    "ANISETTE_FAILED",
+                    "ANISETTE_BUSY",
+                    "ANISETTE_MALFORMED",
+                    "SESSION_RESET" -> true;
+            default -> false;
+        };
+    }
+
+    private static String classifySafeIoMessage(String msg) {
+        // Watch Anisette send failure distinguished from Watch reply failure.
+        if ("ANISETTE_SEND_FAILED".equals(msg)) {
+            return "watch_anisette_send_failed";
+        }
+
+        // OkHttp / JDK transport error strings.
+        if ("Canceled".equals(msg)) {
+            return "canceled";
+        }
+        if (msg.startsWith("Connection reset")) {
+            return "connection_reset";
+        }
+        if (msg.startsWith("Broken pipe")) {
+            return "broken_pipe";
+        }
+        String lower = msg.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("unexpected end of stream")) {
+            return "unexpected_eof";
+        }
+        if (lower.startsWith("stream was reset:")) {
+            return "http2_stream_reset";
+        }
+        if ("timeout".equals(lower)
+                || "read timed out".equals(lower)
+                || "connect timed out".equals(lower)) {
+            return "timeout";
+        }
+
+        // BoundedXmlPlistParser messages.
+        if ("Invalid plist size".equals(msg) || "Invalid XML plist size".equals(msg)) {
+            return "plist_invalid_size";
+        }
+        if ("Expected non-empty <plist> root element".equals(msg)
+                || "Expected non-empty <plist> or <dict> root element".equals(msg)) {
+            return "plist_non_plist_root";
+        }
+        if ("Expected XML start tag".equals(msg)) {
+            return "plist_not_xml";
+        }
+        if ("Unexpected EOF in XML plist".equals(msg)) {
+            return "plist_unexpected_eof";
+        }
+        if ("Invalid binary plist".equals(msg)) {
+            return "plist_invalid_binary";
+        }
+        if ("Buffer exceeds maximum byte limit".equals(msg)) {
+            return "response_too_large";
+        }
+        if ("XML plist nesting limit exceeded".equals(msg)
+                || "XML plist node limit exceeded".equals(msg)
+                || "Binary plist nesting limit exceeded".equals(msg)) {
+            return "plist_limit_exceeded";
+        }
+        if ("Empty XML start tag".equals(msg)
+                || "Binary plist contains collection cycle".equals(msg)
+                || "Non-finite plist real".equals(msg)
+                || msg.startsWith("Unterminated XML")
+                || msg.startsWith("Unterminated DOCTYPE")
+                || msg.startsWith("Unterminated CDATA")
+                || msg.startsWith("Unterminated closing tag </")
+                || msg.startsWith("Missing closing tag </")
+                || msg.startsWith("Mismatched closing tag </")
+                || msg.startsWith("Expected closing tag </")
+                || msg.startsWith("Expected <key> in plist")
+                || msg.startsWith("Unsupported XML plist tag:")
+                || msg.startsWith("Unexpected trailing content after </plist>")
+                || msg.startsWith("Unexpected trailing content after </dict>")
+                || msg.startsWith("Unexpected nested tag inside")
+                || msg.startsWith("Internal DTD subset is not permitted")
+                || msg.startsWith("Invalid plist ")) {
+            return "plist_malformed";
+        }
+
+        // AppleGsaHttpClient / AppleGsaAuthSession URI policy, URL bag, JSON, and Anisette errors.
+        if ("Blocked non-allowlisted Apple GSA URI".equals(msg)
+                || "Blocked non-public GSA host".equals(msg)
+                || "Invalid URL bag lookup URI".equals(msg)
+                || "Invalid URL in GSA bag for critical key".equals(msg)
+                || "Blocked non-Apple URL in GSA bag for critical key".equals(msg)) {
+            return "uri_policy_blocked";
+        }
+        if ("Blocked non-public companion Anisette URI".equals(msg)
+                || "Blocked companion Anisette URI".equals(msg)) {
+            return "companion_uri_blocked";
+        }
+        if ("URL bag plist root is not a dictionary".equals(msg)
+                || "URL bag plist is missing urls dictionary".equals(msg)) {
+            return "url_bag_malformed";
+        }
+        if ("Invalid JSON response size".equals(msg)
+                || "JSON response exceeds size bound".equals(msg)
+                || "Invalid JSON response".equals(msg)) {
+            return "json_invalid";
+        }
+        if ("Companion Anisette JSON root is not an object".equals(msg)
+                || "Invalid companion Anisette client info".equals(msg)
+                || "Missing or invalid companion Anisette field".equals(msg)
+                || "Companion Anisette field exceeds size bound".equals(msg)
+                || "Invalid optional companion Anisette field".equals(msg)
+                || "Optional companion Anisette field exceeds size bound".equals(msg)
+                || "Empty X-Apple-I-MD-RINFO".equals(msg)
+                || "Invalid unsigned X-Apple-I-MD-RINFO".equals(msg)
+                || "Invalid or imprecise numeric X-Apple-I-MD-RINFO".equals(msg)
+                || "Missing X-Apple-I-MD-RINFO".equals(msg)) {
+            return "companion_anisette_malformed";
+        }
+        if ("Failed to encode peer leaf certificate".equals(msg)) {
+            return "leaf_cert_encode_failed";
+        }
+        if ("Watch Anisette source returned empty data".equals(msg)) {
+            return "watch_anisette_empty";
+        }
+        if ("Watch Anisette source returned destroyed data".equals(msg)) {
+            return "watch_anisette_destroyed";
+        }
+        if ("Companion Anisette source returned empty data".equals(msg)) {
+            return "companion_anisette_empty";
+        }
+        return null;
+    }
+
+    static String allowlistedSecondaryActionTag(String tag) {
+        if (tag == null) {
+            return null;
+        }
+        return switch (tag) {
+            case "trustedDeviceSecondaryAuth", "secondaryAuth", "other", "absent" -> tag;
+            default -> null;
+        };
+    }
+
+    private static String safeExceptionClassName(Throwable t) {
+        if (t == null) {
+            return "Unknown";
+        }
+        String simple = t.getClass().getSimpleName();
+        if (simple == null || simple.isEmpty()) {
+            Class<?> sup = t.getClass().getSuperclass();
+            simple = sup != null ? sup.getSimpleName() : "Throwable";
+        }
+        return sanitizeDiagToken(simple);
+    }
+
+    private static String sanitizeDiagToken(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "unknown";
+        }
+        int len = Math.min(raw.length(), 64);
+        StringBuilder sb = new StringBuilder(len);
+        for (int i = 0; i < len; i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '_' || c == '-' || c == '.') {
+                sb.append(c);
+            }
+        }
+        return sb.length() == 0 ? "unknown" : sb.toString();
     }
 }

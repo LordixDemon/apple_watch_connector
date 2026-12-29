@@ -477,21 +477,37 @@ public final class AppleGsaPhaseA2Test {
         assertNull(bagV2.resolveKey("harmlessOther"));
         assertTrue(bagV2.wasKeyRejected("harmlessOther"));
 
-        // v1 string format
+        // v1 string format: trustedDevicesUrl() MUST resolve "trustedDeviceSecondaryAuth"
+        // and ignore "trustedDevices" (which in Apple's real bag points to the account-management page).
         byte[] v1 = BoundedXmlPlistParser.encodeXmlPlist(
                 Map.of("urls", Map.of(
                         "gsService", "https://gsas.apple.com/grandslam/GsService2",
-                        "trustedDevices", "https://gsa.apple.com/auth/verify/trusteddevice")),
+                        "trustedDeviceSecondaryAuth", "https://gsas.apple.com/auth/verify/trusteddevice",
+                        "trustedDevices", "https://gsa.apple.com/appleid/account/manage/security/devices")),
                 8192, 8, 64);
         AppleGsaHttpClient.UrlBag bagV1 = AppleGsaHttpClient.parseUrlBag(v1);
         assertEquals(URI.create("https://gsas.apple.com/grandslam/GsService2"), bagV1.gsServiceUrl());
-        assertEquals(URI.create("https://gsa.apple.com/auth/verify/trusteddevice"), bagV1.trustedDevicesUrl());
+        assertEquals(URI.create("https://gsas.apple.com/auth/verify/trusteddevice"), bagV1.trustedDevicesUrl());
 
-        // Poisoned critical GSA key must throw IOException (fail closed).
+        // Bag containing only "trustedDevices" (no "trustedDeviceSecondaryAuth") falls back to default,
+        // never returning the "trustedDevices" management URL.
+        byte[] onlyTrustedDevices = BoundedXmlPlistParser.encodeXmlPlist(
+                Map.of("urls", Map.of(
+                        "trustedDevices", "https://gsa.apple.com/appleid/account/manage/security/devices")),
+                8192, 8, 64);
+        AppleGsaHttpClient.UrlBag bagOnlyLegacy = AppleGsaHttpClient.parseUrlBag(onlyTrustedDevices);
+        assertEquals(AppleGsaHttpClient.DEFAULT_TRUSTED_DEVICES_URI, bagOnlyLegacy.trustedDevicesUrl());
+
+        // Poisoned critical GSA keys must throw IOException (fail closed).
         byte[] poisoned = BoundedXmlPlistParser.encodeXmlPlist(
                 Map.of("urls", Map.of("gsService", Map.of("url", "https://evil.com/grandslam/GsService2"))),
                 8192, 8, 64);
         assertThrows(IOException.class, () -> AppleGsaHttpClient.parseUrlBag(poisoned));
+        byte[] poisonedSecondary = BoundedXmlPlistParser.encodeXmlPlist(
+                Map.of("urls", Map.of("trustedDeviceSecondaryAuth",
+                        Map.of("url", "https://evil.com/auth/verify/trusteddevice"))),
+                8192, 8, 64);
+        assertThrows(IOException.class, () -> AppleGsaHttpClient.parseUrlBag(poisonedSecondary));
     }
 
     // -------------------------------------------------------------------------
@@ -548,6 +564,9 @@ public final class AppleGsaPhaseA2Test {
             assertEquals(AppleGsaAuthSession.State.AWAITING_SECOND_FACTOR, session.state());
 
             // Verify binary-verified headers & cpd sent on Neg1/Neg2.
+            assertEquals(AppleGsaHttpClient.APPLE_AUTHKIT_USER_AGENT,
+                    backend.lastInitHeaders.get("User-Agent").get(0));
+            assertFalse("cpd must NOT contain User-Agent", backend.lastInitCpd.containsKey("User-Agent"));
             assertEquals("en_US", backend.lastInitHeaders.get("X-Apple-I-Locale").get(0));
             assertNull(backend.lastInitHeaders.get("X-Apple-Locale"));
             assertEquals(expectedMdLuUpper, backend.lastInitHeaders.get("X-Apple-I-MD-LU").get(0));
@@ -593,6 +612,9 @@ public final class AppleGsaPhaseA2Test {
             AppleGsaAuthSession.AuthOutcome.Authenticated authed =
                     session.submitTrustedDeviceCode("654321".toCharArray());
             assertEquals("POST", backend.lastValidateMethod);
+            assertEquals("*/*", backend.lastValidateHeaders.get("Accept").get(0));
+            assertEquals(AppleGsaHttpClient.APPLE_AUTHKIT_USER_AGENT,
+                    backend.lastValidateHeaders.get("User-Agent").get(0));
             assertEquals("cont-token-alpha", backend.lastValidateHeaders.get("X-Apple-I-Cont-Token").get(0));
             assertEquals("idms-blob-from-spd", backend.lastValidateIdmsData);
             assertEquals(completeCallsBefore2fa, backend.completeCalls.get());
@@ -1696,7 +1718,7 @@ public final class AppleGsaPhaseA2Test {
                                 "gsService", Map.of("url", "https://gsa.apple.com/grandslam/GsService2"),
                                 "validateCode", Map.of("url", "https://gsa.apple.com/grandslam/GsService2/validate"),
                                 "secondaryAuth", Map.of("url", "https://gsa.apple.com/auth"),
-                                "trustedDevices", Map.of("url", "https://gsa.apple.com/auth/verify/trusteddevice"))),
+                                "trustedDeviceSecondaryAuth", Map.of("url", "https://gsa.apple.com/auth/verify/trusteddevice"))),
                         16 * 1024, 8, 128);
                 return new AppleGsaHttpClient.HttpResponse(200, Map.of(), bag, leafCertHash);
             }
