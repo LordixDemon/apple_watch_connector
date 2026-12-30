@@ -82,19 +82,27 @@ final class DesktopAppleAccountAuthController
     private final Map<UUID, CompletableFuture<MaterialResult>> pendingMaterial = new HashMap<>();
 
     DesktopAppleAccountAuthController(DesktopSecretStore secrets) {
-        this(secrets, null, null);
+        this(secrets, null, null, DesktopAppleAccountAuthController::defaultDiagnosticLog);
     }
 
     DesktopAppleAccountAuthController(
             DesktopSecretStore secrets,
             BlockingQueue<ProtocolHost.OutboundAppMessage> outbound) {
-        this(secrets, outbound, null);
+        this(secrets, outbound, null, DesktopAppleAccountAuthController::defaultDiagnosticLog);
     }
 
     DesktopAppleAccountAuthController(
             DesktopSecretStore secrets,
             BlockingQueue<ProtocolHost.OutboundAppMessage> outbound,
             AppleGsaHttpClient.HttpTransport testTransport) {
+        this(secrets, outbound, testTransport, DesktopAppleAccountAuthController::defaultDiagnosticLog);
+    }
+
+    DesktopAppleAccountAuthController(
+            DesktopSecretStore secrets,
+            BlockingQueue<ProtocolHost.OutboundAppMessage> outbound,
+            AppleGsaHttpClient.HttpTransport testTransport,
+            java.util.function.Consumer<String> diagnosticLogger) {
         if (secrets == null) {
             throw new IllegalArgumentException("DesktopSecretStore is required");
         }
@@ -146,12 +154,27 @@ final class DesktopAppleAccountAuthController
                     }
                 };
 
+        java.util.function.Consumer<String> effectiveLogger = diagnosticLogger != null
+                ? diagnosticLogger
+                : DesktopAppleAccountAuthController::defaultDiagnosticLog;
         this.coordinator = testTransport != null
                 ? new AppleAccountAuthCoordinator(
                         vaultBackend, watchProvider, this::emitStatusSnapshot,
-                        testTransport, System::currentTimeMillis, new java.security.SecureRandom())
+                        testTransport, System::currentTimeMillis, new java.security.SecureRandom(),
+                        effectiveLogger)
                 : new AppleAccountAuthCoordinator(
-                        vaultBackend, watchProvider, this::emitStatusSnapshot);
+                        vaultBackend, watchProvider, this::emitStatusSnapshot,
+                        effectiveLogger);
+    }
+
+    private static void defaultDiagnosticLog(String line) {
+        if (line != null && !line.isEmpty()) {
+            try {
+                ProtocolHost.log("APPLE ACCOUNT AUTH: " + line);
+            } catch (RuntimeException ignored) {
+                // Never disrupt authentication flow if logging fails.
+            }
+        }
     }
 
     void publishInitialStatus() {

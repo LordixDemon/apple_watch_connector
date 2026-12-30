@@ -2089,6 +2089,9 @@ public final class OperationalWatchService extends Service implements Operationa
         if (snapshot.lastErrorCode() != null) {
             out.append(" code=").append(snapshot.lastErrorCode());
         }
+        if (snapshot.lastErrorChain() != null) {
+            out.append(" underlying=").append(snapshot.lastErrorChain());
+        }
         out.append("; values logged=false.");
         return out.toString();
     }

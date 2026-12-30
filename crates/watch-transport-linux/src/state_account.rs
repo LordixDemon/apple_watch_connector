@@ -23,6 +23,7 @@ const MAX_ACCOUNT_TYPE_LEN: usize = 128;
 const MAX_TOKEN_NAME_LEN: usize = 128;
 const MAX_ERROR_DOMAIN_LEN: usize = 128;
 const MAX_ERROR_CODE_LEN: usize = 64;
+const MAX_ERROR_CHAIN_LEN: usize = 256;
 const MAX_AUTH_ERROR_CODE_LEN: usize = 48;
 const MAX_TRUSTED_PHONE_TEXT_CHARS: usize = 64;
 
@@ -94,7 +95,7 @@ const WATCH_ACCOUNT_SYNC_STATES: [&str; 5] = [
     "PROMPT_PENDING",
 ];
 
-const WATCH_ACCOUNT_SYNC_SNAPSHOT_KEYS: [&str; 17] = [
+const WATCH_ACCOUNT_SYNC_SNAPSHOT_KEYS: [&str; 18] = [
     "version",
     "pair",
     "epoch",
@@ -108,6 +109,7 @@ const WATCH_ACCOUNT_SYNC_SNAPSHOT_KEYS: [&str; 17] = [
     "lastErrorDomain",
     "lastErrorCode",
     "lastErrorReason",
+    "lastErrorChain",
     "pendingPromptIdn",
     "pendingPromptAccountType",
     "pendingPromptObservedAtMs",
@@ -144,6 +146,20 @@ fn valid_error_domain(value: &str) -> bool {
         && value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_error_chain(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || bytes.len() > MAX_ERROR_CHAIN_LEN {
+        return false;
+    }
+    if bytes[0] == b' ' || bytes[bytes.len() - 1] == b' ' {
+        return false;
+    }
+    bytes.iter().all(|&b| {
+        b.is_ascii_alphanumeric()
+            || matches!(b, b'.' | b'_' | b':' | b',' | b'>' | b';' | b'-' | b' ')
+    })
 }
 
 fn parse_optional_account_type(value: Option<&Value>) -> Result<Option<String>, ()> {
@@ -415,6 +431,11 @@ pub(crate) fn parse_watch_account_sync_json(
     let last_error_code = parse_optional_safe_signed_int(map.get("lastErrorCode")).ok()?;
     let last_error_reason =
         parse_optional_upper_code(map.get("lastErrorReason"), MAX_ERROR_CODE_LEN).ok()?;
+    let last_error_chain = match map.get("lastErrorChain") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if valid_error_chain(s) => Some(s.clone()),
+        _ => return None,
+    };
     let pending_prompt_idn = match map.get("pendingPromptIdn") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) if lowercase_token(s) => Some(s.clone()),
@@ -425,7 +446,7 @@ pub(crate) fn parse_watch_account_sync_json(
     let pending_prompt_observed_at_ms = parse_epoch_ms(map.get("pendingPromptObservedAtMs"))?;
     let verification_pending = map.get("verificationPending").and_then(Value::as_bool)?;
 
-    let mut clean = serde_json::Map::with_capacity(17);
+    let mut clean = serde_json::Map::with_capacity(18);
     clean.insert("version".into(), json!(1));
     clean.insert("pair".into(), Value::String(pair.to_owned()));
     clean.insert("epoch".into(), Value::String(epoch.to_owned()));
@@ -452,6 +473,9 @@ pub(crate) fn parse_watch_account_sync_json(
     }
     if let Some(v) = last_error_reason {
         clean.insert("lastErrorReason".into(), Value::String(v));
+    }
+    if let Some(v) = last_error_chain {
+        clean.insert("lastErrorChain".into(), Value::String(v));
     }
     if let Some(v) = pending_prompt_idn {
         clean.insert("pendingPromptIdn".into(), Value::String(v));
@@ -618,5 +642,103 @@ impl State {
             return true;
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_PAIR: &str = "11111111-1111-4111-8111-111111111111";
+    const TEST_EPOCH: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn sample_sync_json(last_error_chain: Option<Value>) -> String {
+        let mut obj = serde_json::Map::new();
+        obj.insert("version".into(), json!(1));
+        obj.insert("pair".into(), json!(TEST_PAIR));
+        obj.insert("epoch".into(), json!(TEST_EPOCH));
+        obj.insert("revision".into(), json!(7));
+        obj.insert("observedAtMs".into(), json!(1_766_810_002_000_i64));
+        obj.insert("state".into(), json!("FAILED"));
+        obj.insert("lastErrorDomain".into(), json!("AKAuthenticationError"));
+        obj.insert("lastErrorCode".into(), json!(-7005));
+        obj.insert("lastErrorReason".into(), json!("WATCH_REPLY_ERROR"));
+        if let Some(chain) = last_error_chain {
+            obj.insert("lastErrorChain".into(), chain);
+        }
+        obj.insert("pendingPromptObservedAtMs".into(), json!(0));
+        obj.insert("verificationPending".into(), json!(false));
+        Value::Object(obj).to_string()
+    }
+
+    #[test]
+    fn parse_watch_account_sync_accepts_valid_last_error_chain() {
+        let chain =
+            "AKAuthenticationError:-7005 -> NSURLErrorDomain:-1009; com.apple.core_data:134060,0";
+        let raw = sample_sync_json(Some(json!(chain)));
+        let parsed = parse_watch_account_sync_json(&raw, TEST_PAIR, Some(TEST_EPOCH))
+            .expect("valid lastErrorChain should pass");
+        assert_eq!(
+            parsed.get("lastErrorChain").and_then(Value::as_str),
+            Some(chain)
+        );
+
+        let single = sample_sync_json(Some(json!("A")));
+        let parsed_single = parse_watch_account_sync_json(&single, TEST_PAIR, Some(TEST_EPOCH))
+            .expect("1-byte lastErrorChain should pass");
+        assert_eq!(
+            parsed_single.get("lastErrorChain").and_then(Value::as_str),
+            Some("A")
+        );
+
+        let max_chain = "a".repeat(MAX_ERROR_CHAIN_LEN);
+        let raw_max = sample_sync_json(Some(json!(max_chain)));
+        let parsed_max = parse_watch_account_sync_json(&raw_max, TEST_PAIR, Some(TEST_EPOCH))
+            .expect("256-byte lastErrorChain should pass");
+        assert_eq!(
+            parsed_max.get("lastErrorChain").and_then(Value::as_str),
+            Some(max_chain.as_str())
+        );
+    }
+
+    #[test]
+    fn parse_watch_account_sync_omits_absent_or_null_last_error_chain() {
+        let absent = sample_sync_json(None);
+        let parsed_absent = parse_watch_account_sync_json(&absent, TEST_PAIR, Some(TEST_EPOCH))
+            .expect("absent lastErrorChain should pass");
+        assert!(parsed_absent.get("lastErrorChain").is_none());
+
+        let null_val = sample_sync_json(Some(Value::Null));
+        let parsed_null = parse_watch_account_sync_json(&null_val, TEST_PAIR, Some(TEST_EPOCH))
+            .expect("null lastErrorChain should pass");
+        assert!(parsed_null.get("lastErrorChain").is_none());
+    }
+
+    #[test]
+    fn parse_watch_account_sync_rejects_invalid_or_pii_last_error_chain() {
+        let oversized = "a".repeat(MAX_ERROR_CHAIN_LEN + 1);
+        let invalid_cases: Vec<Value> = vec![
+            json!(""),
+            json!(" "),
+            json!(" bad"),
+            json!("bad "),
+            json!("user@icloud.com"),
+            json!("NSURLErrorDomain:-1009/path"),
+            json!("AKAuthenticationError:-7005\nsecond"),
+            json!("AKAuthenticationError:-7005\tbad"),
+            json!("ошибка:1"),
+            json!(oversized),
+            json!(12345),
+            json!(true),
+            json!(["NSURLErrorDomain:-1009"]),
+        ];
+
+        for invalid in invalid_cases {
+            let raw = sample_sync_json(Some(invalid.clone()));
+            assert!(
+                parse_watch_account_sync_json(&raw, TEST_PAIR, Some(TEST_EPOCH)).is_none(),
+                "expected invalid lastErrorChain to be rejected: {invalid}"
+            );
+        }
     }
 }

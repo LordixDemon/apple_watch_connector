@@ -27,6 +27,7 @@ public final class LinuxAppleAccountVaultTest {
         testDesktopAppleAccountAuthControllerTlvAndSequencedSignOut();
         testDesktopAuthMaterialHappyPathReturnsNonDestroyedCopies();
         testDesktopPrivateLanAnisetteUrlEmitsInvalidAnisetteUrlError();
+        testDesktopDiagnosticLoggerEmitsSanitizedFetchAppTokensFailure();
         System.out.println("Linux Apple account vault: PASS");
     }
 
@@ -522,6 +523,150 @@ public final class LinuxAppleAccountVaultTest {
                 assertNotContains(stdout, "LanTestPass!2026", "Password leaked on rejected sign-in");
                 assertNotContains(stdout, "192.168.1.10", "Companion URL leaked on rejected sign-in");
             }
+        } finally {
+            System.setOut(savedOut);
+            deleteRecursively(dir);
+        }
+    }
+
+    private static void testDesktopDiagnosticLoggerEmitsSanitizedFetchAppTokensFailure() throws Exception {
+        Path dir = Files.createTempDirectory("watch-desktop-diag-log-");
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        try {
+            LinuxSecretStore store = new LinuxSecretStore(dir);
+            String secretEmail = "diag.desktop.secret@icloud.test";
+            String secretPass = "DiagDesktopSecret!2026";
+            byte[] certHash = DurableFileIo.newSha256().digest("desktop-diag-cert".getBytes(StandardCharsets.US_ASCII));
+            byte[] sk = new byte[32];
+            Arrays.fill(sk, (byte) 0x51);
+            byte[] salt = new byte[]{1, 2, 3, 4, 5, 6, 7, 8};
+            byte[] derived = AppleGsaSrpClient.derivePasswordKey(
+                    secretPass.toCharArray(), AppleGsaSrpClient.PROTOCOL_S2K, salt, 1000, false);
+            java.security.MessageDigest mdInner = DurableFileIo.newSha256();
+            mdInner.update((byte) ':');
+            mdInner.update(derived);
+            java.security.MessageDigest mdX = DurableFileIo.newSha256();
+            mdX.update(salt);
+            mdX.update(mdInner.digest());
+            java.math.BigInteger x = new java.math.BigInteger(1, mdX.digest());
+            java.math.BigInteger v = AppleGsaSrpClient.G.modPow(x, AppleGsaSrpClient.N);
+            java.math.BigInteger b = java.math.BigInteger.valueOf(1337);
+            java.math.BigInteger bigB = AppleGsaSrpClient.multiplierK().multiply(v)
+                    .add(AppleGsaSrpClient.G.modPow(b, AppleGsaSrpClient.N))
+                    .mod(AppleGsaSrpClient.N);
+            byte[][] lastA2k = new byte[1][];
+
+            AppleGsaHttpClient.HttpTransport mockTransport = request -> {
+                String path = request.uri().getPath();
+                if (path.startsWith("/grandslam/GsService2/lookup/v2")) {
+                    byte[] bag = BoundedXmlPlistParser.encodeXmlPlist(
+                            Map.of("urls", Map.of(
+                                    "gsService", Map.of("url", "https://gsa.apple.com/grandslam/GsService2"))),
+                            16 * 1024, 8, 128);
+                    return new AppleGsaHttpClient.HttpResponse(200, Map.of(), bag, certHash);
+                }
+                if ("/v1".equals(path)) {
+                    byte[] anisJson = ("{\"X-Apple-I-MD\":\"DESKTOP-MID-DIAG\","
+                            + "\"X-Apple-I-MD-M\":\"DESKTOP-OTP-DIAG\","
+                            + "\"X-Apple-I-MD-RINFO\":\"17106176\"}").getBytes(StandardCharsets.UTF_8);
+                    return new AppleGsaHttpClient.HttpResponse(200, Map.of(), anisJson, certHash);
+                }
+                if ("/grandslam/GsService2".equals(path)) {
+                    Map<?, ?> root = (Map<?, ?>) BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                            request.body(), 64 * 1024, 16, 1024);
+                    Map<?, ?> req = (Map<?, ?>) root.get("Request");
+                    String op = (String) req.get("o");
+                    if ("init".equals(op)) {
+                        lastA2k[0] = (byte[]) req.get("A2k");
+                        byte[] resp = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of(
+                                        "Status", Map.of("ec", Long.valueOf(0L), "hsc", Long.valueOf(200L)),
+                                        "sp", "s2k",
+                                        "s", salt,
+                                        "i", Long.valueOf(1000L),
+                                        "B", AppleGsaSrpClient.pad256(bigB),
+                                        "c", "cookie-1")),
+                                16 * 1024, 8, 128);
+                        return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp, certHash);
+                    }
+                    if ("complete".equals(op)) {
+                        try {
+                            byte[] padA = AppleGsaSrpClient.pad256(new java.math.BigInteger(1, lastA2k[0]));
+                            byte[] padB = AppleGsaSrpClient.pad256(bigB);
+                            java.security.MessageDigest mdU = DurableFileIo.newSha256();
+                            mdU.update(padA);
+                            mdU.update(padB);
+                            java.math.BigInteger u = new java.math.BigInteger(1, mdU.digest());
+                            java.math.BigInteger s = new java.math.BigInteger(1, lastA2k[0])
+                                    .multiply(v.modPow(u, AppleGsaSrpClient.N))
+                                    .mod(AppleGsaSrpClient.N)
+                                    .modPow(b, AppleGsaSrpClient.N);
+                            byte[] sessionK = DurableFileIo.newSha256().digest(AppleGsaSrpClient.pad256(s));
+                            byte[] m1 = (byte[]) req.get("M1");
+                            java.security.MessageDigest mdM2 = DurableFileIo.newSha256();
+                            mdM2.update(padA);
+                            mdM2.update(m1);
+                            mdM2.update(sessionK);
+                            byte[] m2 = mdM2.digest();
+                            byte[] spdPlain = BoundedXmlPlistParser.encodeXmlPlist(
+                                    Map.of("adsid", "001234-DIAG",
+                                            "dsid", "987654321",
+                                            "GsIdmsToken", "gs-master-diag",
+                                            "sk", sk,
+                                            "c", "cookie-1"),
+                                    16 * 1024, 8, 128);
+                            byte[] spd = AppleGsaSrpClient.encryptSpdForTest(sessionK, spdPlain);
+                            byte[] np = AppleGsaSrpClient.computeNegotiationProofForTest(
+                                    sessionK, java.util.List.of("s2k", "s2k_fo"), false, "s2k", spd, certHash);
+                            byte[] resp = BoundedXmlPlistParser.encodeXmlPlist(
+                                    Map.of("Response", Map.of(
+                                            "Status", Map.of("ec", Long.valueOf(0L), "hsc", Long.valueOf(200L)),
+                                            "M2", m2,
+                                            "np", np,
+                                            "spd", spd)),
+                                    32 * 1024, 8, 128);
+                            return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp, certHash);
+                        } catch (java.security.GeneralSecurityException gse) {
+                            throw new IOException(gse);
+                        }
+                    }
+                    if ("apptokens".equals(op)) {
+                        byte[] resp = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of("Status", Map.of(
+                                        "ec", Long.valueOf(-22421L),
+                                        "hsc", Long.valueOf(401L)))),
+                                16 * 1024, 8, 128);
+                        return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp, certHash);
+                    }
+                }
+                throw new IOException("Unexpected mock path: " + path);
+            };
+
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            // 3-arg constructor must wire defaultDiagnosticLog -> ProtocolHost.log("APPLE ACCOUNT AUTH: ...")
+            try (DesktopAppleAccountAuthController ctrl =
+                         new DesktopAppleAccountAuthController(store, null, mockTransport)) {
+                sendTlv(ctrl, new DesktopAppleAccountIpcCodec.Command(
+                        DesktopAppleAccountIpcCodec.Action.BEGIN_SIGN_IN,
+                        secretEmail.getBytes(StandardCharsets.UTF_8),
+                        secretPass.getBytes(StandardCharsets.UTF_8),
+                        "companion_proxied",
+                        "https://anisette.example.org/v1".getBytes(StandardCharsets.UTF_8),
+                        null, null, false, false, null, null, null, null, null));
+                waitForOutput(captured, "\"phase\":\"SIGNED_IN\"", 5_000L);
+            }
+
+            String stdout = captured.toString(StandardCharsets.UTF_8);
+            assertTrue(
+                    stdout.contains("APPLE ACCOUNT AUTH: stage=fetchAppTokens")
+                            && stdout.contains("token=com.apple.gs.idms.pet")
+                            && stdout.contains("values logged=false."),
+                    "Expected sanitized APPLE ACCOUNT AUTH diagnostic line for fetchAppTokens");
+            assertNotContains(stdout, secretEmail, "Email must never leak in diagnostic log");
+            assertNotContains(stdout, secretPass, "Password must never leak in diagnostic log");
+            assertNotContains(stdout, "gs-master-diag", "Master token must never leak in diagnostic log");
+            assertNotContains(stdout, "001234-DIAG", "altDSID must never leak in diagnostic log");
         } finally {
             System.setOut(savedOut);
             deleteRecursively(dir);

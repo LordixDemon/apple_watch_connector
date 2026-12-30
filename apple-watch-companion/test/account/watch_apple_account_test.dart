@@ -17,6 +17,8 @@ import 'package:apple_watch_companion/services/companion_platform.dart';
 import 'package:apple_watch_companion/services/rust/rust_bridge_transport.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
+import 'package:apple_watch_companion/theme/ios_colors.dart';
+import 'package:apple_watch_companion/widgets/ios_list_tile.dart';
 import '../support/bridge_fixtures.dart';
 import '../support/fake_bridge_transport.dart';
 import '../support/fake_core_api.dart';
@@ -93,6 +95,7 @@ Map<String, dynamic> _sampleWatchAccountsMap({
   bool hasMedia = true,
   bool watchDevicePresent = true,
   bool anisettePresent = true,
+  String? lastErrorCode,
 }) => {
   'version': 1,
   'pair': kTestPair,
@@ -128,6 +131,7 @@ Map<String, dynamic> _sampleWatchAccountsMap({
   'anisettePresent': anisettePresent,
   'anisetteObservedAtMs': 1766810001000,
   'anisetteExpiresAtMs': 1766810061000,
+  'lastErrorCode': ?lastErrorCode,
 };
 
 Map<String, dynamic> _sampleWatchSyncMap({
@@ -136,6 +140,8 @@ Map<String, dynamic> _sampleWatchSyncMap({
   String? pendingPromptIdn,
   String? pendingPromptAccountType,
   String? lastErrorReason,
+  Object? lastErrorChain,
+  bool includeNullLastErrorChain = false,
 }) => {
   'version': 1,
   'pair': kTestPair,
@@ -146,8 +152,38 @@ Map<String, dynamic> _sampleWatchSyncMap({
   'pendingPromptIdn': ?pendingPromptIdn,
   'pendingPromptAccountType': ?pendingPromptAccountType,
   'lastErrorReason': ?lastErrorReason,
+  if (lastErrorChain != null || includeNullLastErrorChain)
+    'lastErrorChain': lastErrorChain,
   'pendingPromptObservedAtMs': pendingPromptIdn != null ? 1766810002000 : 0,
   'verificationPending': false,
+};
+
+Map<String, dynamic> _sampleReadinessMap({
+  int revision = 1,
+  bool passcodeKnown = true,
+  bool hasPasscodeSet = true,
+  bool isPasscodeLocked = false,
+}) => {
+  'schemaVersion': 1,
+  'pair': kTestPair,
+  'epoch': kTestEpoch,
+  'revision': revision,
+  'updatedAtMs': 1766810003000,
+  'passcodeKnown': passcodeKnown,
+  'hasPasscodeSet': hasPasscodeSet,
+  'isPasscodeLocked': isPasscodeLocked,
+  'unlockWithPhoneEnabled': true,
+  'passcodeSource': 'passbook_provisioning',
+  'internetRelayEnabled': true,
+  'internetRelayLegacyS3': false,
+  'proxyAnnouncementAcknowledged': true,
+  'activeRelayFlows': 0,
+  'totalRelayFlowsConnected': 0,
+  'totalRelayFlowsFailed': 0,
+  'socksProxyConfigured': false,
+  'socksProxyHostRulesCount': 0,
+  'lastProbeAtMs': 0,
+  'probeViaSocksProxy': false,
 };
 
 Widget _wrapWithProvider(WatchProvider provider, Widget home) {
@@ -283,6 +319,109 @@ void main() {
         });
         expect(syncAndroid, equals(syncDesktop));
         expect(syncAndroid!.hasPendingPrompt, isTrue);
+      },
+    );
+
+    test(
+      'WatchAccountSyncState enforces canonical lastErrorChain validation, offline copy, and equality',
+      () {
+        const validChain =
+            'AKAuthenticationError:-7005 -> NSURLErrorDomain:-1009; com.apple.core_data:134060,0';
+        final parsed = WatchAccountSyncState.fromJsonMap(
+          _sampleWatchSyncMap(
+            state: 'FAILED',
+            lastErrorReason: 'WATCH_REPLY_ERROR',
+            lastErrorChain: validChain,
+          ),
+          live: true,
+        );
+        expect(parsed, isNotNull);
+        expect(parsed!.lastErrorChain, validChain);
+
+        final offline = parsed.asOfflineReadOnly();
+        expect(offline.live, isFalse);
+        expect(offline.lastErrorChain, validChain);
+
+        final same = WatchAccountSyncState.fromJsonMap(
+          _sampleWatchSyncMap(
+            state: 'FAILED',
+            lastErrorReason: 'WATCH_REPLY_ERROR',
+            lastErrorChain: validChain,
+          ),
+          live: true,
+        )!;
+        final different = WatchAccountSyncState.fromJsonMap(
+          _sampleWatchSyncMap(
+            state: 'FAILED',
+            lastErrorReason: 'WATCH_REPLY_ERROR',
+            lastErrorChain: 'NSURLErrorDomain:-1009',
+          ),
+          live: true,
+        )!;
+        expect(parsed, equals(same));
+        expect(parsed.hashCode, equals(same.hashCode));
+        expect(parsed, isNot(equals(different)));
+
+        final singleChar = WatchAccountSyncState.fromJsonMap(
+          _sampleWatchSyncMap(state: 'FAILED', lastErrorChain: 'A'),
+          live: true,
+        );
+        expect(singleChar?.lastErrorChain, 'A');
+
+        final maxChain = 'a' * 256;
+        final parsedMax = WatchAccountSyncState.fromJsonMap(
+          _sampleWatchSyncMap(state: 'FAILED', lastErrorChain: maxChain),
+          live: true,
+        );
+        expect(parsedMax?.lastErrorChain, maxChain);
+
+        final explicitNull = WatchAccountSyncState.fromJsonMap(
+          _sampleWatchSyncMap(state: 'FAILED', includeNullLastErrorChain: true),
+          live: true,
+        );
+        expect(explicitNull, isNotNull);
+        expect(explicitNull!.lastErrorChain, isNull);
+
+        for (final invalid in <Object>[
+          '',
+          ' ',
+          ' bad',
+          'bad ',
+          'user@icloud.com',
+          'NSURLErrorDomain:-1009/path',
+          'NSURLErrorDomain:-1009\nnext',
+          'a' * 257,
+          12345,
+          true,
+        ]) {
+          expect(
+            WatchAccountSyncState.fromJsonMap(
+              _sampleWatchSyncMap(state: 'FAILED', lastErrorChain: invalid),
+              live: true,
+            ),
+            isNull,
+            reason: 'invalid lastErrorChain: $invalid',
+          );
+        }
+      },
+    );
+
+    test(
+      'Hardware Anisette strings are localized across en, ru, zh, ko',
+      () async {
+        final en = await AppLocalizations.delegate.load(const Locale('en'));
+        final ru = await AppLocalizations.delegate.load(const Locale('ru'));
+        final zh = await AppLocalizations.delegate.load(const Locale('zh'));
+        final ko = await AppLocalizations.delegate.load(const Locale('ko'));
+
+        expect(en.appleAccountWatchAnisetteOnDemand, 'On-demand');
+        expect(en.appleAccountWatchAnisetteUnlockWatch, 'Unlock Watch');
+        expect(ru.appleAccountWatchAnisetteOnDemand, 'По запросу');
+        expect(ru.appleAccountWatchAnisetteUnlockWatch, 'Разблокируйте часы');
+        expect(zh.appleAccountWatchAnisetteOnDemand, '按需获取');
+        expect(zh.appleAccountWatchAnisetteUnlockWatch, '请解锁手表');
+        expect(ko.appleAccountWatchAnisetteOnDemand, '요청 시');
+        expect(ko.appleAccountWatchAnisetteUnlockWatch, '워치 잠금 해제');
       },
     );
 
@@ -1374,6 +1513,216 @@ void main() {
           ),
           findsOneWidget,
         );
+
+        await tester.pumpWidget(const SizedBox());
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'Hardware Anisette row renders Ready, On-demand, Unlock Watch, and Unavailable states with 1-tap refreshWatchAnisette',
+      (tester) async {
+        final companionStatus = _sampleCompanionStatusMap(
+          revision: 1,
+          phase: 'SIGNED_IN',
+          signedIn: true,
+        );
+        var watchAccounts = _sampleWatchAccountsMap(
+          revision: 1,
+          anisettePresent: false,
+        );
+        var readiness = _sampleReadinessMap(
+          revision: 1,
+          passcodeKnown: true,
+          isPasscodeLocked: false,
+        );
+        final invoked = <String>[];
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, _) async {
+            invoked.add(method);
+            if (method == 'getAppleAccountState') {
+              return {'status': 'OK', 'appleAccount': companionStatus};
+            }
+            if (method == 'getWatchAccounts') {
+              return {
+                'status': 'OK',
+                'watchAccountsLive': true,
+                'watchAccounts': watchAccounts,
+              };
+            }
+            if (method == 'getWatchAccountSync') {
+              return {
+                'status': 'OK',
+                'watchAccountSyncLive': true,
+                'watchAccountSync': _sampleWatchSyncMap(revision: 1),
+              };
+            }
+            if (method == 'getWatchReadinessState') {
+              return {
+                'status': 'OK',
+                'watchReadinessLive': true,
+                'watchReadiness': readiness,
+              };
+            }
+            return {'status': 'QUEUED', 'accepted': true};
+          },
+        );
+        final bridge = WatchBridgeService(
+          transport: transport,
+          platform: CompanionPlatform.desktop,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        final provider = WatchProvider(
+          storage: SettingsStorage(prefs),
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        void publishState({
+          required int accountsRev,
+          required int readinessRev,
+        }) {
+          transport.publishConnection({
+            'bridgeAvailable': true,
+            'hasPair': true,
+            'connected': true,
+            'pairId': kTestPair,
+            'features': {'appleAccount': true, 'watchWallet': true},
+            'appleAccountRevision': 1,
+            'appleAccountPhase': 'SIGNED_IN',
+            'appleAccountSignedIn': true,
+            'watchAccountsPair': kTestPair,
+            'watchAccountsEpoch': kTestEpoch,
+            'watchAccountsRevision': accountsRev,
+            'watchAccountsObservedAt': 1766810001000 + accountsRev,
+            'watchAccountSyncPair': kTestPair,
+            'watchAccountSyncEpoch': kTestEpoch,
+            'watchAccountSyncRevision': 1,
+            'watchAccountSyncObservedAt': 1766810002000,
+            'watchReadinessPair': kTestPair,
+            'watchReadinessEpoch': kTestEpoch,
+            'watchReadinessRevision': readinessRev,
+            'watchReadinessObservedAt': 1766810003000 + readinessRev,
+            'watchReadinessPasscodeKnown': true,
+            'watchReadinessHasPasscodeSet': true,
+          });
+        }
+
+        publishState(accountsRev: 1, readinessRev: 1);
+
+        await tester.pumpWidget(
+          _wrapWithProvider(provider, const AppleAccountScreen()),
+        );
+        await tester.pumpAndSettle();
+
+        expect(invoked, contains('getWatchReadinessState'));
+
+        final rowFinder = find.byKey(
+          const ValueKey('apple_account_watch_anisette_row'),
+        );
+        await tester.scrollUntilVisible(
+          rowFinder,
+          150,
+          scrollable: find.byType(Scrollable).first,
+        );
+        await tester.pumpAndSettle();
+
+        // 1. On-demand (connected, unlocked, ephemeral cache idle) -> bolt_fill, systemBlue, tappable.
+        var tile = tester.widget<IosListTile>(rowFinder);
+        expect(tile.trailingText, 'On-demand');
+        var icon = tile.trailing! as Icon;
+        expect(icon.icon, CupertinoIcons.bolt_fill);
+        expect(icon.color, IosColors.systemBlue);
+        expect(tile.onTap, isNotNull);
+
+        await tester.tap(rowFinder);
+        await tester.pumpAndSettle();
+        expect(invoked.where((m) => m == 'refreshWatchAnisette'), hasLength(1));
+
+        // 2. Ready (anisettePresent == true) -> check_mark, systemGreen, tappable.
+        watchAccounts = _sampleWatchAccountsMap(
+          revision: 2,
+          anisettePresent: true,
+        );
+        publishState(accountsRev: 2, readinessRev: 1);
+        await tester.pumpAndSettle();
+
+        tile = tester.widget<IosListTile>(rowFinder);
+        expect(tile.trailingText, 'Ready');
+        icon = tile.trailing! as Icon;
+        expect(icon.icon, CupertinoIcons.check_mark);
+        expect(icon.color, IosColors.systemGreen);
+        expect(tile.onTap, isNotNull);
+
+        await tester.tap(rowFinder);
+        await tester.pumpAndSettle();
+        expect(invoked.where((m) => m == 'refreshWatchAnisette'), hasLength(2));
+
+        // 3. Unlock Watch (anisettePresent == false && watchLocked) -> lock_fill, systemOrange, onTap == null.
+        watchAccounts = _sampleWatchAccountsMap(
+          revision: 3,
+          anisettePresent: false,
+          lastErrorCode: 'ANISETTE_FAILED',
+        );
+        readiness = _sampleReadinessMap(
+          revision: 2,
+          passcodeKnown: true,
+          isPasscodeLocked: true,
+        );
+        publishState(accountsRev: 3, readinessRev: 2);
+        await tester.pumpAndSettle();
+
+        tile = tester.widget<IosListTile>(rowFinder);
+        expect(tile.trailingText, 'Unlock Watch');
+        icon = tile.trailing! as Icon;
+        expect(icon.icon, CupertinoIcons.lock_fill);
+        expect(icon.color, IosColors.systemOrange);
+        expect(tile.onTap, isNull);
+
+        await tester.tap(rowFinder);
+        await tester.pumpAndSettle();
+        expect(invoked.where((m) => m == 'refreshWatchAnisette'), hasLength(2));
+
+        // 4. Unavailable (unlocked, explicit Anisette error code) -> minus, secondaryLabel, tappable to retry.
+        readiness = _sampleReadinessMap(
+          revision: 3,
+          passcodeKnown: true,
+          isPasscodeLocked: false,
+        );
+        var rev = 4;
+        var expectedRefreshes = 2;
+        for (final errCode in const [
+          'ANISETTE_FAILED',
+          'ANISETTE_TIMEOUT',
+          'ANISETTE_MALFORMED',
+        ]) {
+          watchAccounts = _sampleWatchAccountsMap(
+            revision: rev,
+            anisettePresent: false,
+            lastErrorCode: errCode,
+          );
+          publishState(accountsRev: rev, readinessRev: 3);
+          await tester.pumpAndSettle();
+
+          tile = tester.widget<IosListTile>(rowFinder);
+          expect(tile.trailingText, 'Unavailable', reason: errCode);
+          icon = tile.trailing! as Icon;
+          expect(icon.icon, CupertinoIcons.minus, reason: errCode);
+          expect(icon.color, IosColors.secondaryLabel, reason: errCode);
+          expect(tile.onTap, isNotNull, reason: errCode);
+
+          await tester.tap(rowFinder);
+          await tester.pumpAndSettle();
+          expectedRefreshes++;
+          expect(
+            invoked.where((m) => m == 'refreshWatchAnisette'),
+            hasLength(expectedRefreshes),
+            reason: errCode,
+          );
+          rev++;
+        }
 
         await tester.pumpWidget(const SizedBox());
         provider.dispose();

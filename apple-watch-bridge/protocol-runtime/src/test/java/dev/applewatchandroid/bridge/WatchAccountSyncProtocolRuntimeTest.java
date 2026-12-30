@@ -1453,6 +1453,103 @@ public final class WatchAccountSyncProtocolRuntimeTest {
         }
     }
 
+    @Test
+    public void watchFailureReplyLogsAndPublishesSanitizedUnderlyingErrorChainWithoutPii() throws Exception {
+        LinkedBlockingQueue<ProtocolHost.OutboundAppMessage> outbound = new LinkedBlockingQueue<>(16);
+        FakeBluetoothController hci = new FakeBluetoothController();
+        HalTransportSession session = newSession(hci, outbound, PAIR.toString());
+        session.connectionHandle = 0x0040;
+        session.aclCredits.configure(256);
+        session.aclCredits.connected(0x0040);
+        ModernIdsSessionRunner runner = session.idsSession;
+
+        List<PairingSessionRecord> trackedRecords = new ArrayList<>();
+        List<IdsModernSessionCoordinator.SessionEvent> watchReceived = new ArrayList<>();
+        PrintStream savedOut = System.out;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        String secretPii = "victim.secret.email@icloud.test";
+
+        try (FullLoopback loop = FullLoopback.create()) {
+            session.activePairingSessionRecord = createActivatedRecordForPair(PAIR, trackedRecords);
+            System.setOut(new PrintStream(captured, true, StandardCharsets.UTF_8));
+            runner.activeIdsBridge = loop.phoneBridge;
+            runner.clockFaceObservationEpoch = epoch;
+            runner.operationalSnapshotPublished = true;
+            hci.addPeer(forwardPhoneAclToWatch(session, loop, watchReceived));
+
+            UUID reqId = UUID.randomUUID();
+            enqueueSync(outbound, new WatchAccountSyncIpcCodec.Request(
+                    PAIR, epoch, reqId, BridgeClock.elapsedRealtime() + 60_000L,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    true, null,
+                    secretPii.getBytes(StandardCharsets.UTF_8),
+                    "ALT-ERR-CHAIN".getBytes(StandardCharsets.UTF_8),
+                    "987654321".getBytes(StandardCharsets.UTF_8),
+                    "PET-SECRET-CHAIN".getBytes(StandardCharsets.UTF_8),
+                    null, null, null, null, null));
+            runner.drainOutboundAppMessages(0x41);
+            flushPendingNormalFrames(session);
+
+            List<IdsModernSessionCoordinator.SessionEvent> txs = findWatchDataEvents(
+                    watchReceived, IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE);
+            assertEquals(1, txs.size());
+            WatchAccountSyncCodec.DecodedMessage sent = decodeEventMessage(txs.get(0));
+            closeAll(watchReceived);
+            watchReceived.clear();
+
+            // Build Watch failure reply containing nested NSUnderlyingError + PII NSLocalizedDescription
+            byte[] replyArchive;
+            try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+                AppleBinaryPropertyList.Uid innerErr = b.addError(
+                        "AMSErrorDomain", 100L,
+                        Map.of("NSLocalizedDescription", "Failed for " + secretPii));
+                AppleBinaryPropertyList.Uid outerErr = b.addError(
+                        "AKAuthenticationError", -7022L,
+                        Map.of("NSUnderlyingError", innerErr,
+                                "NSLocalizedDescription", "Outer PII " + secretPii));
+                LinkedHashMap<String, Object> pld = new LinkedHashMap<>();
+                pld.put("sid", b.add(sent.idn().toString().toUpperCase(Locale.ROOT)));
+                pld.put("suc", b.add(Boolean.FALSE));
+                pld.put("err", outerErr);
+                AppleBinaryPropertyList.Uid pldUid = b.addObjectDictionary(pld, true);
+                LinkedHashMap<String, Object> root = new LinkedHashMap<>();
+                root.put("idn", b.add(UUID.randomUUID().toString().toUpperCase(Locale.ROOT)));
+                root.put("nrp", b.add(Boolean.FALSE));
+                root.put("irp", b.add(Boolean.TRUE));
+                root.put("pld", pldUid);
+                replyArchive = b.finishBounded(
+                        b.addObjectDictionary(root, true), WatchAccountSyncCodec.MAX_ARCHIVE_BYTES);
+            }
+
+            deliverAccountsSyncDataFromWatch(loop, session, runner, replyArchive);
+            flushPendingNormalFrames(session);
+
+            WatchAccountSyncCodec.SyncSnapshot snap = lastPublishedSyncSnapshot(captured);
+            assertNotNull(snap);
+            assertEquals(WatchAccountSyncCodec.SyncState.FAILED, snap.state());
+            assertEquals("AKAuthenticationError", snap.lastErrorDomain());
+            assertEquals(Long.valueOf(-7022L), snap.lastErrorCode());
+            assertEquals("AMSErrorDomain:100", snap.lastErrorChain());
+
+            String stdout = captured.toString(StandardCharsets.UTF_8);
+            assertTrue("Expected sanitized WATCH ACCOUNT SYNC REPLY RX log with underlying chain",
+                    stdout.contains("WATCH ACCOUNT SYNC REPLY RX: matched=true success=false"
+                            + " domain=AKAuthenticationError code=-7022 underlying=AMSErrorDomain:100;"
+                            + " values logged=false."));
+            assertFalse("PII must never leak onto stdout", stdout.contains(secretPii));
+            assertFalse("PET secret must never leak onto stdout", stdout.contains("PET-SECRET-CHAIN"));
+        } finally {
+            ProtocolHost.resetSessionControls();
+            System.setOut(savedOut);
+            closeAll(watchReceived);
+            for (PairingSessionRecord r : trackedRecords) r.destroy();
+            ProtocolHost.OutboundAppMessage rem;
+            while ((rem = outbound.poll()) != null) rem.destroy();
+        }
+    }
+
     private static void deliverNssProtobufFromWatch(
             FullLoopback loop,
             HalTransportSession session,

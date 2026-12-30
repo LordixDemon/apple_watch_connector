@@ -4770,6 +4770,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get appleAccountWatchHardwareAnisetteRow => 'Hardware Anisette';
 
   @override
+  String get appleAccountWatchAnisetteOnDemand => 'On-demand';
+
+  @override
+  String get appleAccountWatchAnisetteUnlockWatch => 'Unlock Watch';
+
+  @override
   String get appleAccountRefreshWatchAccounts => 'Refresh Watch Accounts';
 
   @override

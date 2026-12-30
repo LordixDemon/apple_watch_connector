@@ -37,6 +37,14 @@ final class KeyedArchiverCodec {
     static final Set<String> NSDATA_CLASSES = Set.of("NSData", "NSMutableData");
     static final Set<String> NSERROR_CLASSES = Set.of("NSError", "NSURLError");
     private static final int MAX_ERROR_DOMAIN_LEN = 128;
+    static final int MAX_UNDERLYING_ERROR_DEPTH = 4;
+    static final int MAX_UNDERLYING_ERRORS_PER_NODE = 4;
+    static final int MAX_UNDERLYING_ERROR_DOMAIN_LEN = 64;
+    static final int MAX_ERROR_CHAIN_NODES = 8;
+    static final int MAX_ERROR_CHAIN_LEN = 256;
+    static final int MAX_USER_INFO_ENTRIES = 64;
+    static final int MAX_UNDERLYING_LOCAL_NODES = 128;
+    private static final Set<String> NESTED_NSERROR_CLASSES = Set.of("NSError");
 
     static final int MAX_ARCHIVE_BYTES = 1024 * 1024;
     static final int MAX_BODY_BYTES = 768 * 1024;
@@ -714,7 +722,60 @@ final class KeyedArchiverCodec {
         }
     }
 
-    record ErrorInfo(String domain, Long code) { }
+    record ErrorInfo(String domain, Long code, List<ErrorInfo> underlying) {
+        ErrorInfo {
+            underlying = underlying == null ? List.of() : List.copyOf(underlying);
+        }
+
+        ErrorInfo(String domain, Long code) {
+            this(domain, code, List.of());
+        }
+
+        String formatUnderlyingChain() {
+            if (underlying.isEmpty()) {
+                return null;
+            }
+            StringBuilder sb = new StringBuilder(128);
+            int[] emittedCount = {0};
+            appendUnderlyingChain(sb, underlying, emittedCount, false);
+            return sb.length() == 0 ? null : sb.toString();
+        }
+    }
+
+    private static boolean appendUnderlyingChain(
+            StringBuilder sb,
+            List<ErrorInfo> nodes,
+            int[] emittedCount,
+            boolean isChildLevel) {
+        boolean firstAtLevel = true;
+        for (int i = 0; i < nodes.size(); i++) {
+            if (emittedCount[0] >= MAX_ERROR_CHAIN_NODES) {
+                return false;
+            }
+            ErrorInfo node = nodes.get(i);
+            if (node == null || node.domain() == null || !isSafeErrorDomain(node.domain())) {
+                continue;
+            }
+            String formatted = node.code() != null
+                    ? node.domain() + ":" + node.code().longValue()
+                    : node.domain();
+            String sep = sb.length() == 0
+                    ? ""
+                    : (isChildLevel && firstAtLevel ? " -> " : "; ");
+            if (sb.length() + sep.length() + formatted.length() > MAX_ERROR_CHAIN_LEN) {
+                return false;
+            }
+            sb.append(sep).append(formatted);
+            emittedCount[0]++;
+            firstAtLevel = false;
+            if (!node.underlying().isEmpty()) {
+                if (!appendUnderlyingChain(sb, node.underlying(), emittedCount, true)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
 
     static ErrorInfo decodeSanitizedError(
             List<Object> objects,
@@ -738,16 +799,226 @@ final class KeyedArchiverCodec {
             if (domain != null && !isSafeErrorDomain(domain)) {
                 throw new IllegalArgumentException("NSError domain is invalid");
             }
-            return new ErrorInfo(domain, code);
+            List<ErrorInfo> underlying = extractUnderlyingErrorsFromRoot(
+                    objects, uid.value(), errMap.get("NSUserInfo"));
+            return new ErrorInfo(domain, code, underlying);
         } finally {
             budget.exitUid(uid.value());
         }
     }
 
-    static boolean isSafeErrorDomain(String domain) {
-        if (domain == null || domain.isEmpty() || domain.length() > MAX_ERROR_DOMAIN_LEN) {
+    private static List<ErrorInfo> extractUnderlyingErrorsFromRoot(
+            List<Object> objects,
+            int rootErrorUid,
+            Object userInfoRef) {
+        if (userInfoRef == null || isNullReference(objects, userInfoRef)) {
+            return List.of();
+        }
+        DecodeBudget localBudget = new DecodeBudget(MAX_UNDERLYING_LOCAL_NODES, MAX_BODY_BYTES);
+        localBudget.enterUid(rootErrorUid);
+        try {
+            return extractUnderlyingErrorsBestEffort(objects, userInfoRef, localBudget, 1);
+        } catch (IllegalArgumentException ignored) {
+            return List.of();
+        } finally {
+            localBudget.exitUid(rootErrorUid);
+        }
+    }
+
+    private static List<ErrorInfo> extractUnderlyingErrorsBestEffort(
+            List<Object> objects,
+            Object userInfoRef,
+            DecodeBudget localBudget,
+            int depth) {
+        if (depth > MAX_UNDERLYING_ERROR_DEPTH
+                || !(userInfoRef instanceof AppleBinaryPropertyList.Uid uiUid)) {
+            return List.of();
+        }
+        try {
+            if (isNullReference(objects, uiUid)) {
+                return List.of();
+            }
+            Object uiObj = resolveObject(objects, uiUid, "NSUserInfo");
+            if (isNsNullObject(objects, uiObj) || !(uiObj instanceof Map<?, ?>)) {
+                return List.of();
+            }
+            localBudget.consumeNode();
+            localBudget.enterUid(uiUid.value());
+            try {
+                Map<String, Object> dictObj = requireDictionary(uiObj, "NSUserInfo");
+                if (!hasClassHierarchy(objects, dictObj.get("$class"), DICTIONARY_CLASSES)) {
+                    return List.of();
+                }
+                Object rawKeys = dictObj.get("NS.keys");
+                Object rawValues = dictObj.get("NS.objects");
+                if (!(rawKeys instanceof List<?> keys)
+                        || !(rawValues instanceof List<?> values)
+                        || keys.size() != values.size()
+                        || keys.size() > MAX_USER_INFO_ENTRIES) {
+                    return List.of();
+                }
+                List<ErrorInfo> found = new ArrayList<>();
+                for (int i = 0; i < keys.size() && found.size() < MAX_UNDERLYING_ERRORS_PER_NODE; i++) {
+                    localBudget.consumeNode();
+                    String key;
+                    try {
+                        key = requireStringObject(objects, keys.get(i), "NSUserInfo key", localBudget);
+                    } catch (IllegalArgumentException ignored) {
+                        continue;
+                    }
+                    if ("NSUnderlyingError".equals(key)) {
+                        try {
+                            ErrorInfo nested = decodeNestedUnderlyingError(
+                                    objects, values.get(i), localBudget, depth);
+                            if (nested != null) {
+                                found.add(nested);
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                            // Best-effort underlying extraction skips malformed/cyclic nodes.
+                        }
+                    } else if ("NSUnderlyingErrors".equals(key)) {
+                        try {
+                            extractUnderlyingErrorArray(
+                                    objects, values.get(i), localBudget, depth, found);
+                        } catch (IllegalArgumentException ignored) {
+                            // Best-effort underlying extraction skips malformed/cyclic arrays.
+                        }
+                    }
+                }
+                return found.isEmpty() ? List.of() : List.copyOf(found);
+            } finally {
+                localBudget.exitUid(uiUid.value());
+            }
+        } catch (IllegalArgumentException ignored) {
+            return List.of();
+        }
+    }
+
+    private static void extractUnderlyingErrorArray(
+            List<Object> objects,
+            Object arrayRef,
+            DecodeBudget localBudget,
+            int depth,
+            List<ErrorInfo> out) {
+        if (!(arrayRef instanceof AppleBinaryPropertyList.Uid arrUid)
+                || isNullReference(objects, arrUid)) {
+            return;
+        }
+        Object arrObj = resolveObject(objects, arrUid, "NSUnderlyingErrors");
+        if (isNsNullObject(objects, arrObj) || !(arrObj instanceof Map<?, ?>)) {
+            return;
+        }
+        localBudget.consumeNode();
+        localBudget.enterUid(arrUid.value());
+        try {
+            Map<String, Object> arrMap = requireDictionary(arrObj, "NSUnderlyingErrors");
+            if (!hasClassHierarchy(objects, arrMap.get("$class"), ARRAY_CLASSES)) {
+                return;
+            }
+            Object rawElems = arrMap.get("NS.objects");
+            if (!(rawElems instanceof List<?> elems)) {
+                return;
+            }
+            int limit = Math.min(elems.size(), MAX_USER_INFO_ENTRIES);
+            for (int i = 0; i < limit && out.size() < MAX_UNDERLYING_ERRORS_PER_NODE; i++) {
+                localBudget.consumeNode();
+                try {
+                    ErrorInfo nested = decodeNestedUnderlyingError(
+                            objects, elems.get(i), localBudget, depth);
+                    if (nested != null) {
+                        out.add(nested);
+                    }
+                } catch (IllegalArgumentException ignored) {
+                    // Skip malformed or cyclic sibling entry.
+                }
+            }
+        } finally {
+            localBudget.exitUid(arrUid.value());
+        }
+    }
+
+    private static ErrorInfo decodeNestedUnderlyingError(
+            List<Object> objects,
+            Object ref,
+            DecodeBudget localBudget,
+            int depth) {
+        if (depth > MAX_UNDERLYING_ERROR_DEPTH
+                || !(ref instanceof AppleBinaryPropertyList.Uid uid)
+                || isNullReference(objects, uid)) {
+            return null;
+        }
+        Object resolved = resolveObject(objects, uid, "underlying NSError");
+        if (isNsNullObject(objects, resolved) || !(resolved instanceof Map<?, ?>)) {
+            return null;
+        }
+        localBudget.consumeNode();
+        localBudget.enterUid(uid.value());
+        try {
+            Map<String, Object> errMap = requireDictionary(resolved, "underlying NSError");
+            if (!hasClassHierarchy(objects, errMap.get("$class"), NESTED_NSERROR_CLASSES)) {
+                return null;
+            }
+            String rawDomain = optionalStringField(
+                    objects, errMap, "NSDomain", "underlying NSError domain", localBudget);
+            if (rawDomain == null || rawDomain.isEmpty() || !isPureAsciiErrorDomainChars(rawDomain)) {
+                return null;
+            }
+            String domain = rawDomain.length() > MAX_UNDERLYING_ERROR_DOMAIN_LEN
+                    ? rawDomain.substring(0, MAX_UNDERLYING_ERROR_DOMAIN_LEN)
+                    : rawDomain;
+            Long code = optionalIntegralField(objects, errMap.get("NSCode"), "underlying NSError code");
+            List<ErrorInfo> children = depth < MAX_UNDERLYING_ERROR_DEPTH
+                    ? extractUnderlyingErrorsBestEffort(
+                            objects, errMap.get("NSUserInfo"), localBudget, depth + 1)
+                    : List.of();
+            return new ErrorInfo(domain, code, children);
+        } finally {
+            localBudget.exitUid(uid.value());
+        }
+    }
+
+    private static boolean hasClassHierarchy(
+            List<Object> objects,
+            Object classRef,
+            Set<String> requiredAny) {
+        if (!(classRef instanceof AppleBinaryPropertyList.Uid uid)) {
             return false;
         }
+        int index = uid.value();
+        if (index <= 0 || index >= objects.size()) {
+            return false;
+        }
+        Object rawDesc = objects.get(index);
+        if (!(rawDesc instanceof Map<?, ?> descriptor)
+                || descriptor.size() != 2
+                || !(descriptor.get("$classname") instanceof String)
+                || !(descriptor.get("$classes") instanceof List<?> classes)) {
+            return false;
+        }
+        boolean hasNsObject = false;
+        boolean hasRequired = false;
+        for (Object item : classes) {
+            if (!(item instanceof String cls)) {
+                return false;
+            }
+            if ("NSObject".equals(cls)) {
+                hasNsObject = true;
+            }
+            if (requiredAny.contains(cls)) {
+                hasRequired = true;
+            }
+        }
+        return hasNsObject && hasRequired;
+    }
+
+    static boolean isSafeErrorDomain(String domain) {
+        return domain != null
+                && !domain.isEmpty()
+                && domain.length() <= MAX_ERROR_DOMAIN_LEN
+                && isPureAsciiErrorDomainChars(domain);
+    }
+
+    private static boolean isPureAsciiErrorDomainChars(String domain) {
         for (int i = 0; i < domain.length(); i++) {
             char c = domain.charAt(i);
             boolean ok = (c >= 'A' && c <= 'Z')
@@ -755,6 +1026,36 @@ final class KeyedArchiverCodec {
                     || (c >= '0' && c <= '9')
                     || c == '.'
                     || c == '_'
+                    || c == '-';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean isValidErrorChain(String chain) {
+        if (chain == null || chain.isEmpty() || chain.length() > MAX_ERROR_CHAIN_LEN) {
+            return false;
+        }
+        int len = chain.length();
+        for (int i = 0; i < len; i++) {
+            char c = chain.charAt(i);
+            if (c == ' ') {
+                if (i == 0 || i == len - 1) {
+                    return false;
+                }
+                continue;
+            }
+            boolean ok = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.'
+                    || c == '_'
+                    || c == ':'
+                    || c == ','
+                    || c == '>'
+                    || c == ';'
                     || c == '-';
             if (!ok) {
                 return false;

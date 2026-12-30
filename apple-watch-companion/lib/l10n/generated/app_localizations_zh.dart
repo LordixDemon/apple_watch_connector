@@ -4551,6 +4551,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get appleAccountWatchHardwareAnisetteRow => '硬件 Anisette';
 
   @override
+  String get appleAccountWatchAnisetteOnDemand => '按需获取';
+
+  @override
+  String get appleAccountWatchAnisetteUnlockWatch => '请解锁手表';
+
+  @override
   String get appleAccountRefreshWatchAccounts => '刷新手表账户';
 
   @override

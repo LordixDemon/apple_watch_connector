@@ -18,7 +18,21 @@ import java.util.Map;
  */
 final class AppleGsaResponseHarvester {
     static final int MAX_CONTINUATION_HEADERS = 16;
+    static final int MAX_STOREFRONT_BYTES = 64;
     private static final int MAX_HEADER_NAME_LEN = 128;
+    private static final byte[] COM_APPLE_PREFIX = "com.apple.".getBytes(StandardCharsets.US_ASCII);
+    private static final String[] DSID_PLIST_KEYS = new String[]{
+            "dsid", "DsPrsId", "dsPrsId", "DSID", "personID"
+    };
+    private static final String[] DSID_HEADERS = new String[]{
+            "X-Apple-DSID", "X-Apple-I-DSID", "X-Apple-DsPrsId", "X-Dsid"
+    };
+    private static final String[] STOREFRONT_PLIST_KEYS = new String[]{
+            "storefront", "storeFront", "storefrontID", "storeFrontID"
+    };
+    private static final String[] STOREFRONT_HEADERS = new String[]{
+            "X-Apple-Store-Front", "X-Apple-I-Store-Front", "X-Apple-Storefront"
+    };
 
     private AppleGsaResponseHarvester() {
     }
@@ -65,6 +79,7 @@ final class AppleGsaResponseHarvester {
         byte[] continuationKeyUtf8;
         byte[] passwordResetKeyUtf8;
         byte[] idmsDataUtf8;
+        byte[] storefrontUtf8;
         String authType;
         final Map<String, AppleAccountVaultCodec.TokenEntry> serviceTokens = new LinkedHashMap<>();
         final Map<String, ContinuationHeader> continuationHeaders = new LinkedHashMap<>();
@@ -97,6 +112,8 @@ final class AppleGsaResponseHarvester {
             passwordResetKeyUtf8 = null;
             BridgeCodecSupport.wipe(idmsDataUtf8);
             idmsDataUtf8 = null;
+            BridgeCodecSupport.wipe(storefrontUtf8);
+            storefrontUtf8 = null;
             for (AppleAccountVaultCodec.TokenEntry entry : serviceTokens.values()) {
                 entry.destroy();
             }
@@ -172,16 +189,14 @@ final class AppleGsaResponseHarvester {
                 }
             }
 
-            Object rawDsid = spd.get("dsid");
-            if (rawDsid instanceof String ds && !ds.isEmpty()) {
-                byte[] dsidBytes = encodeBoundedResponseHeaderUtf8(ds);
-                if (dsidBytes != null) {
-                    replaceBytesField(target.dsidUtf8, dsidBytes, v -> target.dsidUtf8 = v);
-                }
-            } else if (rawDsid instanceof Long dl) {
-                replaceBytesField(target.dsidUtf8,
-                        Long.toString(dl.longValue()).getBytes(StandardCharsets.US_ASCII),
-                        v -> target.dsidUtf8 = v);
+            byte[] dsidBytes = extractFirstValidatedDsid(spd, DSID_PLIST_KEYS);
+            if (dsidBytes != null) {
+                replaceBytesField(target.dsidUtf8, dsidBytes, v -> target.dsidUtf8 = v);
+            }
+
+            byte[] storefrontBytes = extractFirstValidatedStorefront(spd, STOREFRONT_PLIST_KEYS);
+            if (storefrontBytes != null) {
+                replaceBytesField(target.storefrontUtf8, storefrontBytes, v -> target.storefrontUtf8 = v);
             }
 
             Object rawIdmsData = spd.get("idmsdata");
@@ -225,6 +240,13 @@ final class AppleGsaResponseHarvester {
             Object rawTokens = spd.get("t");
             if (rawTokens instanceof Map<?, ?> tokensMap) {
                 mergePlistTokenMapInto(tokensMap, target);
+            }
+
+            if (target.petTokenUtf8 == null) {
+                byte[] directPet = extractDirectPet(spd);
+                if (directPet != null) {
+                    replaceBytesField(target.petTokenUtf8, directPet, v -> target.petTokenUtf8 = v);
+                }
             }
         } finally {
             BoundedXmlPlistParser.wipeDecodedGraph(parsedSpd);
@@ -279,6 +301,29 @@ final class AppleGsaResponseHarvester {
         }
     }
 
+    static void harvestAppTokenExtras(
+            Map<?, ?> etMap,
+            AppleGsaHttpClient.HttpResponse resp,
+            HarvestedData out) throws AppleGsaAuthSession.AuthException {
+        if (resp != null) {
+            harvestResponseHeadersInto(resp, out);
+        }
+        if (etMap != null) {
+            byte[] dsidBytes = extractFirstValidatedDsid(etMap, DSID_PLIST_KEYS);
+            if (dsidBytes != null) {
+                replaceBytesField(out.dsidUtf8, dsidBytes, v -> out.dsidUtf8 = v);
+            }
+            byte[] directPet = extractDirectPet(etMap);
+            if (directPet != null) {
+                replaceBytesField(out.petTokenUtf8, directPet, v -> out.petTokenUtf8 = v);
+            }
+            byte[] storefrontBytes = extractFirstValidatedStorefront(etMap, STOREFRONT_PLIST_KEYS);
+            if (storefrontBytes != null) {
+                replaceBytesField(out.storefrontUtf8, storefrontBytes, v -> out.storefrontUtf8 = v);
+            }
+        }
+    }
+
     /**
      * Harvests all binary-verified iOS 26.2 post-2FA HTTP response headers directly into a wipeable
      * {@link HarvestedData} bundle without re-running SRP {@code complete}.
@@ -320,26 +365,25 @@ final class AppleGsaResponseHarvester {
 
         String petHdr = resp.firstHeader("X-Apple-PE-Token");
         if (petHdr != null && !petHdr.isEmpty()) {
-            ParsedColonToken parsed = decodeColonToken(petHdr);
-            if (parsed != null) {
-                replaceBytesField(target.petTokenUtf8, parsed.valueUtf8, v -> target.petTokenUtf8 = v);
+            byte[] pet = decodeSingleTokenHeader(petHdr);
+            if (pet != null) {
+                replaceBytesField(target.petTokenUtf8, pet, v -> target.petTokenUtf8 = v);
             }
         }
 
         String hbHdr = resp.firstHeader("X-Apple-HB-Token");
         if (hbHdr != null && !hbHdr.isEmpty()) {
-            ParsedColonToken parsed = decodeColonToken(hbHdr);
-            if (parsed != null) {
-                replaceBytesField(target.hbTokenUtf8, parsed.valueUtf8, v -> target.hbTokenUtf8 = v);
+            byte[] hb = decodeSingleTokenHeader(hbHdr);
+            if (hb != null) {
+                replaceBytesField(target.hbTokenUtf8, hb, v -> target.hbTokenUtf8 = v);
             }
         }
 
         String slHdr = resp.firstHeader("X-Apple-SL-Token");
         if (slHdr != null && !slHdr.isEmpty()) {
-            ParsedColonToken parsed = decodeColonToken(slHdr);
-            if (parsed != null) {
-                replaceBytesField(target.shortLivedTokenUtf8, parsed.valueUtf8,
-                        v -> target.shortLivedTokenUtf8 = v);
+            byte[] sl = decodeSingleTokenHeader(slHdr);
+            if (sl != null) {
+                replaceBytesField(target.shortLivedTokenUtf8, sl, v -> target.shortLivedTokenUtf8 = v);
             }
         }
 
@@ -405,9 +449,26 @@ final class AppleGsaResponseHarvester {
             replaceBytesField(target.altDsidUtf8, altIdBytes, v -> target.altDsidUtf8 = v);
         }
 
-        byte[] dsidBytes = encodeBoundedResponseHeaderUtf8(resp.firstHeader("X-Apple-DSID"));
+        byte[] dsidBytes = null;
+        for (int i = 0; i < DSID_HEADERS.length; i++) {
+            dsidBytes = extractValidatedDsid(resp.firstHeader(DSID_HEADERS[i]));
+            if (dsidBytes != null) {
+                break;
+            }
+        }
         if (dsidBytes != null) {
             replaceBytesField(target.dsidUtf8, dsidBytes, v -> target.dsidUtf8 = v);
+        }
+
+        byte[] storefrontBytes = null;
+        for (int i = 0; i < STOREFRONT_HEADERS.length; i++) {
+            storefrontBytes = extractValidatedStorefront(resp.firstHeader(STOREFRONT_HEADERS[i]));
+            if (storefrontBytes != null) {
+                break;
+            }
+        }
+        if (storefrontBytes != null) {
+            replaceBytesField(target.storefrontUtf8, storefrontBytes, v -> target.storefrontUtf8 = v);
         }
 
         String authTypeHdr = resp.firstHeader("X-Apple-AK-Auth-Type");
@@ -462,6 +523,222 @@ final class AppleGsaResponseHarvester {
         } finally {
             BridgeCodecSupport.wipe(decoded);
         }
+    }
+
+    /**
+     * Zero-String decoder for single-token headers ({@code X-Apple-PE-Token},
+     * {@code X-Apple-HB-Token}, {@code X-Apple-SL-Token}) supporting raw {@code value},
+     * {@code value:duration[:cts]}, {@code com.apple.*:value[:lifetime]}, and
+     * {@code altDsid:value[:lifetime]} without allocating secret {@link String}s.
+     */
+    static byte[] decodeSingleTokenHeader(String base64Value) {
+        if (base64Value == null || base64Value.isEmpty()) {
+            return null;
+        }
+        byte[] decoded = decodeBase64Bounded(base64Value, AppleAccountVaultCodec.MAX_FIELD_BYTES * 2);
+        if (decoded == null || decoded.length == 0) {
+            BridgeCodecSupport.wipe(decoded);
+            return null;
+        }
+        try {
+            int start = 0;
+            int end = decoded.length;
+            while (start < end && isAsciiWhitespace((char) (decoded[start] & 0xFF))) {
+                start++;
+            }
+            while (end > start && isAsciiWhitespace((char) (decoded[end - 1] & 0xFF))) {
+                end--;
+            }
+            if (start >= end) {
+                return null;
+            }
+            int colon0 = indexOfByte(decoded, (byte) ':', start, end);
+            int valStart;
+            int valEnd;
+            if (colon0 < 0) {
+                valStart = start;
+                valEnd = end;
+            } else {
+                int colon1 = indexOfByte(decoded, (byte) ':', colon0 + 1, end);
+                int seg1Start = colon0 + 1;
+                int seg1End = colon1 < 0 ? end : colon1;
+                if (startsWithAsciiPrefix(decoded, start, colon0, COM_APPLE_PREFIX)) {
+                    valStart = seg1Start;
+                    valEnd = seg1End;
+                } else if (isNonEmptyAsciiDigits(decoded, seg1Start, seg1End)) {
+                    valStart = start;
+                    valEnd = colon0;
+                } else {
+                    valStart = seg1Start;
+                    valEnd = seg1End;
+                }
+            }
+            int len = valEnd - valStart;
+            if (len <= 0 || len > AppleAccountVaultCodec.MAX_FIELD_BYTES) {
+                return null;
+            }
+            return Arrays.copyOfRange(decoded, valStart, valEnd);
+        } finally {
+            BridgeCodecSupport.wipe(decoded);
+        }
+    }
+
+    static byte[] validateDecimalDsid(byte[] raw) {
+        if (raw == null || raw.length == 0) {
+            return null;
+        }
+        int start = 0;
+        int end = raw.length;
+        while (start < end && isAsciiWhitespace((char) (raw[start] & 0xFF))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace((char) (raw[end - 1] & 0xFF))) {
+            end--;
+        }
+        int len = end - start;
+        if (len <= 0 || len > 20 || !isNonEmptyAsciiDigits(raw, start, end)) {
+            return null;
+        }
+        byte[] trimmed = Arrays.copyOfRange(raw, start, end);
+        try {
+            long parsed = WatchAccountSyncCodec.parseDecimalLong(trimmed);
+            if (parsed <= 0L) {
+                BridgeCodecSupport.wipe(trimmed);
+                return null;
+            }
+            return trimmed;
+        } catch (IllegalArgumentException bad) {
+            BridgeCodecSupport.wipe(trimmed);
+            return null;
+        }
+    }
+
+    static byte[] extractValidatedDsid(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof byte[] bytes) {
+            return validateDecimalDsid(bytes);
+        }
+        if (raw instanceof String s) {
+            if (s.isEmpty() || s.length() > AppleAccountVaultCodec.MAX_FIELD_BYTES) {
+                return null;
+            }
+            byte[] utf8 = s.getBytes(StandardCharsets.UTF_8);
+            try {
+                return validateDecimalDsid(utf8);
+            } finally {
+                BridgeCodecSupport.wipe(utf8);
+            }
+        }
+        Long exact = extractExactLong(raw);
+        if (exact != null && exact.longValue() > 0L) {
+            return Long.toString(exact.longValue()).getBytes(StandardCharsets.US_ASCII);
+        }
+        return null;
+    }
+
+    static byte[] validateStorefront(byte[] raw) {
+        if (raw == null || raw.length == 0) {
+            return null;
+        }
+        int start = 0;
+        int end = raw.length;
+        while (start < end && isAsciiWhitespace((char) (raw[start] & 0xFF))) {
+            start++;
+        }
+        while (end > start && isAsciiWhitespace((char) (raw[end - 1] & 0xFF))) {
+            end--;
+        }
+        int len = end - start;
+        if (len <= 0 || len > MAX_STOREFRONT_BYTES) {
+            return null;
+        }
+        for (int i = start; i < end; i++) {
+            int b = raw[i] & 0xFF;
+            if (b < 0x20 || b > 0x7E) {
+                return null;
+            }
+        }
+        return Arrays.copyOfRange(raw, start, end);
+    }
+
+    static byte[] extractValidatedStorefront(Object raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw instanceof byte[] bytes) {
+            return validateStorefront(bytes);
+        }
+        if (raw instanceof String s) {
+            if (s.isEmpty() || s.length() > AppleAccountVaultCodec.MAX_FIELD_BYTES) {
+                return null;
+            }
+            byte[] utf8 = s.getBytes(StandardCharsets.UTF_8);
+            try {
+                return validateStorefront(utf8);
+            } finally {
+                BridgeCodecSupport.wipe(utf8);
+            }
+        }
+        Long exact = extractExactLong(raw);
+        if (exact != null && exact.longValue() > 0L) {
+            return Long.toString(exact.longValue()).getBytes(StandardCharsets.US_ASCII);
+        }
+        return null;
+    }
+
+    private static byte[] extractFirstValidatedDsid(Map<?, ?> map, String[] keys) {
+        for (int i = 0; i < keys.length; i++) {
+            byte[] val = extractValidatedDsid(map.get(keys[i]));
+            if (val != null) {
+                return val;
+            }
+        }
+        return null;
+    }
+
+    private static byte[] extractFirstValidatedStorefront(Map<?, ?> map, String[] keys) {
+        for (int i = 0; i < keys.length; i++) {
+            byte[] val = extractValidatedStorefront(map.get(keys[i]));
+            if (val != null) {
+                return val;
+            }
+        }
+        return null;
+    }
+
+    private static byte[] extractDirectPet(Map<?, ?> map) {
+        byte[] upper = extractUtf8OrBytes(map.get("PET"));
+        if (upper != null) {
+            return upper;
+        }
+        return extractUtf8OrBytes(map.get("pet"));
+    }
+
+    private static boolean startsWithAsciiPrefix(byte[] data, int start, int end, byte[] prefix) {
+        if (end - start < prefix.length) {
+            return false;
+        }
+        for (int i = 0; i < prefix.length; i++) {
+            if (data[start + i] != prefix[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isNonEmptyAsciiDigits(byte[] data, int start, int end) {
+        if (start >= end) {
+            return false;
+        }
+        for (int i = start; i < end; i++) {
+            int b = data[i] & 0xFF;
+            if (b < '0' || b > '9') {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

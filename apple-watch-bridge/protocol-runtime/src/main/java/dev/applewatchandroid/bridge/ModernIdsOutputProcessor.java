@@ -450,6 +450,13 @@ final class ModernIdsOutputProcessor {
                                             if (observed != null) observed.destroy();
                                         }
                                     }
+                                    ModernIdsSessionRunner.allowLegacyS3InternetRelayFromKnownBuild(
+                                            runner.activeIdsBridge, session.activePairingSessionRecord);
+                                    if (ModernIdsSessionRunner.isInternetRelayEnabled()
+                                            && (session.operationalPairingId == null
+                                                    || runner.operationalSnapshotPublished)) {
+                                        runner.activeIdsBridge.enableInternetRelay(ProtocolHost::log);
+                                    }
                                 }
                             }
                             runner.appServices.publishHealthPeerIdentity();
@@ -752,6 +759,15 @@ final class ModernIdsOutputProcessor {
                                 session.activePairingSessionRecord.peerIdsDeviceId(), maximum, build);
                         try { session.persistAndReplaceActivePairingSession(observed); observed = null; }
                         finally { if (observed != null) observed.destroy(); }
+                    }
+                    if (runner.activeIdsBridge != null) {
+                        ModernIdsSessionRunner.allowLegacyS3InternetRelayFromKnownBuild(
+                                runner.activeIdsBridge, session.activePairingSessionRecord);
+                        if (ModernIdsSessionRunner.isInternetRelayEnabled()
+                                && (session.operationalPairingId == null
+                                        || runner.operationalSnapshotPublished)) {
+                            runner.activeIdsBridge.enableInternetRelay(ProtocolHost::log);
+                        }
                     }
                     if (session.postCommit.activeInitialSetup == null && runner.activeIdsBridge.dataLanesReadyForApplication()) {
                         // Restored setup may have joined data lanes before the Hello

@@ -899,21 +899,15 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             byte[] companionUrlUtf8) {
         // Best-effort isolated per-token minting when session keys permit apptokens.
         if (session.hasAppTokensSessionKeys()) {
-            AppleAccountVaultCodec.SanitizedStatus cur = session.sanitizedStatus();
             String[] wanted = new String[]{
-                    AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH,
                     AppleAccountVaultCodec.TOKEN_PET,
+                    AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH,
                     AppleAccountVaultCodec.TOKEN_PLT,
                     AppleAccountVaultCodec.TOKEN_IDMSDATA
             };
-            boolean[] present = new boolean[]{
-                    cur.hasPassbookAuth(),
-                    cur.hasPet(),
-                    cur.hasPlt(),
-                    cur.hasIdmsData()
-            };
             for (int i = 0; i < wanted.length; i++) {
-                if (present[i]) {
+                AppleAccountVaultCodec.SanitizedStatus cur = session.sanitizedStatus();
+                if (hasWantedAppToken(cur, wanted[i])) {
                     continue;
                 }
                 if (!isCurrentGeneration(gen)) {
@@ -976,6 +970,23 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             session.destroy();
         }
         notifyListener(signedInSnap);
+    }
+
+    private static boolean hasWantedAppToken(
+            AppleAccountVaultCodec.SanitizedStatus status, String tokenName) {
+        if (AppleAccountVaultCodec.TOKEN_PET.equals(tokenName)) {
+            return status.hasPet();
+        }
+        if (AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH.equals(tokenName)) {
+            return status.hasPassbookAuth();
+        }
+        if (AppleAccountVaultCodec.TOKEN_PLT.equals(tokenName)) {
+            return status.hasPlt();
+        }
+        if (AppleAccountVaultCodec.TOKEN_IDMSDATA.equals(tokenName)) {
+            return status.hasIdmsData();
+        }
+        return false;
     }
 
     /**

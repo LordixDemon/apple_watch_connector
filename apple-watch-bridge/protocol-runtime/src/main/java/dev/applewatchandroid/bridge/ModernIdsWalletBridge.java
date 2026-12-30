@@ -37,6 +37,7 @@ final class ModernIdsWalletBridge {
     private boolean autoReadinessQueried;
     private boolean lastPublishedProxyAck;
     private boolean lastPublishedRelayEnabled;
+    private boolean lastPublishedRelayLegacyS3;
 
     ModernIdsWalletBridge(HalTransportSession session, ModernIdsSessionRunner runner) {
         this.session = session;
@@ -200,7 +201,8 @@ final class ModernIdsWalletBridge {
         }
         WatchInternetRelaySession.TelemetrySnapshot relay = runner.activeIdsBridge.internetRelayTelemetry();
         if (relay.proxyAnnouncementAcknowledged() != lastPublishedProxyAck
-                || relay.enabled() != lastPublishedRelayEnabled) {
+                || relay.enabled() != lastPublishedRelayEnabled
+                || relay.legacyS3() != lastPublishedRelayLegacyS3) {
             publishReadinessSnapshot();
         }
     }
@@ -225,6 +227,7 @@ final class ModernIdsWalletBridge {
         autoReadinessQueried = false;
         lastPublishedProxyAck = false;
         lastPublishedRelayEnabled = false;
+        lastPublishedRelayLegacyS3 = false;
     }
 
     // -------------------------------------------------------------------------
@@ -457,6 +460,7 @@ final class ModernIdsWalletBridge {
         readinessRevision++;
         lastPublishedProxyAck = relay.proxyAnnouncementAcknowledged();
         lastPublishedRelayEnabled = relay.enabled();
+        lastPublishedRelayLegacyS3 = relay.legacyS3();
         WatchWalletSyncCodec.ReadinessSnapshot snapshot = new WatchWalletSyncCodec.ReadinessSnapshot(
                 WatchWalletSyncCodec.SCHEMA_VERSION,
                 pair,

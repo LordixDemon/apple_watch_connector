@@ -20,6 +20,18 @@ final class ModernIdsSessionRunner {
     static boolean isInternetRelayEnabled() {
         return !"false".equalsIgnoreCase(System.getProperty("watch.internet.relay"));
     }
+
+    static void allowLegacyS3InternetRelayFromKnownBuild(
+            NormalLinkIdsSessionBridge bridge,
+            PairingSessionRecord record) {
+        if (bridge == null || !bridge.isLegacyS3()) {
+            return;
+        }
+        if (record != null) {
+            bridge.allowLegacyS3InternetRelay(record.peerBuildVersion());
+        }
+        bridge.allowLegacyS3InternetRelay(bridge.observedPeerBuildVersion());
+    }
     private final HalTransportSession session;
     NormalLinkIdsSessionBridge activeIdsBridge;
     IdsBootstrapState activeIdsBootstrap;
@@ -583,11 +595,9 @@ final class ModernIdsSessionRunner {
                 bridge.configureLegacyS3ServiceConnector();
                 log("IDS: watchOS 6-8 legacy S3 uses Class C control, a post-handshake NWSC prelude, and uncompressed NetworkRelay IPv6 framing.");
             }
+            allowLegacyS3InternetRelayFromKnownBuild(bridge, session.activePairingSessionRecord);
             if (session.operationalPairingId == null
                     && isInternetRelayEnabled()) {
-                if (session.activePairingSessionRecord != null) {
-                    bridge.allowLegacyS3InternetRelay(session.activePairingSessionRecord.peerBuildVersion());
-                }
                 bridge.enableInternetRelay(ProtocolHost::log);
             }
             if ("true".equalsIgnoreCase(System.getProperty("watch.airtraffic.enabled"))) {

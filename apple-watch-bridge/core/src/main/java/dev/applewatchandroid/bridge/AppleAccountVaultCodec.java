@@ -155,6 +155,7 @@ final class AppleAccountVaultCodec {
         private final byte[] idmsDataUtf8;
         private final byte[] localDeviceUuidUtf8;
         private final byte[] companionAnisetteUrlUtf8;
+        private final byte[] storefrontUtf8;
         private final Map<String, TokenEntry> serviceTokens;
         private boolean destroyed;
 
@@ -180,6 +181,54 @@ final class AppleAccountVaultCodec {
                 byte[] localDeviceUuidUtf8,
                 byte[] companionAnisetteUrlUtf8,
                 Map<String, TokenEntry> serviceTokens) {
+            this(
+                    schemaVersion,
+                    updatedAtEpochMs,
+                    anisetteMode,
+                    authType,
+                    sessionCookieIsString,
+                    appleIdUtf8,
+                    altDsidUtf8,
+                    dsidUtf8,
+                    gsIdmsTokenUtf8,
+                    sessionKeySk,
+                    encryptedSessionKey,
+                    sessionCookieC,
+                    petTokenUtf8,
+                    hbTokenUtf8,
+                    shortLivedTokenUtf8,
+                    continuationKeyUtf8,
+                    passwordResetKeyUtf8,
+                    idmsDataUtf8,
+                    localDeviceUuidUtf8,
+                    companionAnisetteUrlUtf8,
+                    serviceTokens,
+                    null);
+        }
+
+        VaultRecord(
+                int schemaVersion,
+                long updatedAtEpochMs,
+                String anisetteMode,
+                String authType,
+                boolean sessionCookieIsString,
+                byte[] appleIdUtf8,
+                byte[] altDsidUtf8,
+                byte[] dsidUtf8,
+                byte[] gsIdmsTokenUtf8,
+                byte[] sessionKeySk,
+                byte[] encryptedSessionKey,
+                byte[] sessionCookieC,
+                byte[] petTokenUtf8,
+                byte[] hbTokenUtf8,
+                byte[] shortLivedTokenUtf8,
+                byte[] continuationKeyUtf8,
+                byte[] passwordResetKeyUtf8,
+                byte[] idmsDataUtf8,
+                byte[] localDeviceUuidUtf8,
+                byte[] companionAnisetteUrlUtf8,
+                Map<String, TokenEntry> serviceTokens,
+                byte[] storefrontUtf8) {
             if (schemaVersion != SCHEMA_VERSION) {
                 throw new IllegalArgumentException("Unsupported Apple account vault schema version");
             }
@@ -207,6 +256,7 @@ final class AppleAccountVaultCodec {
             byte[] cIdmsData = null;
             byte[] cLocalDeviceUuid = null;
             byte[] cCompanionAnisetteUrl = null;
+            byte[] cStorefront = null;
             LinkedHashMap<String, TokenEntry> tokenCopies = new LinkedHashMap<>();
             boolean ok = false;
             try {
@@ -225,6 +275,7 @@ final class AppleAccountVaultCodec {
                 cIdmsData = cloneBoundedField(idmsDataUtf8);
                 cLocalDeviceUuid = cloneBoundedField(localDeviceUuidUtf8);
                 cCompanionAnisetteUrl = cloneBoundedField(companionAnisetteUrlUtf8);
+                cStorefront = cloneBoundedField(storefrontUtf8);
 
                 if (serviceTokens != null) {
                     if (serviceTokens.size() > MAX_SERVICE_TOKENS) {
@@ -258,6 +309,7 @@ final class AppleAccountVaultCodec {
                     wipe(cIdmsData);
                     wipe(cLocalDeviceUuid);
                     wipe(cCompanionAnisetteUrl);
+                    wipe(cStorefront);
                     destroyTokenMap(tokenCopies);
                 }
             }
@@ -282,6 +334,7 @@ final class AppleAccountVaultCodec {
             this.idmsDataUtf8 = cIdmsData;
             this.localDeviceUuidUtf8 = cLocalDeviceUuid;
             this.companionAnisetteUrlUtf8 = cCompanionAnisetteUrl;
+            this.storefrontUtf8 = cStorefront;
             this.serviceTokens = Collections.unmodifiableMap(tokenCopies);
         }
 
@@ -306,6 +359,7 @@ final class AppleAccountVaultCodec {
         byte[] idmsDataUtf8() { return copyIfAlive(idmsDataUtf8); }
         byte[] localDeviceUuidUtf8() { return copyIfAlive(localDeviceUuidUtf8); }
         byte[] companionAnisetteUrlUtf8() { return copyIfAlive(companionAnisetteUrlUtf8); }
+        byte[] storefrontUtf8() { return copyIfAlive(storefrontUtf8); }
 
         Map<String, TokenEntry> copyServiceTokens() {
             if (destroyed) {
@@ -390,7 +444,8 @@ final class AppleAccountVaultCodec {
                     idmsDataUtf8,
                     localDeviceUuidUtf8,
                     companionAnisetteUrlUtf8,
-                    serviceTokens);
+                    serviceTokens,
+                    storefrontUtf8);
         }
 
         void destroy() {
@@ -431,6 +486,7 @@ final class AppleAccountVaultCodec {
             wipe(idmsDataUtf8);
             wipe(localDeviceUuidUtf8);
             wipe(companionAnisetteUrlUtf8);
+            wipe(storefrontUtf8);
         }
     }
 
@@ -469,6 +525,7 @@ final class AppleAccountVaultCodec {
             putIfPresent(root, "idmsDataUtf8", record.idmsDataUtf8());
             putIfPresent(root, "localDeviceUuidUtf8", record.localDeviceUuidUtf8());
             putIfPresent(root, "companionAnisetteUrlUtf8", record.companionAnisetteUrlUtf8());
+            putIfPresent(root, "storefrontUtf8", record.storefrontUtf8());
 
             Map<String, TokenEntry> tokens = record.copyServiceTokens();
             try {
@@ -552,6 +609,7 @@ final class AppleAccountVaultCodec {
             byte[] idmsDataUtf8 = optionalBytesField(map, "idmsDataUtf8");
             byte[] localDeviceUuidUtf8 = optionalBytesField(map, "localDeviceUuidUtf8");
             byte[] companionAnisetteUrlUtf8 = optionalBytesField(map, "companionAnisetteUrlUtf8");
+            byte[] storefrontUtf8 = optionalBytesField(map, "storefrontUtf8");
 
             Object rawTokens = map.get("serviceTokens");
             if (rawTokens != null) {
@@ -600,7 +658,8 @@ final class AppleAccountVaultCodec {
                     idmsDataUtf8,
                     localDeviceUuidUtf8,
                     companionAnisetteUrlUtf8,
-                    serviceTokens);
+                    serviceTokens,
+                    storefrontUtf8);
             ok = true;
             return record;
         } catch (IllegalArgumentException bad) {

@@ -111,9 +111,20 @@ final class ModernIdsWatchAccountSyncBridge {
                         internalAccountsRefresh.accept(remoteCid);
                     }
                 }
-                log("WATCH ACCOUNT SYNC REPLY RX: matched=" + outcome.matched()
-                        + " success=" + outcome.success()
-                        + "; values logged=false.");
+                StringBuilder replyLog = new StringBuilder(128);
+                replyLog.append("WATCH ACCOUNT SYNC REPLY RX: matched=").append(outcome.matched())
+                        .append(" success=").append(outcome.success());
+                if (decoded.errorDomain() != null) {
+                    replyLog.append(" domain=").append(decoded.errorDomain());
+                }
+                if (decoded.errorCode() != null) {
+                    replyLog.append(" code=").append(decoded.errorCode());
+                }
+                if (decoded.underlyingErrorChain() != null) {
+                    replyLog.append(" underlying=").append(decoded.underlyingErrorChain());
+                }
+                replyLog.append("; values logged=false.");
+                log(replyLog.toString());
                 return;
             }
 

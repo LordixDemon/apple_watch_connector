@@ -1445,6 +1445,8 @@
   "appleAccountWatchHardwareSection": "워치 하드웨어 준비 상태",
   "appleAccountWatchAkDeviceRow": "워치 식별 정보",
   "appleAccountWatchHardwareAnisetteRow": "하드웨어 Anisette",
+  "appleAccountWatchAnisetteOnDemand": "요청 시",
+  "appleAccountWatchAnisetteUnlockWatch": "워치 잠금 해제",
   "appleAccountRefreshWatchAccounts": "워치 계정 새로고침",
   "appleAccountSyncMediaButton": "미디어 및 구입 항목 동기화",
   "appleAccountSyncICloudButton": "iCloud 동기화",

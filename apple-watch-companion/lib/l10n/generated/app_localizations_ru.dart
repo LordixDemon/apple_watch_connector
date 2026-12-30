@@ -4782,6 +4782,12 @@ class AppLocalizationsRu extends AppLocalizations {
   String get appleAccountWatchHardwareAnisetteRow => 'Аппаратный Anisette';
 
   @override
+  String get appleAccountWatchAnisetteOnDemand => 'По запросу';
+
+  @override
+  String get appleAccountWatchAnisetteUnlockWatch => 'Разблокируйте часы';
+
+  @override
   String get appleAccountRefreshWatchAccounts => 'Обновить аккаунты на часах';
 
   @override

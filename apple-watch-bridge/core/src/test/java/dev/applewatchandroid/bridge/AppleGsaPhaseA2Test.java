@@ -1449,6 +1449,306 @@ public final class AppleGsaPhaseA2Test {
     }
 
     // -------------------------------------------------------------------------
+    // 8. Issue #64 GSA Harvesting, Storefront Vault Compat & apptokens Retry
+    // -------------------------------------------------------------------------
+
+    @Test
+    public void decodeSingleTokenHeaderAndExpandedDsidPetStorefrontHarvesting() throws Exception {
+        // decodeSingleTokenHeader: no colon, <val>:<duration>[:<cts>], com.apple.*:<val>:<lt>, <altDsid>:<val>:<lt>
+        assertEquals("raw-pet-token", new String(
+                AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                        Base64.getEncoder().encodeToString("raw-pet-token".getBytes(StandardCharsets.UTF_8))),
+                StandardCharsets.UTF_8));
+        assertEquals("pet-val-1", new String(
+                AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                        Base64.getEncoder().encodeToString("pet-val-1:600".getBytes(StandardCharsets.UTF_8))),
+                StandardCharsets.UTF_8));
+        assertEquals("pet-val-2", new String(
+                AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                        Base64.getEncoder().encodeToString("pet-val-2:600:1760000000".getBytes(StandardCharsets.UTF_8))),
+                StandardCharsets.UTF_8));
+        assertEquals("pet-val-3", new String(
+                AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                        Base64.getEncoder().encodeToString("com.apple.gs.idms.pet:pet-val-3:600".getBytes(StandardCharsets.UTF_8))),
+                StandardCharsets.UTF_8));
+        assertEquals("pet-secret-val", new String(
+                AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                        Base64.getEncoder().encodeToString("001234-5678:pet-secret-val:600".getBytes(StandardCharsets.UTF_8))),
+                StandardCharsets.UTF_8));
+        // Full 8192B token inside com.apple.gs.idms.pet:<8192B>:600 must NOT be rejected pre-split!
+        String maxToken = "T".repeat(AppleAccountVaultCodec.MAX_FIELD_BYTES);
+        byte[] decodedMax = AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                Base64.getEncoder().encodeToString(
+                        ("com.apple.gs.idms.pet:" + maxToken + ":600").getBytes(StandardCharsets.UTF_8)));
+        assertNotNull(decodedMax);
+        assertEquals(AppleAccountVaultCodec.MAX_FIELD_BYTES, decodedMax.length);
+        // Reject empty / whitespace-only / invalid base64 / >8192B extracted token
+        assertNull(AppleGsaResponseHarvester.decodeSingleTokenHeader(""));
+        assertNull(AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                Base64.getEncoder().encodeToString("   ".getBytes(StandardCharsets.UTF_8))));
+        assertNull(AppleGsaResponseHarvester.decodeSingleTokenHeader("!!!not-b64!!!"));
+        assertNull(AppleGsaResponseHarvester.decodeSingleTokenHeader(
+                Base64.getEncoder().encodeToString(("T".repeat(AppleAccountVaultCodec.MAX_FIELD_BYTES + 1))
+                        .getBytes(StandardCharsets.UTF_8))));
+
+        // Expanded DSID validation rejects <=0 sentinels & non-digits, accepts positive String/Long/byte[]
+        assertNull(AppleGsaResponseHarvester.extractValidatedDsid("0"));
+        assertNull(AppleGsaResponseHarvester.extractValidatedDsid("-1"));
+        assertNull(AppleGsaResponseHarvester.extractValidatedDsid(Long.valueOf(0L)));
+        assertNull(AppleGsaResponseHarvester.extractValidatedDsid(Long.valueOf(-5L)));
+        assertNull(AppleGsaResponseHarvester.extractValidatedDsid("12a34"));
+        assertEquals("987654321", new String(
+                AppleGsaResponseHarvester.extractValidatedDsid("  987654321 \n"), StandardCharsets.US_ASCII));
+        assertEquals("424242", new String(
+                AppleGsaResponseHarvester.extractValidatedDsid(Long.valueOf(424242L)), StandardCharsets.US_ASCII));
+
+        // SPD harvesting: DsPrsId, direct PET fallback, storefrontID
+        byte[] spdXml = BoundedXmlPlistParser.encodeXmlPlist(Map.of(
+                "adsid", "ALT-SPD-1",
+                "GsIdmsToken", "MASTER-1",
+                "DsPrsId", "1122334455",
+                "PET", "direct-spd-pet",
+                "storefrontID", "143441-1,29"), 16 * 1024, 8, 128);
+        try (AppleGsaResponseHarvester.HarvestedData h = new AppleGsaResponseHarvester.HarvestedData()) {
+            AppleGsaResponseHarvester.extractVerifiedSpdInto(spdXml, h);
+            assertEquals("1122334455", new String(h.dsidUtf8, StandardCharsets.US_ASCII));
+            assertEquals("direct-spd-pet", new String(h.petTokenUtf8, StandardCharsets.UTF_8));
+            assertEquals("143441-1,29", new String(h.storefrontUtf8, StandardCharsets.US_ASCII));
+        }
+
+        // Response header harvesting (X-Apple-I-DSID, X-Apple-I-Store-Front, X-Apple-PE-Token raw value)
+        // AND sk-authenticated etMap precedence over unencrypted HTTP headers!
+        Map<String, List<String>> hdrs = new LinkedHashMap<>();
+        hdrs.put("X-Apple-I-DSID", List.of("555666777"));
+        hdrs.put("X-Apple-I-Store-Front", List.of("143441-1,29"));
+        hdrs.put("X-Apple-PE-Token", List.of(
+                Base64.getEncoder().encodeToString("hdr-pet-val:600".getBytes(StandardCharsets.UTF_8))));
+        try (AppleGsaHttpClient.HttpResponse resp =
+                     new AppleGsaHttpClient.HttpResponse(200, hdrs, new byte[0], new byte[32]);
+             AppleGsaResponseHarvester.HarvestedData h = new AppleGsaResponseHarvester.HarvestedData()) {
+            AppleGsaResponseHarvester.harvestAppTokenExtras(
+                    Map.of("personID", "999888777", "storefront", "143444-2,32"),
+                    resp,
+                    h);
+            assertEquals("etMap dsid must take precedence over HTTP header",
+                    "999888777", new String(h.dsidUtf8, StandardCharsets.US_ASCII));
+            assertEquals("etMap storefront must take precedence over HTTP header",
+                    "143444-2,32", new String(h.storefrontUtf8, StandardCharsets.US_ASCII));
+            assertEquals("HTTP header PET preserved when etMap lacks PET",
+                    "hdr-pet-val", new String(h.petTokenUtf8, StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test
+    public void vaultRecordSupportsStorefrontRoundTripCopyWipeAndLegacyV1BackwardCompat() throws Exception {
+        SecretKey key = new SecretKeySpec(new byte[32], "AES");
+        byte[] iv = new byte[AppleAccountVaultCodec.IV_LENGTH];
+        Arrays.fill(iv, (byte) 0x33);
+
+        // 1. Legacy v1 vault without storefrontUtf8 decodes cleanly with null storefront
+        try (AppleAccountVaultCodec.VaultRecord legacy = new AppleAccountVaultCodec.VaultRecord(
+                AppleAccountVaultCodec.SCHEMA_VERSION,
+                1_760_000_000_000L,
+                "WATCH_DIRECT",
+                "hsa2",
+                false,
+                "legacy@icloud.test".getBytes(StandardCharsets.UTF_8),
+                "ALT-LEGACY".getBytes(StandardCharsets.UTF_8),
+                "123456".getBytes(StandardCharsets.UTF_8),
+                "master-legacy".getBytes(StandardCharsets.UTF_8),
+                null, null, null, null, null, null, null, null, null, null, null,
+                Map.of())) {
+            byte[] legacyPlain = AppleAccountVaultCodec.encodePlaintext(legacy);
+            try (AppleAccountVaultCodec.VaultRecord decoded = AppleAccountVaultCodec.decodePlaintext(legacyPlain)) {
+                assertNull(decoded.storefrontUtf8());
+                assertEquals("legacy@icloud.test", new String(decoded.appleIdUtf8(), StandardCharsets.UTF_8));
+            }
+        }
+
+        // 2. 22-arg VaultRecord round-trips storefrontUtf8 through seal/open & copy(), wipes on destroy()
+        byte[] sf = "143441-1,29".getBytes(StandardCharsets.UTF_8);
+        try (AppleAccountVaultCodec.VaultRecord rec = new AppleAccountVaultCodec.VaultRecord(
+                AppleAccountVaultCodec.SCHEMA_VERSION,
+                1_760_000_000_000L,
+                "WATCH_DIRECT",
+                "hsa2",
+                false,
+                "sf@icloud.test".getBytes(StandardCharsets.UTF_8),
+                "ALT-SF".getBytes(StandardCharsets.UTF_8),
+                "123456".getBytes(StandardCharsets.UTF_8),
+                "master-sf".getBytes(StandardCharsets.UTF_8),
+                null, null, null, null, null, null, null, null, null, null, null,
+                Map.of(),
+                sf);
+             AppleAccountVaultCodec.VaultRecord copied = rec.copy()) {
+            assertArrayEquals(sf, copied.storefrontUtf8());
+            byte[] sealed = AppleAccountVaultCodec.sealWithIv(rec, key, AppleAccountVaultCodec.DEFAULT_SCOPE, iv);
+            try (AppleAccountVaultCodec.VaultRecord opened =
+                         AppleAccountVaultCodec.open(sealed, key, AppleAccountVaultCodec.DEFAULT_SCOPE)) {
+                assertArrayEquals(sf, opened.storefrontUtf8());
+            }
+            copied.destroy();
+            assertNull(copied.storefrontUtf8());
+        }
+    }
+
+    @Test
+    public void fetchAppTokensRetries435436443AndHarvestsHeadersAndEtMapWithSkPrecedence() throws Exception {
+        char[] user = "retry.apptokens@icloud.test".toCharArray();
+        char[] pass = "RetryAppTokens!2026".toCharArray();
+        byte[] certHash = DurableFileIo.newSha256().digest("mock-cert-retry".getBytes(StandardCharsets.US_ASCII));
+        byte[] sk = new byte[32];
+        Arrays.fill(sk, (byte) 0x6B);
+        byte[] binCookie = new byte[]{0x10, 0x20, 0x30, 0x40};
+
+        // Case 1: 435 URL switch -> single retry succeeds, harvests storefront/dsid/PET with sk precedence
+        MockGsaBackend base = new MockGsaBackend(user, pass, certHash, sk, binCookie, binCookie, false, false, null);
+        AtomicInteger appTokensAttempt = new AtomicInteger();
+        AtomicInteger anisetteFetches = new AtomicInteger();
+        long fixedNowMs = 1_760_000_000_000L;
+        AppleGsaHttpClient.HttpTransport retryTransport = request -> {
+            if ("/grandslam/GsService2".equals(request.uri().getPath())) {
+                Map<?, ?> root = (Map<?, ?>) BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                        request.body(), 64 * 1024, 16, 1024);
+                Map<?, ?> req = (Map<?, ?>) root.get("Request");
+                if ("apptokens".equals(req.get("o"))) {
+                    int call = appTokensAttempt.incrementAndGet();
+                    if (call == 1) {
+                        byte[] resp435 = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of("Status", Map.of(
+                                        "hsc", Long.valueOf(435L),
+                                        "ec", Long.valueOf(0L),
+                                        "X-Apple-I-Data", "switch-token-1"))),
+                                16 * 1024, 8, 128);
+                        return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp435, certHash);
+                    }
+                    if (call == 2) {
+                        byte[] resp443 = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of("Status", Map.of(
+                                        "hsc", Long.valueOf(443L),
+                                        "ec", Long.valueOf(0L),
+                                        "st", Long.valueOf((fixedNowMs / 1000L) + 120L)))),
+                                16 * 1024, 8, 128);
+                        return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp443, certHash);
+                    }
+                    // Attempt 3: succeeds with both HTTP headers (unencrypted) and encrypted etMap
+                    try {
+                        byte[] etPlain = BoundedXmlPlistParser.encodeXmlPlist(Map.of(
+                                "storefrontID", "143441-1,29",
+                                "t", Map.of(
+                                        AppleAccountVaultCodec.TOKEN_PET,
+                                        Map.of("token", "sk-authenticated-pet", "duration", Long.valueOf(600L)))),
+                                16 * 1024, 8, 128);
+                        byte[] iv16 = new byte[16];
+                        Arrays.fill(iv16, (byte) 0x7C);
+                        byte[] et = AppleGsaSrpClient.encryptAppTokensEtForTest(sk, iv16, etPlain);
+                        byte[] respOk = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of(
+                                        "Status", Map.of("ec", Long.valueOf(0L), "hsc", Long.valueOf(200L)),
+                                        "et", et)),
+                                32 * 1024, 8, 128);
+                        Map<String, List<String>> hdrs = Map.of(
+                                "X-Apple-GS-Token", List.of(Base64.getEncoder().encodeToString(
+                                        "com.apple.gs.idms.pet:spoofed-header-pet:600".getBytes(StandardCharsets.UTF_8))),
+                                "X-Apple-I-Store-Front", List.of("999999-9,99"));
+                        return new AppleGsaHttpClient.HttpResponse(200, hdrs, respOk, certHash);
+                    } catch (GeneralSecurityException gse) {
+                        throw new IOException(gse);
+                    }
+                }
+            }
+            return base.execute(request);
+        };
+
+        AppleGsaAuthSession.Config cfg = new AppleGsaAuthSession.Config(
+                AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT,
+                () -> {
+                    anisetteFetches.incrementAndGet();
+                    return new WatchAnisetteCodec.AnisetteData(
+                            "MID".getBytes(StandardCharsets.UTF_8),
+                            "OTP".getBytes(StandardCharsets.UTF_8),
+                            42L);
+                },
+                null, null, "LOCAL-UUID".getBytes(StandardCharsets.UTF_8),
+                null, null, null, false,
+                () -> fixedNowMs, new SecureRandom(), retryTransport);
+        try (AppleGsaAuthSession session = new AppleGsaAuthSession(cfg)) {
+            assertTrue(session.beginSignIn(user, pass) instanceof AppleGsaAuthSession.AuthOutcome.Authenticated);
+            int beforeFetches = anisetteFetches.get();
+            AppleAccountVaultCodec.SanitizedStatus st =
+                    session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PET));
+            assertTrue(st.hasPet());
+            assertEquals("Expected 3 apptokens calls (435 -> 443 -> 200)", 3, appTokensAttempt.get());
+            assertTrue("Expected URL switch lookup with idata=switch-token-1", base.sawUrlSwitchLookup);
+            assertEquals("Expected clock offset persisted (+120_000ms)", 120_000L, session.serverClockOffsetMs());
+            assertEquals("Expected fresh Anisette fetch on each apptokens attempt", 3, anisetteFetches.get() - beforeFetches);
+
+            try (AppleAccountVaultCodec.VaultRecord exported = session.exportVaultRecord(null);
+                 AppleAccountVaultCodec.TokenEntry petEntry = exported.copyServiceToken(AppleAccountVaultCodec.TOKEN_PET)) {
+                assertNotNull(petEntry);
+                assertEquals("sk-authenticated tokensMap must overwrite unencrypted X-Apple-GS-Token header",
+                        "sk-authenticated-pet", new String(petEntry.valueUtf8(), StandardCharsets.UTF_8));
+                assertEquals("sk-authenticated etMap storefront must overwrite unencrypted header",
+                        "143441-1,29", new String(exported.storefrontUtf8(), StandardCharsets.US_ASCII));
+            }
+        }
+
+        // Case 2: 436 stale Anisette single retry succeeds; double 435 exceeds retry limit cleanly.
+        MockGsaBackend base436 = new MockGsaBackend(user, pass, certHash, sk, binCookie, binCookie, false, false, null);
+        AtomicInteger calls436 = new AtomicInteger();
+        AppleGsaHttpClient.HttpTransport transport436 = request -> {
+            if ("/grandslam/GsService2".equals(request.uri().getPath())) {
+                Map<?, ?> root = (Map<?, ?>) BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                        request.body(), 64 * 1024, 16, 1024);
+                Map<?, ?> req = (Map<?, ?>) root.get("Request");
+                if ("apptokens".equals(req.get("o"))) {
+                    int call = calls436.incrementAndGet();
+                    if (call == 1) {
+                        byte[] resp436 = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of("Status", Map.of(
+                                        "hsc", Long.valueOf(436L), "ec", Long.valueOf(0L)))),
+                                16 * 1024, 8, 128);
+                        return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp436, certHash);
+                    }
+                    if (call >= 3) {
+                        // Repeated 435 to verify retry cap throws SERVER_ERROR(435)
+                        byte[] resp435 = BoundedXmlPlistParser.encodeXmlPlist(
+                                Map.of("Response", Map.of("Status", Map.of(
+                                        "hsc", Long.valueOf(435L),
+                                        "ec", Long.valueOf(0L),
+                                        "X-Apple-I-Data", "switch-token-1"))),
+                                16 * 1024, 8, 128);
+                        return new AppleGsaHttpClient.HttpResponse(200, Map.of(), resp435, certHash);
+                    }
+                }
+            }
+            return base436.execute(request);
+        };
+        AppleGsaAuthSession.Config cfg436 = new AppleGsaAuthSession.Config(
+                AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT,
+                () -> new WatchAnisetteCodec.AnisetteData(
+                        "MID".getBytes(StandardCharsets.UTF_8),
+                        "OTP".getBytes(StandardCharsets.UTF_8),
+                        42L),
+                null, null, "LOCAL-UUID".getBytes(StandardCharsets.UTF_8),
+                null, null, null, false,
+                () -> fixedNowMs, new SecureRandom(), transport436);
+        try (AppleGsaAuthSession session = new AppleGsaAuthSession(cfg436)) {
+            assertTrue(session.beginSignIn(user, pass) instanceof AppleGsaAuthSession.AuthOutcome.Authenticated);
+            AppleAccountVaultCodec.SanitizedStatus okAfter436 =
+                    session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+            assertTrue(okAfter436.hasPassbookAuth());
+            assertEquals(2, calls436.get());
+
+            AppleGsaAuthSession.AuthException capErr = assertThrows(
+                    AppleGsaAuthSession.AuthException.class,
+                    () -> session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PET)));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.SERVER_ERROR, capErr.errorCode());
+            assertEquals(Integer.valueOf(435), capErr.httpStatusCode());
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Test Helpers & Synthetic SRP/GSA Backend
     // -------------------------------------------------------------------------
 

@@ -74,6 +74,7 @@ final class WatchAccountSyncCodec {
             "lastErrorDomain",
             "lastErrorCode",
             "lastErrorReason",
+            "lastErrorChain",
             "pendingPromptIdn",
             "pendingPromptAccountType",
             "pendingPromptObservedAtMs",
@@ -655,10 +656,17 @@ final class WatchAccountSyncCodec {
             Boolean success,
             String errorDomain,
             Long errorCode,
+            String underlyingErrorChain,
             boolean hasResult,
             String command,
             String accountType,
             boolean hasProxiedDeviceData) {
+
+        DecodedMessage {
+            if (underlyingErrorChain != null && !KeyedArchiverCodec.isValidErrorChain(underlyingErrorChain)) {
+                throw new IllegalArgumentException("Invalid Watch account sync underlying error chain");
+            }
+        }
 
         static DecodedMessage reply(
                 UUID idn,
@@ -667,6 +675,17 @@ final class WatchAccountSyncCodec {
                 String errorDomain,
                 Long errorCode,
                 boolean hasResult) {
+            return reply(idn, sentMessageId, success, errorDomain, errorCode, hasResult, null);
+        }
+
+        static DecodedMessage reply(
+                UUID idn,
+                UUID sentMessageId,
+                boolean success,
+                String errorDomain,
+                Long errorCode,
+                boolean hasResult,
+                String underlyingErrorChain) {
             Objects.requireNonNull(idn, "Missing reply idn");
             Objects.requireNonNull(sentMessageId, "Missing reply sid");
             return new DecodedMessage(
@@ -677,6 +696,7 @@ final class WatchAccountSyncCodec {
                     Boolean.valueOf(success),
                     errorDomain,
                     errorCode,
+                    underlyingErrorChain,
                     hasResult,
                     null,
                     null,
@@ -700,6 +720,7 @@ final class WatchAccountSyncCodec {
                     idn,
                     false,
                     needsReply,
+                    null,
                     null,
                     null,
                     null,
@@ -752,7 +773,8 @@ final class WatchAccountSyncCodec {
                         suc.booleanValue(),
                         err == null ? null : err.domain(),
                         err == null ? null : err.code(),
-                        hasResult);
+                        hasResult,
+                        err == null ? null : err.formatUnderlyingChain());
             }
 
             Object cmdRef = pld.get("cmd");
@@ -863,7 +885,47 @@ final class WatchAccountSyncCodec {
             UUID pendingPromptIdn,
             String pendingPromptAccountType,
             long pendingPromptObservedAtMs,
-            boolean verificationPending) {
+            boolean verificationPending,
+            String lastErrorChain) {
+
+        SyncSnapshot(
+                int version,
+                UUID pair,
+                UUID epoch,
+                long revision,
+                long observedAtMs,
+                SyncState state,
+                String lastOperation,
+                String lastAccountType,
+                String lastCommand,
+                Boolean lastReplySuccess,
+                String lastErrorDomain,
+                Long lastErrorCode,
+                String lastErrorReason,
+                UUID pendingPromptIdn,
+                String pendingPromptAccountType,
+                long pendingPromptObservedAtMs,
+                boolean verificationPending) {
+            this(
+                    version,
+                    pair,
+                    epoch,
+                    revision,
+                    observedAtMs,
+                    state,
+                    lastOperation,
+                    lastAccountType,
+                    lastCommand,
+                    lastReplySuccess,
+                    lastErrorDomain,
+                    lastErrorCode,
+                    lastErrorReason,
+                    pendingPromptIdn,
+                    pendingPromptAccountType,
+                    pendingPromptObservedAtMs,
+                    verificationPending,
+                    null);
+        }
 
         SyncSnapshot {
             if (version != VERSION) {
@@ -895,6 +957,9 @@ final class WatchAccountSyncCodec {
             }
             if (lastErrorReason != null && !WatchAccountsInfoCodec.isValidErrorCode(lastErrorReason)) {
                 throw new IllegalArgumentException("Invalid Watch account sync error reason");
+            }
+            if (lastErrorChain != null && !KeyedArchiverCodec.isValidErrorChain(lastErrorChain)) {
+                throw new IllegalArgumentException("Invalid Watch account sync error chain");
             }
             if (pendingPromptAccountType != null
                     && !WatchAccountsInfoCodec.isValidAccountType(pendingPromptAccountType)) {
@@ -943,6 +1008,10 @@ final class WatchAccountSyncCodec {
         if (snapshot.lastErrorReason() != null) {
             out.append(",\"lastErrorReason\":");
             BridgeCodecSupport.appendJsonString(out, snapshot.lastErrorReason());
+        }
+        if (snapshot.lastErrorChain() != null) {
+            out.append(",\"lastErrorChain\":");
+            BridgeCodecSupport.appendJsonString(out, snapshot.lastErrorChain());
         }
         if (snapshot.pendingPromptIdn() != null) {
             out.append(",\"pendingPromptIdn\":");
@@ -1000,6 +1069,10 @@ final class WatchAccountSyncCodec {
         String lastErrorDomain = BridgeCodecSupport.optionalString(root, "lastErrorDomain");
         Long lastErrorCode = BridgeCodecSupport.optionalLong(root, "lastErrorCode");
         String lastErrorReason = BridgeCodecSupport.optionalString(root, "lastErrorReason");
+        String lastErrorChain = BridgeCodecSupport.optionalString(root, "lastErrorChain");
+        if (lastErrorChain != null && !KeyedArchiverCodec.isValidErrorChain(lastErrorChain)) {
+            throw new IllegalArgumentException("Invalid Watch account sync error chain");
+        }
 
         UUID pendingPromptIdn = BridgeCodecSupport.optionalLowercaseCanonicalUuid(
                 root, "pendingPromptIdn");
@@ -1027,7 +1100,8 @@ final class WatchAccountSyncCodec {
                 pendingPromptIdn,
                 pendingPromptAccountType,
                 pendingPromptObservedAtMs,
-                verificationPending);
+                verificationPending,
+                lastErrorChain);
     }
 
     // -------------------------------------------------------------------------

@@ -1445,6 +1445,8 @@
   "appleAccountWatchHardwareSection": "Готовность аппаратуры часов",
   "appleAccountWatchAkDeviceRow": "Идентификатор часов",
   "appleAccountWatchHardwareAnisetteRow": "Аппаратный Anisette",
+  "appleAccountWatchAnisetteOnDemand": "По запросу",
+  "appleAccountWatchAnisetteUnlockWatch": "Разблокируйте часы",
   "appleAccountRefreshWatchAccounts": "Обновить аккаунты на часах",
   "appleAccountSyncMediaButton": "Синхронизировать Медиа и покупки",
   "appleAccountSyncICloudButton": "Синхронизировать iCloud",

@@ -281,6 +281,9 @@ final class WatchAccountsInfoSnapshot {
 /// Sanitized Apple Watch `accountssync` sync & prompt state snapshot.
 final class WatchAccountSyncState {
   static const int maxJsonBytes = 8 * 1024;
+  static final RegExp _errorChainPattern = RegExp(
+    r'^[A-Za-z0-9._:,>;-](?:[A-Za-z0-9._:,>; -]{0,254}[A-Za-z0-9._:,>;-])?$',
+  );
 
   final String pair;
   final String epoch;
@@ -295,6 +298,7 @@ final class WatchAccountSyncState {
   final String? lastErrorDomain;
   final int? lastErrorCode;
   final String? lastErrorReason;
+  final String? lastErrorChain;
   final String? pendingPromptIdn;
   final String? pendingPromptAccountType;
   final int pendingPromptObservedAtMs;
@@ -314,6 +318,7 @@ final class WatchAccountSyncState {
     this.lastErrorDomain,
     this.lastErrorCode,
     this.lastErrorReason,
+    this.lastErrorChain,
     this.pendingPromptIdn,
     this.pendingPromptAccountType,
     this.pendingPromptObservedAtMs = 0,
@@ -339,6 +344,7 @@ final class WatchAccountSyncState {
     lastErrorDomain: lastErrorDomain,
     lastErrorCode: lastErrorCode,
     lastErrorReason: lastErrorReason,
+    lastErrorChain: lastErrorChain,
     pendingPromptIdn: pendingPromptIdn,
     pendingPromptAccountType: pendingPromptAccountType,
     pendingPromptObservedAtMs: pendingPromptObservedAtMs,
@@ -423,6 +429,10 @@ final class WatchAccountSyncState {
       map['lastErrorReason'],
       kWatchUpperErrorCodePattern,
     );
+    final (chainOk, lastErrorChain) = parseWatchOptionalPattern(
+      map['lastErrorChain'],
+      _errorChainPattern,
+    );
     final (promptIdOk, pendingPromptIdn) = parseWatchOptionalPattern(
       map['pendingPromptIdn'],
       kWatchUuidPattern,
@@ -437,6 +447,7 @@ final class WatchAccountSyncState {
         !replyOk ||
         !domainOk ||
         !reasonOk ||
+        !chainOk ||
         !promptIdOk ||
         !promptTypeOk) {
       return null;
@@ -456,6 +467,7 @@ final class WatchAccountSyncState {
       lastErrorDomain: lastErrorDomain,
       lastErrorCode: lastErrorCode,
       lastErrorReason: lastErrorReason,
+      lastErrorChain: lastErrorChain,
       pendingPromptIdn: pendingPromptIdn,
       pendingPromptAccountType: pendingPromptAccountType,
       pendingPromptObservedAtMs: pendingPromptObservedAtMs,
@@ -480,6 +492,7 @@ final class WatchAccountSyncState {
           lastErrorDomain == other.lastErrorDomain &&
           lastErrorCode == other.lastErrorCode &&
           lastErrorReason == other.lastErrorReason &&
+          lastErrorChain == other.lastErrorChain &&
           pendingPromptIdn == other.pendingPromptIdn &&
           pendingPromptAccountType == other.pendingPromptAccountType &&
           pendingPromptObservedAtMs == other.pendingPromptObservedAtMs &&
@@ -500,6 +513,7 @@ final class WatchAccountSyncState {
     lastErrorDomain,
     lastErrorCode,
     lastErrorReason,
+    lastErrorChain,
     pendingPromptIdn,
     pendingPromptAccountType,
     pendingPromptObservedAtMs,

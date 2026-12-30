@@ -525,7 +525,7 @@ final class NormalLinkIdsSessionBridge
     void allowLegacyS3InternetRelay(String peerBuildVersion) {
         requireUsable();
         if (!isLegacyS3() || peerBuildVersion == null
-                || !peerBuildVersion.matches("[2-9][0-9][A-Z][0-9A-Za-z]*")) {
+                || !peerBuildVersion.matches("[2-9][0-9][A-Z][0-9]{1,6}[a-z]?")) {
             return;
         }
         normalLink.allowLegacyS3ProxyAnnouncement();

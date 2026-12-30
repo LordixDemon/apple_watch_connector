@@ -3,6 +3,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:provider/provider.dart';
 import '../../l10n/strings.dart';
 import '../../models/watch_apple_account.dart';
+import '../../models/watch_readiness.dart';
 import '../../providers/watch_provider.dart';
 import '../../theme/ios_colors.dart';
 import '../../widgets/ios_list_section.dart';
@@ -19,6 +20,7 @@ typedef _AppleAccountSlice = ({
   bool watchAccountsLoading,
   WatchAccountSyncState? syncState,
   bool syncLoading,
+  WatchReadinessSnapshot? readiness,
   bool connected,
   bool featureEnabled,
 });
@@ -78,6 +80,9 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
           unawaited(provider.getWatchAccounts(force: true));
           unawaited(provider.getWatchAccountSync(force: true));
         }
+      }
+      if (provider.features.watchWallet) {
+        unawaited(provider.getWatchReadinessState(force: true));
       }
       _maybeAutoOpenTwoFactor(provider.appleAccountStatus);
     });
@@ -332,6 +337,13 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
     );
   }
 
+  Future<void> _handleRefreshWatchAnisette() async {
+    if (_submitting) return;
+    await _runAccountCommand(
+      () => context.read<WatchProvider>().refreshWatchAnisette(),
+    );
+  }
+
   String _formatAuthTypeLabel(String? authType, AppLocalizations s) {
     final normalized = authType?.trim().toLowerCase();
     return switch (normalized) {
@@ -362,6 +374,7 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
         watchAccountsLoading: p.watchAccountsLoading,
         syncState: p.watchAccountSyncState,
         syncLoading: p.watchAccountSyncLoading,
+        readiness: p.watchReadinessSnapshot,
         connected: p.device.isConnected,
         featureEnabled: p.features.appleAccount,
       ),
@@ -372,6 +385,10 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
     final authBusy = _submitting || (status?.isBusy ?? false);
     final syncState = slice.syncState;
     final isSyncing = syncState?.isSyncing == true;
+    final watchLocked =
+        slice.readiness?.live == true &&
+        slice.readiness?.passcodeKnown == true &&
+        slice.readiness?.isPasscodeLocked == true;
     final hasAuthErrorBanner =
         status?.phase == AppleAccountAuthPhase.error &&
         status?.errorCode != null;
@@ -567,6 +584,7 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
           connected: slice.connected,
           signedIn: signedIn,
           authBusy: authBusy,
+          watchLocked: watchLocked,
           status: status,
           watchAccounts: slice.watchAccounts,
           syncState: syncState,
@@ -574,6 +592,8 @@ class _AppleAccountScreenState extends State<AppleAccountScreen> {
           onSyncICloud: (st) => unawaited(_handleSyncICloud(st)),
           onRefreshWatchAccounts: () =>
               unawaited(_handleRefreshWatchAccounts()),
+          onRefreshWatchAnisette: () =>
+              unawaited(_handleRefreshWatchAnisette()),
           onRemoveFromWatch: (accts) =>
               unawaited(_handleRemoveFromWatch(accts)),
           onCancelPrompt: (idn) => unawaited(_handleCancelPrompt(idn)),

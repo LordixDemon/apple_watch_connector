@@ -1445,6 +1445,8 @@
   "appleAccountWatchHardwareSection": "手表硬件就绪状态",
   "appleAccountWatchAkDeviceRow": "手表身份",
   "appleAccountWatchHardwareAnisetteRow": "硬件 Anisette",
+  "appleAccountWatchAnisetteOnDemand": "按需获取",
+  "appleAccountWatchAnisetteUnlockWatch": "请解锁手表",
   "appleAccountRefreshWatchAccounts": "刷新手表账户",
   "appleAccountSyncMediaButton": "同步媒体与购买项目",
   "appleAccountSyncICloudButton": "同步 iCloud",

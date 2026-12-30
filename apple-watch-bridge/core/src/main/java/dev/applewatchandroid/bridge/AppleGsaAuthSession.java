@@ -301,6 +301,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
     private byte[] continuationKeyUtf8;
     private byte[] passwordResetKeyUtf8;
     private byte[] idmsDataUtf8;
+    private byte[] storefrontUtf8;
 
     private final Map<String, AppleAccountVaultCodec.TokenEntry> serviceTokens = new LinkedHashMap<>();
     private final Map<String, AppleGsaResponseHarvester.ContinuationHeader> continuationHeaders =
@@ -1688,9 +1689,6 @@ final class AppleGsaAuthSession implements AutoCloseable {
         }
 
         byte[] checksum = null;
-        byte[] etBytes = null;
-        byte[] etPlain = null;
-        Object parsedEt = null;
         try (RequestSnapshot s = snap;
              AppleGsaResponseHarvester.HarvestedData harvested =
                      new AppleGsaResponseHarvester.HarvestedData()) {
@@ -1702,7 +1700,6 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 s.urlBagUpdated = true;
                 checkNotClosed();
             }
-            URI gsUri = s.urlBag.gsServiceUrl();
 
             try {
                 checksum = AppleGsaSrpClient.computeAppTokensChecksum(
@@ -1714,84 +1711,148 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         cryptoFailure);
             }
 
-            try (AnisettePair anisette = fetchAnisettePair(s)) {
-                Map<String, Object> cpd = buildCpd(s, anisette);
-                LinkedHashMap<String, Object> reqDict = new LinkedHashMap<>();
-                reqDict.put("o", "apptokens");
-                reqDict.put("u", new String(s.altDsidUtf8, StandardCharsets.UTF_8));
-                reqDict.put("app", validatedAppIds);
-                reqDict.put("t", new String(s.gsIdmsTokenUtf8, StandardCharsets.UTF_8));
-                reqDict.put("c", s.sessionCookieIsString
-                        ? new String(s.sessionCookieC, StandardCharsets.UTF_8)
-                        : s.sessionCookieC.clone());
-                reqDict.put("checksum", checksum.clone());
-                reqDict.put("cpd", cpd);
+            int urlSwitchRetries = 0;
+            int anisetteRetries = 0;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                URI gsUri = s.urlBag.gsServiceUrl();
+                byte[] etBytes = null;
+                byte[] etPlain = null;
+                Object parsedEt = null;
+                RetryDirective retry = null;
+                boolean completed = false;
+                try (AnisettePair anisette = fetchAnisettePair(s)) {
+                    Map<String, Object> cpd = buildCpd(s, anisette);
+                    LinkedHashMap<String, Object> reqDict = new LinkedHashMap<>();
+                    reqDict.put("o", "apptokens");
+                    reqDict.put("u", new String(s.altDsidUtf8, StandardCharsets.UTF_8));
+                    reqDict.put("app", validatedAppIds);
+                    reqDict.put("t", new String(s.gsIdmsTokenUtf8, StandardCharsets.UTF_8));
+                    reqDict.put("c", s.sessionCookieIsString
+                            ? new String(s.sessionCookieC, StandardCharsets.UTF_8)
+                            : s.sessionCookieC.clone());
+                    reqDict.put("checksum", checksum.clone());
+                    reqDict.put("cpd", cpd);
 
-                Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, false);
-                lastPhase = DiagnosticPhase.APP_TOKENS_HTTP;
-                try (AppleGsaHttpClient.HttpResponse resp = postGsaPlist(gsUri, headers, reqDict)) {
-                    checkNotClosed();
-                    lastPhase = DiagnosticPhase.APP_TOKENS_PARSE;
-                    Object parsedResp = parseGsaPlistResponse(
-                            resp, "gsAppTokens", "GSA apptokens server requested backoff");
-                    try {
-                        Map<?, ?> respMap = AppleGsaProtocolSupport.requireResponseDict(parsedResp);
-                        AppleGsaProtocolSupport.inspectNonRetryStatus(respMap, resp.statusCode());
-                        Object rawEt = respMap.get("et");
-                        if (!(rawEt instanceof byte[] etRaw) || etRaw.length < AppleGsaSrpClient.MIN_ET_BYTES) {
-                            throw new AuthException(
-                                    AuthErrorCode.PROTOCOL_ERROR, null, null, resp.statusCode(),
-                                    "Missing or invalid et payload in apptokens response");
+                    Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, false);
+                    lastPhase = DiagnosticPhase.APP_TOKENS_HTTP;
+                    try (AppleGsaHttpClient.HttpResponse resp = postGsaPlist(gsUri, headers, reqDict)) {
+                        checkNotClosed();
+                        lastPhase = DiagnosticPhase.APP_TOKENS_PARSE;
+                        Object parsedResp = parseGsaPlistResponse(
+                                resp, "gsAppTokens", "GSA apptokens server requested backoff");
+                        try {
+                            Map<?, ?> respMap = AppleGsaProtocolSupport.requireResponseDict(parsedResp);
+                            retry = inspectStatusAndMaybeRetry(respMap, resp.statusCode(), false, s);
+                            if (retry == null) {
+                                Object rawEt = respMap.get("et");
+                                if (!(rawEt instanceof byte[] etRaw)
+                                        || etRaw.length < AppleGsaSrpClient.MIN_ET_BYTES) {
+                                    throw new AuthException(
+                                            AuthErrorCode.PROTOCOL_ERROR, null, null, resp.statusCode(),
+                                            "Missing or invalid et payload in apptokens response");
+                                }
+                                etBytes = etRaw.clone();
+                            }
+                        } finally {
+                            BoundedXmlPlistParser.wipeDecodedGraph(parsedResp);
                         }
-                        etBytes = etRaw.clone();
-                    } finally {
-                        BoundedXmlPlistParser.wipeDecodedGraph(parsedResp);
+
+                        if (retry == null) {
+                            try {
+                                etPlain = AppleGsaSrpClient.decryptAppTokensEt(s.sessionKeySk, etBytes);
+                            } catch (GeneralSecurityException cryptoFailure) {
+                                throw new AuthException(
+                                        AuthErrorCode.PROTOCOL_ERROR,
+                                        "Failed to decrypt apptokens et payload",
+                                        cryptoFailure);
+                            }
+
+                            parsedEt = BoundedXmlPlistParser.parseXmlOrBinaryPlistOrBareDict(
+                                    etPlain,
+                                    AppleGsaSrpClient.MAX_ET_BYTES,
+                                    AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
+                                    2048);
+                            if (!(parsedEt instanceof Map<?, ?> etMap)) {
+                                throw new AuthException(
+                                        AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                                        "Decrypted apptokens payload is not a dictionary");
+                            }
+                            Object rawTokens = etMap.get("t");
+                            if (!(rawTokens instanceof Map<?, ?> tokensMap)) {
+                                throw new AuthException(
+                                        AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                                        "Decrypted apptokens payload missing token map");
+                            }
+                            AppleGsaResponseHarvester.harvestAppTokenExtras(etMap, resp, harvested);
+                            AppleGsaResponseHarvester.mergePlistTokenMapInto(tokensMap, harvested);
+                            completed = true;
+                        }
+                    }
+                } finally {
+                    BridgeCodecSupport.wipe(etBytes);
+                    BridgeCodecSupport.wipe(etPlain);
+                    BoundedXmlPlistParser.wipeDecodedGraph(parsedEt);
+                }
+
+                if (completed) {
+                    synchronized (stateLock) {
+                        requireNotClosedLocked();
+                        if (s.urlBagUpdated) {
+                            this.urlBag = s.urlBag;
+                        }
+                        if (s.clockOffsetUpdated) {
+                            this.serverClockOffsetMs = s.serverClockOffsetMs;
+                        }
+                        commitHarvestedLocked(harvested);
+                        updatedAtEpochMs = wallClockMs.getAsLong();
+                        return sanitizedStatusLocked();
                     }
                 }
-            }
-
-            try {
-                etPlain = AppleGsaSrpClient.decryptAppTokensEt(s.sessionKeySk, etBytes);
-            } catch (GeneralSecurityException cryptoFailure) {
-                throw new AuthException(
-                        AuthErrorCode.PROTOCOL_ERROR,
-                        "Failed to decrypt apptokens et payload",
-                        cryptoFailure);
-            }
-
-            parsedEt = BoundedXmlPlistParser.parseXmlOrBinaryPlistOrBareDict(
-                    etPlain,
-                    AppleGsaSrpClient.MAX_ET_BYTES,
-                    AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
-                    2048);
-            if (!(parsedEt instanceof Map<?, ?> etMap)) {
-                throw new AuthException(
-                        AuthErrorCode.PROTOCOL_ERROR, null, null, null,
-                        "Decrypted apptokens payload is not a dictionary");
-            }
-            Object rawTokens = etMap.get("t");
-            if (!(rawTokens instanceof Map<?, ?> tokensMap)) {
-                throw new AuthException(
-                        AuthErrorCode.PROTOCOL_ERROR, null, null, null,
-                        "Decrypted apptokens payload missing token map");
-            }
-            AppleGsaResponseHarvester.mergePlistTokenMapInto(tokensMap, harvested);
-
-            synchronized (stateLock) {
-                requireNotClosedLocked();
-                if (s.urlBagUpdated) {
-                    this.urlBag = s.urlBag;
+                if (retry != null && retry.kind == RetryKind.URL_SWITCH) {
+                    if (++urlSwitchRetries > 1) {
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, 435,
+                                "GSA URL switch retry limit exceeded");
+                    }
+                    checkNotClosed();
+                    lastPhase = DiagnosticPhase.URL_BAG;
+                    s.urlBag = AppleGsaHttpClient.fetchUrlBag(
+                            transport,
+                            s.altDsidUtf8,
+                            retry.urlSwitchData,
+                            companionClientInfo,
+                            s.localDeviceUuidUtf8,
+                            locale,
+                            timeZone);
+                    s.urlBagUpdated = true;
+                    checkNotClosed();
+                    continue;
                 }
-                commitHarvestedLocked(harvested);
-                updatedAtEpochMs = wallClockMs.getAsLong();
-                return sanitizedStatusLocked();
+                if (retry != null && retry.kind == RetryKind.ANISETTE_OR_CLOCK) {
+                    if (++anisetteRetries > 1) {
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, retry.hsc,
+                                "GSA Anisette/clock retry limit exceeded");
+                    }
+                    checkNotClosed();
+                    continue;
+                }
+                throw new AuthException(AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                        "Unexpected apptokens retry state");
             }
+            throw new AuthException(AuthErrorCode.SERVER_ERROR, null, null, null,
+                    "GSA apptokens retry limit exceeded");
         } finally {
             BridgeCodecSupport.wipe(checksum);
-            BridgeCodecSupport.wipe(etBytes);
-            BridgeCodecSupport.wipe(etPlain);
-            BoundedXmlPlistParser.wipeDecodedGraph(parsedEt);
             synchronized (stateLock) {
+                if (state != State.CLOSED) {
+                    if (snap.urlBagUpdated) {
+                        this.urlBag = snap.urlBag;
+                    }
+                    if (snap.clockOffsetUpdated) {
+                        this.serverClockOffsetMs = snap.serverClockOffsetMs;
+                    }
+                }
                 operationInFlight = false;
             }
         }
@@ -1868,7 +1929,8 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         idmsDataUtf8,
                         localDeviceUuidUtf8,
                         companionUrlBytes,
-                        serviceTokens);
+                        serviceTokens,
+                        storefrontUtf8);
             } finally {
                 BridgeCodecSupport.wipe(companionUrlBytes);
             }
@@ -2045,6 +2107,8 @@ final class AppleGsaAuthSession implements AutoCloseable {
         harvested.continuationKeyUtf8 = null;
         passwordResetKeyUtf8 = replaceOptionalBytes(passwordResetKeyUtf8, harvested.passwordResetKeyUtf8);
         harvested.passwordResetKeyUtf8 = null;
+        storefrontUtf8 = replaceOptionalBytes(storefrontUtf8, harvested.storefrontUtf8);
+        harvested.storefrontUtf8 = null;
         if (harvested.authType != null) {
             authType = harvested.authType;
         }
@@ -2345,6 +2409,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
         continuationKeyUtf8 = wipeAndNull(continuationKeyUtf8);
         passwordResetKeyUtf8 = wipeAndNull(passwordResetKeyUtf8);
         idmsDataUtf8 = wipeAndNull(idmsDataUtf8);
+        storefrontUtf8 = wipeAndNull(storefrontUtf8);
         for (AppleAccountVaultCodec.TokenEntry entry : serviceTokens.values()) {
             entry.destroy();
         }

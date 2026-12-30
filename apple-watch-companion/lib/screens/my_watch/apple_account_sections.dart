@@ -441,18 +441,26 @@ class AppleAccountWatchPromptSection extends StatelessWidget {
   }
 }
 
+const Set<String> _anisetteFailureErrorCodes = {
+  'ANISETTE_FAILED',
+  'ANISETTE_TIMEOUT',
+  'ANISETTE_MALFORMED',
+};
+
 /// Live Apple Watch accounts (`NSSAccountsInfo`) & `accountssync` controls card.
 class AppleAccountWatchSection extends StatelessWidget {
   final AppLocalizations strings;
   final bool connected;
   final bool signedIn;
   final bool authBusy;
+  final bool watchLocked;
   final AppleAccountCompanionStatus? status;
   final WatchAccountsInfoSnapshot? watchAccounts;
   final WatchAccountSyncState? syncState;
   final VoidCallback onSyncMedia;
   final ValueChanged<AppleAccountCompanionStatus> onSyncICloud;
   final VoidCallback onRefreshWatchAccounts;
+  final VoidCallback? onRefreshWatchAnisette;
   final ValueChanged<WatchAccountsInfoSnapshot?> onRemoveFromWatch;
   final ValueChanged<String> onCancelPrompt;
   final ValueChanged<String> onRespondPrompt;
@@ -463,12 +471,14 @@ class AppleAccountWatchSection extends StatelessWidget {
     required this.connected,
     required this.signedIn,
     required this.authBusy,
+    this.watchLocked = false,
     required this.status,
     required this.watchAccounts,
     required this.syncState,
     required this.onSyncMedia,
     required this.onSyncICloud,
     required this.onRefreshWatchAccounts,
+    this.onRefreshWatchAnisette,
     required this.onRemoveFromWatch,
     required this.onCancelPrompt,
     required this.onRespondPrompt,
@@ -484,6 +494,33 @@ class AppleAccountWatchSection extends StatelessWidget {
       );
     }
     final isSyncing = syncState?.isSyncing == true;
+    final (
+      String anisetteLabel,
+      IconData anisetteIcon,
+      Color anisetteIconColor,
+    ) = watchAccounts?.anisettePresent == true
+        ? (
+            s.appleAccountTokenReady,
+            CupertinoIcons.check_mark,
+            IosColors.systemGreen,
+          )
+        : watchLocked
+        ? (
+            s.appleAccountWatchAnisetteUnlockWatch,
+            CupertinoIcons.lock_fill,
+            IosColors.systemOrange,
+          )
+        : _anisetteFailureErrorCodes.contains(watchAccounts?.lastErrorCode)
+        ? (
+            s.appleAccountTokenMissing,
+            CupertinoIcons.minus,
+            IosColors.secondaryLabel,
+          )
+        : (
+            s.appleAccountWatchAnisetteOnDemand,
+            CupertinoIcons.bolt_fill,
+            IosColors.systemBlue,
+          );
     final syncFailureText =
         localizeWatchAccountOrWalletError(syncState?.lastErrorReason, s) ??
         s.appleAccountSyncStateFailed(
@@ -557,12 +594,15 @@ class AppleAccountWatchSection extends StatelessWidget {
               readyLabel: s.appleAccountTokenReady,
               missingLabel: s.appleAccountTokenMissing,
             ),
-            buildAppleAccountTokenReadinessRow(
+            IosListTile(
               key: const ValueKey('apple_account_watch_anisette_row'),
               title: s.appleAccountWatchHardwareAnisetteRow,
-              ready: watchAccounts?.anisettePresent == true,
-              readyLabel: s.appleAccountTokenReady,
-              missingLabel: s.appleAccountTokenMissing,
+              showChevron: false,
+              trailingText: anisetteLabel,
+              trailing: Icon(anisetteIcon, size: 16, color: anisetteIconColor),
+              onTap: (!authBusy && !isSyncing && !watchLocked)
+                  ? onRefreshWatchAnisette
+                  : null,
             ),
           ],
         ),

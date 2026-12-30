@@ -4649,6 +4649,12 @@ class AppLocalizationsKo extends AppLocalizations {
   String get appleAccountWatchHardwareAnisetteRow => '하드웨어 Anisette';
 
   @override
+  String get appleAccountWatchAnisetteOnDemand => '요청 시';
+
+  @override
+  String get appleAccountWatchAnisetteUnlockWatch => '워치 잠금 해제';
+
+  @override
   String get appleAccountRefreshWatchAccounts => '워치 계정 새로고침';
 
   @override

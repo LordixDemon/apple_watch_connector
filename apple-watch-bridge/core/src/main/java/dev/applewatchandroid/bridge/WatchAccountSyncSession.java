@@ -119,6 +119,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
     private String lastErrorDomain;
     private Long lastErrorCode;
     private String lastErrorReason;
+    private String lastErrorChain;
     private boolean verificationPending;
 
     private UUID pendingRequestId;
@@ -277,6 +278,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
         lastErrorDomain = null;
         lastErrorCode = null;
         lastErrorReason = null;
+        lastErrorChain = null;
         verificationPending = false;
         state = WatchAccountSyncCodec.SyncState.SYNCING;
         advanceObservedAt(BridgeCodecSupport.clampEpochMs(nowWallMs));
@@ -301,6 +303,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
         lastReplySuccess = null;
         lastErrorDomain = null;
         lastErrorCode = null;
+        lastErrorChain = null;
         lastErrorReason = WatchAccountsInfoCodec.isValidErrorCode(errorReason)
                 ? errorReason
                 : "LOCAL_FAILURE";
@@ -322,6 +325,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
         lastReplySuccess = null;
         lastErrorDomain = null;
         lastErrorCode = null;
+        lastErrorChain = null;
         lastErrorReason = WatchAccountsInfoCodec.isValidErrorCode(errorReason)
                 ? errorReason
                 : "SEND_FAILED";
@@ -351,6 +355,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
             lastErrorDomain = null;
             lastErrorCode = null;
             lastErrorReason = null;
+            lastErrorChain = null;
             verificationPending = true;
         } else {
             boolean accountAlreadyExists = WatchAccountSyncCodec.AC_ERROR_DOMAIN.equals(reply.errorDomain())
@@ -359,6 +364,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
             lastErrorDomain = reply.errorDomain();
             lastErrorCode = clampSafeJsonInt(reply.errorCode());
             lastErrorReason = accountAlreadyExists ? "ACCOUNT_ALREADY_EXISTS" : "WATCH_REJECTED";
+            lastErrorChain = reply.underlyingErrorChain();
             verificationPending = false;
         }
         state = pendingPromptIdn != null
@@ -435,6 +441,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
             lastReplySuccess = null;
             lastErrorDomain = null;
             lastErrorCode = null;
+            lastErrorChain = null;
             lastErrorReason = "SYNC_TIMEOUT";
             verificationPending = false;
             state = pendingPromptIdn != null
@@ -478,7 +485,8 @@ final class WatchAccountSyncSession implements AutoCloseable {
                 destroyed ? null : pendingPromptIdn,
                 destroyed ? null : pendingPromptAccountType,
                 destroyed ? 0L : pendingPromptObservedAtMs,
-                !destroyed && verificationPending);
+                !destroyed && verificationPending,
+                destroyed ? null : lastErrorChain);
     }
 
     synchronized void destroy() {
@@ -491,6 +499,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
         lastErrorDomain = null;
         lastErrorCode = null;
         lastErrorReason = null;
+        lastErrorChain = null;
         verificationPending = false;
         clearPendingOutbound();
         clearPendingPrompt();

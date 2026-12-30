@@ -3275,6 +3275,8 @@
   "appleAccountWatchHardwareSection": "Watch Hardware Readiness",
   "appleAccountWatchAkDeviceRow": "Watch Identity",
   "appleAccountWatchHardwareAnisetteRow": "Hardware Anisette",
+  "appleAccountWatchAnisetteOnDemand": "On-demand",
+  "appleAccountWatchAnisetteUnlockWatch": "Unlock Watch",
   "appleAccountRefreshWatchAccounts": "Refresh Watch Accounts",
   "appleAccountSyncMediaButton": "Sync Media & Purchases",
   "appleAccountSyncICloudButton": "Sync iCloud",

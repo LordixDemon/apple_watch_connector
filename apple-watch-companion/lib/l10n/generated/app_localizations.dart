@@ -8699,6 +8699,18 @@ abstract class AppLocalizations {
   /// **'Hardware Anisette'**
   String get appleAccountWatchHardwareAnisetteRow;
 
+  /// No description provided for @appleAccountWatchAnisetteOnDemand.
+  ///
+  /// In en, this message translates to:
+  /// **'On-demand'**
+  String get appleAccountWatchAnisetteOnDemand;
+
+  /// No description provided for @appleAccountWatchAnisetteUnlockWatch.
+  ///
+  /// In en, this message translates to:
+  /// **'Unlock Watch'**
+  String get appleAccountWatchAnisetteUnlockWatch;
+
   /// No description provided for @appleAccountRefreshWatchAccounts.
   ///
   /// In en, this message translates to:

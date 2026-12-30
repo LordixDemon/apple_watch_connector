@@ -1229,6 +1229,238 @@ public final class WatchAccountSyncPhaseA3Test {
         assertEquals(BridgeCommandCodec.Stage.FAILED, statuses.get(statuses.size() - 1).stage());
     }
 
+    @Test
+    public void keyedArchiverExtractsSanitizedUnderlyingErrorChainSafelyAndEnforcesBounds() {
+        // 1. Nested NSUnderlyingError + NSUnderlyingErrors + subclass $classes + >64B ASCII clamp + PII skip
+        byte[] archived;
+        String longValidDomain = "com.apple.very.long.error.domain.identifier.exceeding.sixty.four.characters.total";
+        assertTrue(longValidDomain.length() > KeyedArchiverCodec.MAX_UNDERLYING_ERROR_DOMAIN_LEN);
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            // Deep leaf error with >64 char valid ASCII domain
+            AppleBinaryPropertyList.Uid leafUid = b.addError(longValidDomain, -7001L, null);
+            // Mid error with NSUnderlyingError -> leaf and PII NSLocalizedDescription (must never be read)
+            LinkedHashMap<String, Object> midInfo = new LinkedHashMap<>();
+            midInfo.put("NSUnderlyingError", leafUid);
+            midInfo.put("NSLocalizedDescription", "Secret user@icloud.com failed");
+            AppleBinaryPropertyList.Uid midUid = b.addError("AKAuthenticationError", -7022L, midInfo);
+            // Sibling error with custom NSError subclass hierarchy ($classes contains NSError & NSObject)
+            AppleBinaryPropertyList.Uid subUid = b.reserve();
+            LinkedHashMap<String, Object> subMap = new LinkedHashMap<>();
+            subMap.put("$class", b.addClass("AKCustomError", List.of("AKCustomError", "NSError", "NSObject")));
+            subMap.put("NSDomain", b.add("NSURLErrorDomain"));
+            subMap.put("NSCode", Long.valueOf(-1009L));
+            subMap.put("NSUserInfo", b.nullUid());
+            b.set(subUid, subMap);
+            // Sibling error with PII domain (must be skipped entirely, never substringed!)
+            AppleBinaryPropertyList.Uid piiSibling = b.addError(
+                    "com.apple.prefix user@icloud.com", 42L, null);
+            AppleBinaryPropertyList.Uid arrUid = b.addArray(List.of(midUid, piiSibling, subUid), false);
+            LinkedHashMap<String, Object> topInfo = new LinkedHashMap<>();
+            topInfo.put("NSUnderlyingErrors", arrUid);
+            topInfo.put("NSDebugDescription", "PII token=secret-do-not-read");
+            AppleBinaryPropertyList.Uid topUid = b.addError("ACErrorDomain", 1L, topInfo);
+            archived = b.finishBounded(topUid, 16384);
+        }
+
+        KeyedArchiverCodec.Archive decoded = KeyedArchiverCodec.decodeArchive(archived, 16384, 512, true);
+        try {
+            KeyedArchiverCodec.DecodeBudget tightOuter = new KeyedArchiverCodec.DecodeBudget(2, 4096);
+            KeyedArchiverCodec.ErrorInfo info = KeyedArchiverCodec.decodeSanitizedError(
+                    decoded.objects(), decoded.topReference(), tightOuter);
+            assertNotNull(info);
+            assertEquals("ACErrorDomain", info.domain());
+            assertEquals(Long.valueOf(1L), info.code());
+            String chain = info.formatUnderlyingChain();
+            assertNotNull(chain);
+            String expectedClamped = longValidDomain.substring(0, KeyedArchiverCodec.MAX_UNDERLYING_ERROR_DOMAIN_LEN);
+            assertEquals(
+                    "AKAuthenticationError:-7022 -> " + expectedClamped + ":-7001; NSURLErrorDomain:-1009",
+                    chain);
+            assertTrue(KeyedArchiverCodec.isValidErrorChain(chain));
+            assertFalse("PII must never leak into error chain", chain.contains("icloud"));
+            assertFalse("NSLocalizedDescription must never leak", chain.contains("Secret"));
+        } finally {
+            decoded.wipeByteArrays();
+        }
+
+        // 2. Self-loop & cycle in NSUserInfo must never fail outer decodeSanitizedError
+        byte[] cyclicArchive;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            AppleBinaryPropertyList.Uid topUid = b.reserve();
+            LinkedHashMap<String, Object> ui = new LinkedHashMap<>();
+            ui.put("NSUnderlyingError", topUid);
+            AppleBinaryPropertyList.Uid uiUid = b.addObjectDictionary(ui, false);
+            LinkedHashMap<String, Object> topMap = new LinkedHashMap<>();
+            topMap.put("$class", b.addClass("NSError", List.of("NSError", "NSObject")));
+            topMap.put("NSDomain", b.add("ACErrorDomain"));
+            topMap.put("NSCode", Long.valueOf(7L));
+            topMap.put("NSUserInfo", uiUid);
+            b.set(topUid, topMap);
+            cyclicArchive = b.finishBounded(topUid, 8192);
+        }
+        KeyedArchiverCodec.Archive cycDec = KeyedArchiverCodec.decodeArchive(cyclicArchive);
+        try {
+            KeyedArchiverCodec.ErrorInfo info = KeyedArchiverCodec.decodeSanitizedError(
+                    cycDec.objects(), cycDec.topReference(), new KeyedArchiverCodec.DecodeBudget());
+            assertNotNull(info);
+            assertEquals("ACErrorDomain", info.domain());
+            assertEquals(Long.valueOf(7L), info.code());
+            assertNull("Self-loop must produce null underlying chain without failing outer decode",
+                    info.formatUnderlyingChain());
+        } finally {
+            cycDec.wipeByteArrays();
+        }
+
+        // 3. formatUnderlyingChain length cap (<= 256, whole nodes only, no trailing spaces/separators)
+        List<KeyedArchiverCodec.ErrorInfo> manyLong = new ArrayList<>();
+        String sixty = "a".repeat(60);
+        for (int i = 0; i < 6; i++) {
+            manyLong.add(new KeyedArchiverCodec.ErrorInfo(sixty, Long.valueOf(i)));
+        }
+        KeyedArchiverCodec.ErrorInfo parent = new KeyedArchiverCodec.ErrorInfo("Top", 1L, manyLong);
+        String boundedChain = parent.formatUnderlyingChain();
+        assertNotNull(boundedChain);
+        assertTrue(boundedChain.length() <= KeyedArchiverCodec.MAX_ERROR_CHAIN_LEN);
+        assertTrue(KeyedArchiverCodec.isValidErrorChain(boundedChain));
+        assertFalse(boundedChain.endsWith(" ") || boundedChain.endsWith(";"));
+    }
+
+    @Test
+    public void syncSnapshotAndSessionPropagateAndClearLastErrorChainAcrossAllResetSites() {
+        String validChain = "AKAuthenticationError:-7022 -> NSURLErrorDomain:-1009";
+        WatchAccountSyncCodec.SyncSnapshot withChain = new WatchAccountSyncCodec.SyncSnapshot(
+                WatchAccountSyncCodec.VERSION, PAIR, EPOCH, 3L, 1_760_000_000_000L,
+                WatchAccountSyncCodec.SyncState.FAILED, "PUSH_ITUNES_STORE",
+                WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE, WatchAccountSyncCodec.CMD_NEW,
+                Boolean.FALSE, "ACErrorDomain", Long.valueOf(1L), "WATCH_REJECTED",
+                null, null, 0L, false, validChain);
+        String json = WatchAccountSyncCodec.encodeJson(withChain);
+        assertTrue(json.contains("\"lastErrorChain\":\"" + validChain + "\""));
+        assertEquals(withChain, WatchAccountSyncCodec.decodeJson(json));
+
+        WatchAccountSyncCodec.SyncSnapshot withoutChain = new WatchAccountSyncCodec.SyncSnapshot(
+                WatchAccountSyncCodec.VERSION, PAIR, EPOCH, 4L, 1_760_000_000_100L,
+                WatchAccountSyncCodec.SyncState.SYNCED, null, null, null,
+                Boolean.TRUE, null, null, null, null, null, 0L, false);
+        assertFalse(WatchAccountSyncCodec.encodeJson(withoutChain).contains("lastErrorChain"));
+        assertEquals(withoutChain, WatchAccountSyncCodec.decodeJson(WatchAccountSyncCodec.encodeJson(withoutChain)));
+
+        // Reject invalid / PII / whitespace-padded / >256B chains in both constructor and decodeJson
+        for (String bad : new String[]{"", " leading", "trailing ", "user@icloud.com", "a".repeat(257)}) {
+            assertThrows(IllegalArgumentException.class, () -> new WatchAccountSyncCodec.SyncSnapshot(
+                    WatchAccountSyncCodec.VERSION, PAIR, EPOCH, 1L, 1_760_000_000_000L,
+                    WatchAccountSyncCodec.SyncState.FAILED, null, null, null,
+                    Boolean.FALSE, "ACErrorDomain", 1L, "WATCH_REJECTED",
+                    null, null, 0L, false, bad));
+            String badJson = json.replace(validChain, bad);
+            assertThrows(IllegalArgumentException.class, () -> WatchAccountSyncCodec.decodeJson(badJson));
+        }
+
+        // Verify all 6 clear sites in WatchAccountSyncSession
+        try (WatchAccountSyncSession sync = new WatchAccountSyncSession(PAIR, EPOCH)) {
+            UUID idn1 = UUID.randomUUID();
+            assertTrue(sync.tryBeginOutbound(UUID.randomUUID(), idn1,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    WatchAccountSyncCodec.CMD_NEW, 1_000L, 1_760_000_001_000L));
+            sync.recordReply(WatchAccountSyncCodec.DecodedMessage.reply(
+                    UUID.randomUUID(), idn1, false, "ACErrorDomain", 1L, false, validChain),
+                    1_760_000_002_000L);
+            assertEquals(validChain, sync.snapshot().lastErrorChain());
+
+            // 1) tryBeginOutbound clears lastErrorChain
+            UUID idn2 = UUID.randomUUID();
+            assertTrue(sync.tryBeginOutbound(UUID.randomUUID(), idn2,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    WatchAccountSyncCodec.CMD_NEW, 2_000L, 1_760_000_003_000L));
+            assertNull(sync.snapshot().lastErrorChain());
+            // Re-seed chain then verify 2) recordLocalFailure clears it
+            sync.recordReply(WatchAccountSyncCodec.DecodedMessage.reply(
+                    UUID.randomUUID(), idn2, false, "ACErrorDomain", 1L, false, validChain),
+                    1_760_000_004_000L);
+            assertEquals(validChain, sync.snapshot().lastErrorChain());
+            sync.recordLocalFailure(WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE, "INVENTORY_REQUIRED", 1_760_000_005_000L);
+            assertNull(sync.snapshot().lastErrorChain());
+
+            // 3) recordSendFailure clears lastErrorChain
+            UUID idn3 = UUID.randomUUID();
+            assertTrue(sync.tryBeginOutbound(UUID.randomUUID(), idn3,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    WatchAccountSyncCodec.CMD_NEW, 3_000L, 1_760_000_006_000L));
+            sync.recordSendFailure(idn3, "SEND_FAILED", 1_760_000_007_000L);
+            assertNull(sync.snapshot().lastErrorChain());
+
+            // 4) recordReply success clears lastErrorChain
+            UUID idn4 = UUID.randomUUID();
+            assertTrue(sync.tryBeginOutbound(UUID.randomUUID(), idn4,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    WatchAccountSyncCodec.CMD_NEW, 4_000L, 1_760_000_008_000L));
+            sync.recordReply(WatchAccountSyncCodec.DecodedMessage.reply(
+                    UUID.randomUUID(), idn4, true, null, null, false),
+                    1_760_000_009_000L);
+            assertNull(sync.snapshot().lastErrorChain());
+
+            // 5) poll timeout clears lastErrorChain
+            UUID idn5 = UUID.randomUUID();
+            assertTrue(sync.tryBeginOutbound(UUID.randomUUID(), idn5,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    WatchAccountSyncCodec.CMD_NEW, 5_000L, 1_760_000_010_000L));
+            sync.poll(5_000L + WatchAccountSyncSession.SYNC_TIMEOUT_MS, 1_760_000_070_000L);
+            assertNull(sync.snapshot().lastErrorChain());
+
+            // 6) destroy clears lastErrorChain
+            UUID idn6 = UUID.randomUUID();
+            assertTrue(sync.tryBeginOutbound(UUID.randomUUID(), idn6,
+                    WatchAccountSyncIpcCodec.Operation.PUSH_ITUNES_STORE,
+                    WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE,
+                    WatchAccountSyncCodec.CMD_NEW, 70_000L, 1_760_000_071_000L));
+            sync.recordReply(WatchAccountSyncCodec.DecodedMessage.reply(
+                    UUID.randomUUID(), idn6, false, "ACErrorDomain", 1L, false, validChain),
+                    1_760_000_072_000L);
+            assertEquals(validChain, sync.snapshot().lastErrorChain());
+            sync.destroy();
+            assertNull(sync.snapshot().lastErrorChain());
+        }
+    }
+
+    @Test
+    public void fromVaultForITunesStoreFallsBackToVaultStorefrontWithoutWipingCallerBuffer() {
+        byte[] vaultSf = "143441-1,29".getBytes(StandardCharsets.UTF_8);
+        byte[] callerSf = "143444-2,32".getBytes(StandardCharsets.UTF_8);
+        byte[] callerSfExpected = callerSf.clone();
+        try (AppleAccountVaultCodec.VaultRecord vault = new AppleAccountVaultCodec.VaultRecord(
+                AppleAccountVaultCodec.SCHEMA_VERSION,
+                1_760_000_000_000L,
+                "WATCH_DIRECT",
+                "hsa2",
+                false,
+                "buyer@icloud.test".getBytes(StandardCharsets.UTF_8),
+                "ALT-SF-1".getBytes(StandardCharsets.UTF_8),
+                "123456789".getBytes(StandardCharsets.UTF_8),
+                "master-sf".getBytes(StandardCharsets.UTF_8),
+                null, null, null,
+                "pet-sf-secret".getBytes(StandardCharsets.UTF_8),
+                null, null, null, null, null, null, null,
+                Map.of(),
+                vaultSf)) {
+            try (WatchAccountSyncIpcCodec.Request fallbackReq = WatchAccountSyncIpcCodec.fromVaultForITunesStore(
+                    PAIR, EPOCH, UUID.randomUUID(), 60_000L, vault, null, null, true)) {
+                assertArrayEquals(vaultSf, fallbackReq.storefrontUtf8());
+            }
+            try (WatchAccountSyncIpcCodec.Request explicitReq = WatchAccountSyncIpcCodec.fromVaultForITunesStore(
+                    PAIR, EPOCH, UUID.randomUUID(), 60_000L, vault, null, callerSf, true)) {
+                assertArrayEquals(callerSfExpected, explicitReq.storefrontUtf8());
+                assertArrayEquals("Caller-owned optionalStorefrontUtf8 must NEVER be wiped",
+                        callerSfExpected, callerSf);
+            }
+        }
+    }
+
     private static void recordAccounts(
             WatchAccountSession session,
             String msgUuid,

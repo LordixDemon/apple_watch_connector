@@ -245,6 +245,7 @@ final class WatchAccountSyncIpcCodec {
         byte[] dsid = null;
         byte[] pet = null;
         byte[] plt = null;
+        byte[] fallbackStorefront = null;
         try {
             appleId = vault.appleIdUtf8();
             altDsid = vault.altDsidUtf8();
@@ -266,6 +267,7 @@ final class WatchAccountSyncIpcCodec {
                     plt = pltEntry.valueUtf8();
                 }
             }
+            fallbackStorefront = hasBytes(optionalStorefrontUtf8) ? null : vault.storefrontUtf8();
             return new Request(
                     pair,
                     epoch,
@@ -282,7 +284,7 @@ final class WatchAccountSyncIpcCodec {
                     plt,
                     null,
                     optionalRawPasswordUtf8,
-                    optionalStorefrontUtf8,
+                    hasBytes(optionalStorefrontUtf8) ? optionalStorefrontUtf8 : fallbackStorefront,
                     null);
         } finally {
             wipe(appleId);
@@ -290,6 +292,7 @@ final class WatchAccountSyncIpcCodec {
             wipe(dsid);
             wipe(pet);
             wipe(plt);
+            wipe(fallbackStorefront);
         }
     }
 
