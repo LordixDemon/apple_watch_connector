@@ -142,6 +142,10 @@ final class PostCommitActivationRunner {
                 catch (IOException invalidMirror) { log("APP PREFERENCES MIRROR unavailable; values logged=false."); }
                 log("OPERATIONAL IDS READY: same activated pair; Setup/Albert/Buddy replay disabled.");
                 if (ModernIdsSessionRunner.isInternetRelayEnabled()) {
+                    if (session.activePairingSessionRecord != null) {
+                        session.idsSession.activeIdsBridge.allowLegacyS3InternetRelay(
+                                session.activePairingSessionRecord.peerBuildVersion());
+                    }
                     session.idsSession.activeIdsBridge.enableInternetRelay(ProtocolHost::log);
                 }
                 session.idsSession.appServices.onOperationalReadyForWallet(remoteCid);

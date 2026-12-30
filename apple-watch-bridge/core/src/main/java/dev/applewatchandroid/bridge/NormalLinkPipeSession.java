@@ -36,6 +36,7 @@ final class NormalLinkPipeSession implements AutoCloseable {
     private final OrdinaryClassDSession classD;
     private final OrdinaryClassDSession classC;
     private final LegacyS3PipeSession legacyS3IkeHandler;
+    private boolean legacyS3ProxyAllowed;
     private NetworkRelayPacketCodec.StreamDecoder relayDecoder;
 
     private Phase phase = Phase.PRELUDE;
@@ -740,6 +741,16 @@ final class NormalLinkPipeSession implements AutoCloseable {
         return legacyS3IkeHandler != null;
     }
 
+    /** Legacy S3 Watches known to run watchOS 9 or newer accept ProxyNotify like Strategy 4. */
+    void allowLegacyS3ProxyAnnouncement() {
+        requireUsable();
+        legacyS3ProxyAllowed = true;
+    }
+
+    boolean proxyAnnouncementSupported() {
+        return legacyS3IkeHandler == null || legacyS3ProxyAllowed;
+    }
+
     void enableLinkDirectorAnnouncements(long firstIdentifier, java.util.function.Consumer<String> logger) {
         requireUsable();
         classD.enableLinkDirectorAnnouncements(firstIdentifier, logger);
@@ -765,10 +776,10 @@ final class NormalLinkPipeSession implements AutoCloseable {
 
     void enableProxyAnnouncement(byte[] ipv6Address, int port, java.util.function.Consumer<String> logger) {
         requireUsable();
-        // Do not send the optional Shoes ProxyNotify (0xC60D) to legacy S3
-        // Watches; watchOS 8 answers it with a non-empty post-connect IKE
-        // response and the session is dropped by the empty-SK validator.
-        if (legacyS3IkeHandler != null) {
+        // Do not send the optional Shoes ProxyNotify (0xC60D) to watchOS 6-8
+        // legacy S3 Watches; watchOS 8 answers it with a non-empty post-connect
+        // IKE response and the session is dropped by the empty-SK validator.
+        if (!proxyAnnouncementSupported()) {
             return;
         }
         if (!registrationBarrierSatisfied()) throw new IllegalStateException("Normal registration is incomplete");
