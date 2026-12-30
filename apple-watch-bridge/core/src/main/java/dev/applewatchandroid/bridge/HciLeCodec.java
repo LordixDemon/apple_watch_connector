@@ -32,7 +32,7 @@ final class HciLeCodec {
             boolean dataLengthChange,
             boolean phyUpdateComplete,
             boolean extendedLe) {
-        int byte0 = 0x01 | 0x02 | 0x08 | (dataLengthChange ? 0x40 : 0);
+        int byte0 = 0x01 | 0x02 | 0x04 | 0x08 | 0x20 | (dataLengthChange ? 0x40 : 0);
         int byte1 = (phyUpdateComplete ? 0x08 : 0)
                 | (extendedLe ? (0x02 | 0x10) : 0);
         return new byte[]{(byte) byte0, (byte) byte1, 0, 0, 0, 0, 0, 0};
@@ -500,6 +500,41 @@ final class HciLeCodec {
         HciCodec.putLe16(parameters, 2, txOctets);
         HciCodec.putLe16(parameters, 4, txTimeUs);
         return parameters;
+    }
+
+    static byte[] buildWriteLeHostSupportParameters() {
+        return new byte[]{0x01, 0x00};
+    }
+
+    static byte[] buildLeReadRemoteFeaturesParameters(int connectionHandle) {
+        HciCodec.validateConnectionHandle(connectionHandle);
+        byte[] parameters = new byte[2];
+        HciCodec.putLe16(parameters, 0, connectionHandle);
+        return parameters;
+    }
+
+    static byte[] buildLeReadPhyParameters(int connectionHandle) {
+        HciCodec.validateConnectionHandle(connectionHandle);
+        byte[] parameters = new byte[2];
+        HciCodec.putLe16(parameters, 0, connectionHandle);
+        return parameters;
+    }
+
+    static HciCodec.LePhyReadResult parseLeReadPhy(HciCodec.CommandComplete complete) {
+        if (complete == null
+                || complete.opcode != HciCodec.OPCODE_LE_READ_PHY
+                || complete.status != 0
+                || complete.returnParameters.length != 5) {
+            throw new IllegalArgumentException(
+                    "Expected successful HCI LE Read PHY response");
+        }
+        int connectionHandle = HciCodec.le16(complete.returnParameters, 1) & 0x0FFF;
+        int txPhy = HciCodec.unsigned(complete.returnParameters[3]);
+        int rxPhy = HciCodec.unsigned(complete.returnParameters[4]);
+        if (txPhy < 1 || txPhy > 3 || rxPhy < 1 || rxPhy > 3) {
+            throw new IllegalArgumentException("Invalid LE PHY value in LE Read PHY response");
+        }
+        return new HciCodec.LePhyReadResult(connectionHandle, txPhy, rxPhy);
     }
 
     static byte[] buildLeSetDefaultPhyParameters(int allPhys, int txPhys, int rxPhys) {

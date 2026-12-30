@@ -245,7 +245,7 @@ final class WatchLinkPowerPolicy {
         }
         byte[] parameters = new byte[14];
         parameters[0] = event[3];
-        parameters[1] = event[4];
+        parameters[1] = (byte) (event[4] & 0x0F);
         put16(parameters, 2, requested.minInterval);
         put16(parameters, 4, requested.maxInterval);
         put16(parameters, 6, requested.latency);

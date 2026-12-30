@@ -163,8 +163,9 @@ public final class BluetoothLinkMaintenance {
     /** LE Remote Connection Parameter Request Negative Reply (HCI 0x2021). */
     static byte[] remoteParameterRequestRejection(byte[] event, int connectionHandle) {
         if (event == null || event.length != 13 || (event[0] & 255) != 0x3e
-                || (event[1] & 255) != 11 || event[2] != 6 || u16(event, 3) != connectionHandle) return null;
-        return HciCodec.buildCommand(0x2021, new byte[]{event[3], event[4], 0x3b});
+                || (event[1] & 255) != 11 || event[2] != 6
+                || (u16(event, 3) & 0x0FFF) != connectionHandle) return null;
+        return HciCodec.buildCommand(0x2021, new byte[]{event[3], (byte) (event[4] & 0x0F), 0x3b});
     }
 
     private static byte[] error(int opcode, int handle, int code) {

@@ -179,4 +179,17 @@ public final class BluetoothLinkAndRouterTest {
             event[2] = 5;
             assertNull(BluetoothLinkMaintenance.remoteParameterRequestRejection(event,0x37));
         }
+
+    @Test public void remoteParameterRequestMasksReservedUpperHandleBitsInBothReplies() {
+            byte[] rejectEvent = {0x3e, 11, 6, 0x37, (byte) 0xF0, 6, 0, 12, 0, 0, 0, 100, 0};
+            assertArrayEquals(new byte[]{0x21, 0x20, 3, 0x37, 0x00, 0x3b},
+                    BluetoothLinkMaintenance.remoteParameterRequestRejection(rejectEvent, 0x37));
+            assertArrayEquals(new byte[]{0x21, 0x20, 3, 0x37, 0x00, 0x3b},
+                    WatchLinkPowerPolicy.remoteParameterRequestAnswer(rejectEvent, 0x37));
+
+            byte[] acceptEvent = {0x3e, 11, 6, 0x37, (byte) 0xF0, 12, 0, 24, 0, 0, 0, (byte) 0x90, 1};
+            assertArrayEquals(
+                    new byte[]{0x20, 0x20, 14, 0x37, 0x00, 12, 0, 24, 0, 0, 0, (byte) 0x90, 1, 0, 0, 0, 0},
+                    WatchLinkPowerPolicy.remoteParameterRequestAnswer(acceptEvent, 0x37));
+        }
 }

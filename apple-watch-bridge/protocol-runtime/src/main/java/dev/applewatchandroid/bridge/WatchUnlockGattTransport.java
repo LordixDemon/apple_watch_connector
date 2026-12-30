@@ -135,6 +135,7 @@ final class WatchUnlockGattTransport {
         // after four seconds leaves a slow discovery with only expired proximity evidence.
         // Serialize READ_RSSI behind any pending LE connection parameter update command.
         if(nativeNearbyProbeRequest.proximity && nativeNearbyRssiRequest==null
+                && session.hciCommandInFlightDepth==0
                 && !session.leLinkScheduler.hasPendingUpdate(sampleAt)
                 && nativeNearbyRssiCount<60 && sampleAt-nativeNearbyRssiAt>=250
                 && session.connectionHandle>=0 && sampleAt<nativeNearbyProbeRequest.deadline) {

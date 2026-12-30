@@ -178,6 +178,11 @@ final class SharedHciBroker implements BluetoothController.Callbacks,AutoCloseab
             if(opcode==0x2074 && bytes.length==5 && Integer.valueOf(bytes[4]&255).equals(physicalHostFeatures.get(bytes[3]&255))) {
                 finish(complete(opcode,0));continue;
             }
+            if(client==Client.WATCH && (opcode==HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT
+                    || opcode==HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH
+                    || opcode==HciCodec.OPCODE_LE_SET_DEFAULT_PHY)) {
+                finish(complete(opcode,0));continue;
+            }
             if(client==Client.WATCH && globalWatchCommand(opcode)) {
                 if(opcode==0x200d)System.out.println("SHARED WATCH CONNECT DISPATCH: identity="+(watchIdentity!=null)+" addressResolution="+addressResolutionEnabled+" initiating="+events.initiatingClient()+".");
                 if(opcode==0x2005 && watchIdentity!=null && watchIdentity.matchesLocalAddress(Arrays.copyOfRange(bytes,3,bytes.length))) {

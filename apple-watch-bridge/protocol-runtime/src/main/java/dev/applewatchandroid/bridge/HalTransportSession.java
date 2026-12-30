@@ -48,13 +48,25 @@ final class HalTransportSession {
     int preferredLeTxOctets = HciCodec.LE_MAX_DATA_OCTETS;
     int preferredLeTxTimeUs = HciCodec.LE_MAX_UNCODED_DATA_TIME_US;
     int leObservedHandle = -1;
+    boolean leRemoteFeaturesObserved;
+    int leObservedRemoteFeaturesStatus = -1;
+    boolean leObservedRemoteEdl;
+    boolean leObservedRemotePhy2m;
     boolean lePhyUpdateObserved;
     int leObservedPhyStatus = -1;
     int leObservedTxPhy = -1;
     int leObservedRxPhy = -1;
+    boolean leReadPhyObserved;
+    int leReadTxPhy = -1;
+    int leReadRxPhy = -1;
     boolean leDataLengthChangeObserved;
     int leObservedMaxTxOctets = -1;
     int leObservedMaxRxOctets = -1;
+    int hciCommandInFlightDepth;
+    final ArrayDeque<Packet> deferredWhileCommandInFlight = new ArrayDeque<>();
+    private static final int MAX_DEFERRED_WHILE_COMMAND_IN_FLIGHT = 16;
+    int deferredLeConnUpdateHandle = -1;
+    WatchLinkPowerPolicy.LeParameters deferredLeConnUpdate;
     volatile CountDownLatch initializationLatch = new CountDownLatch(1);
     final AtomicInteger initializationStatus = new AtomicInteger(-1);
     final AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
@@ -980,126 +992,135 @@ final class HalTransportSession {
             byte[] longTermKey)
             throws Exception {
         checkStop();
-        hci.sendHciCommand(
-                HciCodec.buildCommand(
-                        HciCodec
-                                .OPCODE_LE_START_ENCRYPTION,
-                        HciCodec
-                                .buildLeStartEncryptionParameters(
-                                        connectionHandle,
-                                        randomNumber,
-                                        ediv,
-                                        longTermKey)));
-        boolean commandAccepted = false;
-        long deadline =
-                BridgeClock.elapsedRealtime()
-                        + SMP_ENCRYPTION_TIMEOUT_MS;
-        while (BridgeClock.elapsedRealtime()
-                < deadline) {
-            Packet packet;
-            try {
-                packet = nextPacket(deadline);
-            } catch (TimeoutException complete) {
-                break;
-            }
-            if (packet.kind == PacketKind.ACL) {
-                HciCodec.L2capPdu l2cap;
+        byte[] startParams = HciCodec.buildLeStartEncryptionParameters(
+                connectionHandle,
+                randomNumber,
+                ediv,
+                longTermKey);
+        byte[] startCmd = HciCodec.buildCommand(
+                HciCodec.OPCODE_LE_START_ENCRYPTION,
+                startParams);
+        try {
+            hci.sendHciCommand(startCmd);
+        } finally {
+            wipe(startParams);
+            wipe(startCmd);
+        }
+        beginHciCommandInFlight();
+        try {
+            boolean commandAccepted = false;
+            long deadline =
+                    BridgeClock.elapsedRealtime()
+                            + SMP_ENCRYPTION_TIMEOUT_MS;
+            while (BridgeClock.elapsedRealtime()
+                    < deadline) {
+                Packet packet;
                 try {
-                    l2cap =
-                            aclReassembler.accept(
-                                    packet.bytes);
-                } catch (IllegalArgumentException error) {
-                    log("SMP ENCRYPTION ACL DROP: "
-                            + error.getMessage());
+                    packet = nextPacket(deadline);
+                } catch (TimeoutException complete) {
+                    break;
+                }
+                if (packet.kind == PacketKind.ACL) {
+                    HciCodec.L2capPdu l2cap;
+                    try {
+                        l2cap =
+                                aclReassembler.accept(
+                                        packet.bytes);
+                    } catch (IllegalArgumentException error) {
+                        log("SMP ENCRYPTION ACL DROP: "
+                                + error.getMessage());
+                        continue;
+                    }
+                    if (l2cap != null
+                            && l2cap.connectionHandle
+                            == connectionHandle
+                            && l2cap.destinationCid
+                            == BluetoothSmpCodec.FIXED_CID) {
+                        try { deferPairingSmp(l2cap.payload, "SMP encryption change"); }
+                        finally { wipe(l2cap.payload); }
+                    } else if (l2cap != null) {
+                        wipe(l2cap.payload);
+                    }
                     continue;
                 }
-                if (l2cap != null
-                        && l2cap.connectionHandle
-                        == connectionHandle
-                        && l2cap.destinationCid
-                        == BluetoothSmpCodec.FIXED_CID) {
-                    try { deferPairingSmp(l2cap.payload, "SMP encryption change"); }
-                    finally { wipe(l2cap.payload); }
-                } else if (l2cap != null) {
-                    wipe(l2cap.payload);
-                }
-                continue;
-            }
-            HciCodec.CommandStatus status =
-                    HciCodec.parseCommandStatus(
-                            packet.bytes);
-            if (status != null
-                    && status.opcode
-                    == HciCodec
-                    .OPCODE_LE_START_ENCRYPTION) {
-                if (status.status != 0) {
-                    throw new HostException(
-                            String.format(
-                                    Locale.US,
-                                    "HCI LE Start Encryption "
-                                            + "status=0x%02X",
-                                    status.status));
-                }
-                commandAccepted = true;
-                log("HCI LE START ENCRYPTION: "
-                        + "Command Status accepted; key "
-                        + "bytes logged=false.");
-                continue;
-            }
-            HciCodec.DisconnectionComplete disconnected =
-                    HciCodec.parseDisconnectionComplete(
-                            packet.bytes);
-            if (disconnected != null
-                    && disconnected.connectionHandle
-                    == connectionHandle) {
-                connectionHandle = -1;
-                throw new HostException(
-                        String.format(
-                                Locale.US,
-                                "Watch disconnected during "
-                                        + "LE encryption; "
-                                        + "status=0x%02X "
-                                        + "reason=0x%02X",
-                                disconnected.status,
-                                disconnected.reason));
-            }
-            HciCodec.EncryptionChange change =
-                    HciCodec.parseEncryptionChange(
-                            packet.bytes);
-            if (change == null) {
-                change =
-                        HciCodec
-                                .parseEncryptionKeyRefreshComplete(
-                                        packet.bytes);
-            }
-            if (change != null
-                    && change.connectionHandle
-                    == connectionHandle) {
-                if (change.status != 0
-                        || change.encryptionEnabled == 0) {
-                    throw new HostException(
-                            String.format(
-                                    Locale.US,
-                                    "LE Encryption Change "
-                                            + "status=0x%02X "
-                                            + "enabled=%d",
-                                    change.status,
-                                    change
-                                            .encryptionEnabled));
-                }
-                watchUnlock.encryptionStarted(connectionHandle);
-                if (!commandAccepted) {
+                HciCodec.CommandStatus status =
+                        HciCodec.parseCommandStatus(
+                                packet.bytes);
+                if (status != null
+                        && status.opcode
+                        == HciCodec
+                        .OPCODE_LE_START_ENCRYPTION) {
+                    if (status.status != 0) {
+                        throw new HostException(
+                                String.format(
+                                        Locale.US,
+                                        "HCI LE Start Encryption "
+                                                + "status=0x%02X",
+                                        status.status));
+                    }
+                    commandAccepted = true;
                     log("HCI LE START ENCRYPTION: "
-                            + "Encryption Change arrived "
-                            + "before observable Command Status.");
+                            + "Command Status accepted; key "
+                            + "bytes logged=false.");
+                    continue;
                 }
-                return;
+                HciCodec.DisconnectionComplete disconnected =
+                        HciCodec.parseDisconnectionComplete(
+                                packet.bytes);
+                if (disconnected != null
+                        && disconnected.connectionHandle
+                        == connectionHandle) {
+                    connectionHandle = -1;
+                    throw new HostException(
+                            String.format(
+                                    Locale.US,
+                                    "Watch disconnected during "
+                                            + "LE encryption; "
+                                            + "status=0x%02X "
+                                            + "reason=0x%02X",
+                                    disconnected.status,
+                                    disconnected.reason));
+                }
+                HciCodec.EncryptionChange change =
+                        HciCodec.parseEncryptionChange(
+                                packet.bytes);
+                if (change == null) {
+                    change =
+                            HciCodec
+                                    .parseEncryptionKeyRefreshComplete(
+                                            packet.bytes);
+                }
+                if (change != null
+                        && change.connectionHandle
+                        == connectionHandle) {
+                    if (change.status != 0
+                            || change.encryptionEnabled == 0) {
+                        throw new HostException(
+                                String.format(
+                                        Locale.US,
+                                        "LE Encryption Change "
+                                                + "status=0x%02X "
+                                                + "enabled=%d",
+                                        change.status,
+                                        change
+                                                .encryptionEnabled));
+                    }
+                    watchUnlock.encryptionStarted(connectionHandle);
+                    if (!commandAccepted) {
+                        log("HCI LE START ENCRYPTION: "
+                                + "Encryption Change arrived "
+                                + "before observable Command Status.");
+                    }
+                    return;
+                }
             }
+            throw new HostException(
+                    "LE Encryption Change timed out after "
+                            + SMP_ENCRYPTION_TIMEOUT_MS
+                            + " ms");
+        } finally {
+            endHciCommandInFlight();
         }
-        throw new HostException(
-                "LE Encryption Change timed out after "
-                        + SMP_ENCRYPTION_TIMEOUT_MS
-                        + " ms");
     }
 
     static void wipe(byte[] value) {
@@ -1151,6 +1172,8 @@ final class HalTransportSession {
         long now = BridgeClock.elapsedRealtime();
         boolean phyForHandle = connectionHandle >= 0 && leObservedHandle == connectionHandle && lePhyUpdateObserved;
         boolean dleForHandle = connectionHandle >= 0 && leObservedHandle == connectionHandle && leDataLengthChangeObserved;
+        boolean remoteForHandle = connectionHandle >= 0 && leObservedHandle == connectionHandle && leRemoteFeaturesObserved;
+        boolean readPhyForHandle = connectionHandle >= 0 && leObservedHandle == connectionHandle && leReadPhyObserved;
         return "finalIkeAckAgeMs=" + (finalPairingAckAtMs < 0 ? -1 : now - finalPairingAckAtMs)
                 + " requestSubmittedAgeMs=" + (smpRequestSubmittedAtMs < 0 ? -1 : now - smpRequestSubmittedAtMs)
                 + " received=" + pairingSmpReceived + " deferred=" + deferredSmpPdus.size()
@@ -1161,7 +1184,14 @@ final class HalTransportSession {
                 + ",rx=" + (phyForHandle ? leObservedRxPhy : -1) + "}"
                 + " leDle={observed=" + dleForHandle
                 + ",tx=" + (dleForHandle ? leObservedMaxTxOctets : -1)
-                + ",rx=" + (dleForHandle ? leObservedMaxRxOctets : -1) + "};"
+                + ",rx=" + (dleForHandle ? leObservedMaxRxOctets : -1) + "}"
+                + " leRemote={observed=" + remoteForHandle
+                + ",status=" + (remoteForHandle ? String.format(Locale.US, "0x%02X", leObservedRemoteFeaturesStatus) : "none")
+                + ",edl=" + (remoteForHandle && leObservedRemoteEdl)
+                + ",phy2m=" + (remoteForHandle && leObservedRemotePhy2m) + "}"
+                + " leReadPhy={observed=" + readPhyForHandle
+                + ",tx=" + (readPhyForHandle ? leReadTxPhy : -1)
+                + ",rx=" + (readPhyForHandle ? leReadRxPhy : -1) + "};"
                 + " payload bytes logged=false";
     }
 
@@ -1567,83 +1597,127 @@ final class HalTransportSession {
         return message != null && message.contains("status=0x0C");
     }
 
+    void beginHciCommandInFlight() {
+        hciCommandInFlightDepth++;
+    }
+
+    void endHciCommandInFlight() {
+        if (hciCommandInFlightDepth > 0) {
+            hciCommandInFlightDepth--;
+        }
+        if (hciCommandInFlightDepth == 0 && !deferredWhileCommandInFlight.isEmpty()) {
+            while (!deferredWhileCommandInFlight.isEmpty()) {
+                deferredControllerPackets.addFirst(deferredWhileCommandInFlight.removeLast());
+            }
+        }
+    }
+
+    void clearDeferredWhileCommandInFlight() {
+        deferredWhileCommandInFlight.forEach(p -> wipe(p.bytes));
+        deferredWhileCommandInFlight.clear();
+    }
+
+    boolean hasDeferredLeConnUpdate() {
+        return deferredLeConnUpdate != null;
+    }
+
+    void deferLeConnUpdate(int handle, WatchLinkPowerPolicy.LeParameters params) {
+        deferredLeConnUpdateHandle = handle;
+        deferredLeConnUpdate = params;
+    }
+
+    void clearDeferredLeConnUpdate() {
+        deferredLeConnUpdateHandle = -1;
+        deferredLeConnUpdate = null;
+    }
+
     HciCodec.CommandComplete sendCommandComplete(
             int opcode,
             byte[] parameters)
             throws Exception {
         checkStop();
         hci.sendHciCommand(HciCodec.buildCommand(opcode, parameters));
-        long deadline = BridgeClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
-        while (BridgeClock.elapsedRealtime() < deadline) {
-            Packet packet = nextPacket(deadline);
-            if (packet.kind != PacketKind.EVENT) {
-                continue;
-            }
-            HciCodec.CommandComplete complete =
-                    HciCodec.parseCommandComplete(packet.bytes);
-            if (complete != null && complete.opcode == opcode) {
-                if (complete.status != 0) {
+        beginHciCommandInFlight();
+        try {
+            long deadline = BridgeClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
+            while (BridgeClock.elapsedRealtime() < deadline) {
+                Packet packet = nextPacket(deadline);
+                if (packet.kind != PacketKind.EVENT) {
+                    continue;
+                }
+                HciCodec.CommandComplete complete =
+                        HciCodec.parseCommandComplete(packet.bytes);
+                if (complete != null && complete.opcode == opcode) {
+                    if (complete.status != 0) {
+                        throw new HostException(String.format(
+                                Locale.US,
+                                "HCI command 0x%04X status=0x%02X",
+                                opcode,
+                                complete.status));
+                    }
+                    log(String.format(
+                            Locale.US,
+                            "HCI COMMAND COMPLETE: opcode=0x%04X.",
+                            opcode));
+                    return complete;
+                }
+                HciCodec.CommandStatus status =
+                        HciCodec.parseCommandStatus(packet.bytes);
+                if (status != null
+                        && status.opcode == opcode
+                        && status.status != 0) {
                     throw new HostException(String.format(
                             Locale.US,
-                            "HCI command 0x%04X status=0x%02X",
+                            "HCI command 0x%04X early status=0x%02X",
                             opcode,
-                            complete.status));
+                            status.status));
                 }
-                log(String.format(
-                        Locale.US,
-                        "HCI COMMAND COMPLETE: opcode=0x%04X.",
-                        opcode));
-                return complete;
             }
-            HciCodec.CommandStatus status =
-                    HciCodec.parseCommandStatus(packet.bytes);
-            if (status != null
-                    && status.opcode == opcode
-                    && status.status != 0) {
-                throw new HostException(String.format(
-                        Locale.US,
-                        "HCI command 0x%04X early status=0x%02X",
-                        opcode,
-                        status.status));
-            }
+            throw new HostException(String.format(
+                    Locale.US,
+                    "HCI command 0x%04X timed out",
+                    opcode));
+        } finally {
+            endHciCommandInFlight();
         }
-        throw new HostException(String.format(
-                Locale.US,
-                "HCI command 0x%04X timed out",
-                opcode));
     }
 
     void sendCommandStatus(int opcode, byte[] parameters)
             throws Exception {
         checkStop();
         hci.sendHciCommand(HciCodec.buildCommand(opcode, parameters));
-        long deadline = BridgeClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
-        while (BridgeClock.elapsedRealtime() < deadline) {
-            Packet packet = nextPacket(deadline);
-            if (packet.kind != PacketKind.EVENT) {
-                continue;
-            }
-            HciCodec.CommandStatus status =
-                    HciCodec.parseCommandStatus(packet.bytes);
-            if (status != null && status.opcode == opcode) {
-                if (status.status != 0) {
-                    throw new HostException(String.format(
-                            Locale.US,
-                            "HCI async command 0x%04X status=0x%02X",
-                            opcode,
-                            status.status));
+        beginHciCommandInFlight();
+        try {
+            long deadline = BridgeClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
+            while (BridgeClock.elapsedRealtime() < deadline) {
+                Packet packet = nextPacket(deadline);
+                if (packet.kind != PacketKind.EVENT) {
+                    continue;
                 }
-                log(String.format(
-                        Locale.US,
-                        "HCI COMMAND STATUS: opcode=0x%04X accepted.",
-                        opcode));
-                return;
+                HciCodec.CommandStatus status =
+                        HciCodec.parseCommandStatus(packet.bytes);
+                if (status != null && status.opcode == opcode) {
+                    if (status.status != 0) {
+                        throw new HostException(String.format(
+                                Locale.US,
+                                "HCI async command 0x%04X status=0x%02X",
+                                opcode,
+                                status.status));
+                    }
+                    log(String.format(
+                            Locale.US,
+                            "HCI COMMAND STATUS: opcode=0x%04X accepted.",
+                            opcode));
+                    return;
+                }
             }
+            throw new HostException(String.format(
+                    Locale.US,
+                    "HCI async command 0x%04X status timed out",
+                    opcode));
+        } finally {
+            endHciCommandInFlight();
         }
-        throw new HostException(String.format(
-                Locale.US,
-                "HCI async command 0x%04X status timed out",
-                opcode));
     }
 
     Packet nextPacket(long deadline) throws Exception {
@@ -1654,6 +1728,31 @@ final class HalTransportSession {
                 throw new HostException(
                         "Bluetooth HAL callback queue failed",
                         callbackError);
+            }
+            if (hciCommandInFlightDepth == 0
+                    && deferredControllerPackets.isEmpty()
+                    && deferredLeConnUpdate != null) {
+                int handle = deferredLeConnUpdateHandle;
+                WatchLinkPowerPolicy.LeParameters requested = deferredLeConnUpdate;
+                clearDeferredLeConnUpdate();
+                if (handle == connectionHandle && handle >= 0) {
+                    long nowMs = BridgeClock.elapsedRealtime();
+                    if (!leLinkScheduler.hasPendingUpdate(nowMs)) {
+                        leLinkScheduler.peerAccepted(handle, requested, nowMs);
+                        byte[] update = WatchLinkPowerPolicy.connectionUpdateCommand(handle, requested);
+                        try {
+                            hci.sendHciCommand(update);
+                            log("LE PARAMETERS: Watch L2CAP update request accepted (iOS rules, deferred): "
+                                    + requested + ".");
+                        } catch (Exception failed) {
+                            leLinkScheduler.onCommandSendFailed(BridgeClock.elapsedRealtime());
+                            log("LE PARAMETERS: Watch L2CAP update HCI 0x2013 failed: "
+                                    + failed.getClass().getSimpleName() + ".");
+                        } finally {
+                            wipe(update);
+                        }
+                    }
+                }
             }
             if (watchUnlock.active()) watchUnlock.pump();
             normalLink.flushNormalFrameBatch();
@@ -1680,6 +1779,16 @@ final class HalTransportSession {
                             ? WatchLinkPowerPolicy.remoteParameterRequestAnswer(packet.bytes, connectionHandle)
                             : BluetoothLinkMaintenance.remoteParameterRequestRejection(packet.bytes, connectionHandle);
                     if (parameterReply != null) {
+                        if (hciCommandInFlightDepth > 0) {
+                            wipe(parameterReply);
+                            if (deferredWhileCommandInFlight.size() < MAX_DEFERRED_WHILE_COMMAND_IN_FLIGHT) {
+                                deferredWhileCommandInFlight.addLast(packet);
+                            } else {
+                                wipe(packet.bytes);
+                                log("LE PARAMETERS: deferred remote parameter request queue full; dropping event.");
+                            }
+                            continue;
+                        }
                         boolean accepted = WatchLinkPowerPolicy.isRemoteParameterReply(parameterReply);
                         try {
                             hci.sendHciCommand(parameterReply);
@@ -1702,6 +1811,8 @@ final class HalTransportSession {
                         normalLink.fixedChannelRouter.reset();
                         normalLink.normalAttServer.reset();
                         clearDeferredSmpPdus();
+                        clearDeferredWhileCommandInFlight();
+                        clearDeferredLeConnUpdate();
                     }
                 }
                 return packet;
@@ -1722,7 +1833,11 @@ final class HalTransportSession {
     }
 
     boolean awaitObservedLeEvent(int handle, boolean waitForPhy) throws Exception {
-        return leConfig.awaitObservedLeEvent(handle, waitForPhy);
+        return leConfig.awaitObservedLeEvent(
+                handle,
+                waitForPhy
+                        ? HalLeLinkConfigurator.LeEventWait.PHY_UPDATE
+                        : HalLeLinkConfigurator.LeEventWait.DATA_LENGTH_CHANGE);
     }
 
     HciCodec.CommandComplete sendOptionalCommandComplete(
@@ -1853,6 +1968,9 @@ final class HalTransportSession {
         localIdsPublicBundle = null;
         deferredControllerPackets.forEach(p -> wipe(p.bytes));
         deferredControllerPackets.clear();
+        clearDeferredWhileCommandInFlight();
+        clearDeferredLeConnUpdate();
+        hciCommandInFlightDepth = 0;
         char[] queuedPin;
         while ((queuedPin = pinInputs.poll()) != null) {
             Arrays.fill(queuedPin, '\0');

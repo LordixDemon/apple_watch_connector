@@ -12,6 +12,7 @@ final class HciCodec {
     static final int OPCODE_DISCONNECT = 0x0406;
     static final int OPCODE_RESET = 0x0C03;
     static final int OPCODE_SET_EVENT_MASK = 0x0C01;
+    static final int OPCODE_WRITE_LE_HOST_SUPPORT = 0x0C6D;
     static final int OPCODE_READ_BUFFER_SIZE = 0x1005;
     static final int OPCODE_READ_BD_ADDR = 0x1009;
     static final int OPCODE_LE_SET_EVENT_MASK = 0x2001;
@@ -26,10 +27,12 @@ final class HciCodec {
     static final int OPCODE_LE_SET_SCAN_ENABLE = 0x200C;
     static final int OPCODE_LE_CREATE_CONNECTION = 0x200D;
     static final int OPCODE_LE_CREATE_CONNECTION_CANCEL = 0x200E;
+    static final int OPCODE_LE_READ_REMOTE_FEATURES = 0x2016;
     static final int OPCODE_LE_START_ENCRYPTION = 0x2019;
     static final int OPCODE_LE_SET_DATA_LENGTH = 0x2022;
     static final int OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH = 0x2024;
     static final int OPCODE_LE_READ_MAXIMUM_DATA_LENGTH = 0x202F;
+    static final int OPCODE_LE_READ_PHY = 0x2030;
     static final int OPCODE_LE_SET_DEFAULT_PHY = 0x2031;
     static final int OPCODE_LE_SET_PHY = 0x2032;
     static final int OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS = 0x2041;
@@ -414,6 +417,22 @@ final class HciCodec {
 
     static byte[] buildLeSetDataLengthParameters(int connectionHandle, int txOctets, int txTimeUs) {
         return HciLeCodec.buildLeSetDataLengthParameters(connectionHandle, txOctets, txTimeUs);
+    }
+
+    static byte[] buildWriteLeHostSupportParameters() {
+        return HciLeCodec.buildWriteLeHostSupportParameters();
+    }
+
+    static byte[] buildLeReadRemoteFeaturesParameters(int connectionHandle) {
+        return HciLeCodec.buildLeReadRemoteFeaturesParameters(connectionHandle);
+    }
+
+    static byte[] buildLeReadPhyParameters(int connectionHandle) {
+        return HciLeCodec.buildLeReadPhyParameters(connectionHandle);
+    }
+
+    static LePhyReadResult parseLeReadPhy(CommandComplete complete) {
+        return HciLeCodec.parseLeReadPhy(complete);
     }
 
     static byte[] buildLeSetDefaultPhyParameters(int allPhys, int txPhys, int rxPhys) {
@@ -1354,6 +1373,18 @@ final class HciCodec {
 
         LePhyUpdateComplete(int status, int connectionHandle, int txPhy, int rxPhy) {
             this.status = status;
+            this.connectionHandle = connectionHandle;
+            this.txPhy = txPhy;
+            this.rxPhy = rxPhy;
+        }
+    }
+
+    static final class LePhyReadResult {
+        final int connectionHandle;
+        final int txPhy;
+        final int rxPhy;
+
+        LePhyReadResult(int connectionHandle, int txPhy, int rxPhy) {
             this.connectionHandle = connectionHandle;
             this.txPhy = txPhy;
             this.rxPhy = rxPhy;

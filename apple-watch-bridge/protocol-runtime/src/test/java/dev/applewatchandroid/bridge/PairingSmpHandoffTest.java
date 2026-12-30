@@ -8,6 +8,8 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -45,6 +47,7 @@ public final class PairingSmpHandoffTest {
         controller.sent.clear();
         controller.sentCommands.clear();
         controller.commandHandler = null;
+        controller.sharesController = false;
         output.reset();
         session = new HalTransportSession(controller, stopped,
                 new LinkedBlockingQueue<>(), new LinkedBlockingQueue<>(),
@@ -607,13 +610,18 @@ public final class PairingSmpHandoffTest {
     @Test public void configuresLocalLeCapabilitiesWhenSupported() throws Exception {
         controller.commandHandler = (opcode, cmd) -> {
             switch (opcode) {
+                case HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT:
+                    assertArrayEquals(new byte[]{0x01, 0x00},
+                            Arrays.copyOfRange(cmd, 3, cmd.length));
+                    emitComplete(opcode, 0x00);
+                    break;
                 case HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES:
                     callbacks.hciEventReceived(new byte[]{
                             0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
                             0x20, 0x01, 0, 0, 0, 0, 0, 0});
                     break;
                 case HciCodec.OPCODE_LE_SET_EVENT_MASK:
-                    assertArrayEquals(new byte[]{0x4B, 0x08, 0, 0, 0, 0, 0, 0},
+                    assertArrayEquals(new byte[]{0x6F, 0x08, 0, 0, 0, 0, 0, 0},
                             Arrays.copyOfRange(cmd, 3, cmd.length));
                     callbacks.hciEventReceived(new byte[]{0x0E, 0x04, 0x01, 0x01, 0x20, 0x00});
                     break;
@@ -629,7 +637,7 @@ public final class PairingSmpHandoffTest {
                     callbacks.hciEventReceived(new byte[]{0x0E, 0x04, 0x01, 0x24, 0x20, 0x00});
                     break;
                 case HciCodec.OPCODE_LE_SET_DEFAULT_PHY:
-                    assertArrayEquals(new byte[]{0x00, 0x02, 0x02},
+                    assertArrayEquals(new byte[]{0x00, 0x03, 0x03},
                             Arrays.copyOfRange(cmd, 3, cmd.length));
                     callbacks.hciEventReceived(new byte[]{0x0E, 0x04, 0x01, 0x31, 0x20, 0x00});
                     break;
@@ -642,6 +650,7 @@ public final class PairingSmpHandoffTest {
         assertTrue(field("localLeDataLengthSupported").getBoolean(session));
         assertTrue(field("localLe2mPhySupported").getBoolean(session));
         assertEquals(List.of(
+                HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT,
                 HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES,
                 HciCodec.OPCODE_LE_SET_EVENT_MASK,
                 HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH,
@@ -651,10 +660,12 @@ public final class PairingSmpHandoffTest {
 
     @Test public void fallsBackCleanlyWhenLocalLeFeaturesCommandUnsupported() throws Exception {
         controller.commandHandler = (opcode, cmd) -> {
-            if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+            if (opcode == HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT) {
+                emitComplete(opcode, 0x01);
+            } else if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
                 callbacks.hciEventReceived(new byte[]{0x0E, 0x04, 0x01, 0x03, 0x20, 0x01});
             } else if (opcode == HciCodec.OPCODE_LE_SET_EVENT_MASK) {
-                assertArrayEquals(new byte[]{0x0B, 0x00, 0, 0, 0, 0, 0, 0},
+                assertArrayEquals(new byte[]{0x2F, 0x00, 0, 0, 0, 0, 0, 0},
                         Arrays.copyOfRange(cmd, 3, cmd.length));
                 callbacks.hciEventReceived(new byte[]{0x0E, 0x04, 0x01, 0x01, 0x20, 0x00});
             } else {
@@ -666,6 +677,7 @@ public final class PairingSmpHandoffTest {
         assertFalse(field("localLeDataLengthSupported").getBoolean(session));
         assertFalse(field("localLe2mPhySupported").getBoolean(session));
         assertEquals(List.of(
+                HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT,
                 HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES,
                 HciCodec.OPCODE_LE_SET_EVENT_MASK), controller.sentOpcodes());
     }
@@ -677,7 +689,12 @@ public final class PairingSmpHandoffTest {
         byte[] earlyBtCl2 = HciCodec.buildRemoteServicesPdu(HciCodec.BT_CL_CURRENT_VERSION);
 
         controller.commandHandler = (opcode, cmd) -> {
-            if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                assertArrayEquals(new byte[]{HANDLE, 0x00},
+                        Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, true, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
                 assertArrayEquals(new byte[]{HANDLE, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00},
                         Arrays.copyOfRange(cmd, 3, cmd.length));
                 callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
@@ -701,7 +718,9 @@ public final class PairingSmpHandoffTest {
         String diagnostics = (String) invoke("pairingSmpDiagnostics");
         assertTrue(diagnostics.contains("lePhy={observed=true,status=0x00,tx=2,rx=2}"));
         assertTrue(diagnostics.contains("leDle={observed=true,tx=251,rx=251}"));
+        assertTrue(diagnostics.contains("leRemote={observed=true,status=0x00,edl=true,phy2m=true}"));
         assertTrue(logs().contains("LE LINK NEGOTIATION DONE"));
+        assertFalse(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_READ_PHY));
 
         // Early ACL packets pushed during PHY & DLE wait must come out in exact FIFO order.
         Method nextPacket = HalTransportSession.class.getDeclaredMethod("nextPacket", long.class);
@@ -742,7 +761,10 @@ public final class PairingSmpHandoffTest {
         field("localLeDataLengthSupported").setBoolean(session, true);
         field("localLe2mPhySupported").setBoolean(session, true);
         controller.commandHandler = (opcode, cmd) -> {
-            if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, true, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
                 callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
                 callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x2A, HANDLE, 0x00, 0x01, 0x01});
             } else if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
@@ -759,7 +781,10 @@ public final class PairingSmpHandoffTest {
         field("localLeDataLengthSupported").setBoolean(session, false);
         field("localLe2mPhySupported").setBoolean(session, true);
         controller.commandHandler = (opcode, cmd) -> {
-            if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, false, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
                 callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
                 disconnect();
             }
@@ -775,7 +800,9 @@ public final class PairingSmpHandoffTest {
         System.setProperty("watch.le.link.negotiation", "false");
         try {
             controller.commandHandler = (opcode, cmd) -> {
-                if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+                if (opcode == HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT) {
+                    emitComplete(opcode, 0x00);
+                } else if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
                     callbacks.hciEventReceived(new byte[]{
                             0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
                             0x20, 0x01, 0, 0, 0, 0, 0, 0});
@@ -790,6 +817,7 @@ public final class PairingSmpHandoffTest {
             assertTrue(field("localLe2mPhySupported").getBoolean(session));
             assertTrue(field("localLeDataLengthSupported").getBoolean(session));
             assertEquals(List.of(
+                    HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT,
                     HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES,
                     HciCodec.OPCODE_LE_SET_EVENT_MASK), controller.sentOpcodes());
 
@@ -810,7 +838,10 @@ public final class PairingSmpHandoffTest {
         field("localLeDataLengthSupported").setBoolean(session, true);
         field("localLe2mPhySupported").setBoolean(session, true);
         controller.commandHandler = (opcode, cmd) -> {
-            if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, true, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
                 callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
                 callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x3E, HANDLE, 0x00, 0x01, 0x01});
             } else {
@@ -821,7 +852,9 @@ public final class PairingSmpHandoffTest {
 
         invoke("negotiateLeLinkParameters", HANDLE);
         assertTrue(session.leConfig.isFallbackArmed());
-        assertEquals(List.of(HciCodec.OPCODE_LE_SET_PHY), controller.sentOpcodes());
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_PHY), controller.sentOpcodes());
         assertTrue(logs().contains("LE LINK NEGOTIATION DONE:"));
         assertTrue(logs().contains("fallback=0x3E"));
     }
@@ -842,10 +875,13 @@ public final class PairingSmpHandoffTest {
                         HANDLE),
                 true);
 
-        // 2. awaitObservedLeEvent(true)
+        // 2. awaitObservedLeEvent(PHY_UPDATE)
         runDisconnectFallbackCase(
                 (opcode, cmd) -> {
-                    if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                    if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                        emitStatus(opcode, 0x00);
+                        emitRemoteFeatures(0x00, true, true);
+                    } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
                         callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
                         disconnectWithReason(0x3E);
                     } else {
@@ -870,10 +906,13 @@ public final class PairingSmpHandoffTest {
                         HANDLE),
                 true);
 
-        // 4. awaitObservedLeEvent(false)
+        // 4. awaitObservedLeEvent(DATA_LENGTH_CHANGE)
         runDisconnectFallbackCase(
                 (opcode, cmd) -> {
-                    if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                    if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                        emitStatus(opcode, 0x00);
+                        emitRemoteFeatures(0x00, true, true);
+                    } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
                         callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x00, 0x01, 0x32, 0x20});
                         callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x00, HANDLE, 0x00, 0x02, 0x02});
                     } else if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
@@ -1043,9 +1082,9 @@ public final class PairingSmpHandoffTest {
         session.configureLeScanParameters();
         assertTrue(session.leExtendedMode);
         assertTrue(logs().contains("HCI LE EXTENDED MODE ACTIVE"));
-        // Last LE Event Mask must include bits 9 (0x02) + 12 (0x10) alongside DLE/PHY -> 0x4B, 0x1A.
+        // Last LE Event Mask must include bits 2 (0x04), 5 (0x20), 9 (0x02), 12 (0x10) alongside DLE/PHY -> 0x6F, 0x1A.
         assertArrayEquals(
-                new byte[]{0x4B, 0x1A, 0, 0, 0, 0, 0, 0},
+                new byte[]{0x6F, 0x1A, 0, 0, 0, 0, 0, 0},
                 extendedMasks.get(extendedMasks.size() - 1));
         assertTrue(controller.sentOpcodes().contains(HciCodec.OPCODE_LE_SET_EXTENDED_SCAN_PARAMETERS));
 
@@ -1079,11 +1118,397 @@ public final class PairingSmpHandoffTest {
         assertFalse(session.leExtendedMode);
     }
 
+    @Test public void skipsLeSetPhyWhenRemoteFeaturesReportNo2mPhy() throws Exception {
+        field("localLeDataLengthSupported").setBoolean(session, true);
+        field("localLe2mPhySupported").setBoolean(session, true);
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, true, false);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
+                emitComplete(opcode, 0x00);
+                callbacks.hciEventReceived(new byte[]{
+                        0x3E, 0x0B, 0x07, HANDLE, 0x00,
+                        (byte) 251, 0x00, 0x48, 0x08, (byte) 251, 0x00, 0x48, 0x08});
+            } else if (opcode == HciCodec.OPCODE_LE_READ_PHY) {
+                assertArrayEquals(new byte[]{HANDLE, 0x00}, Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitReadPhyComplete(0x00, HANDLE, 1, 1);
+            } else {
+                throw new AssertionError("Unexpected HCI opcode: 0x" + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("negotiateLeLinkParameters", HANDLE);
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_DATA_LENGTH,
+                HciCodec.OPCODE_LE_READ_PHY), controller.sentOpcodes());
+        assertFalse(session.leConfig.isFallbackArmed());
+        String diagnostics = (String) invoke("pairingSmpDiagnostics");
+        assertTrue(diagnostics, diagnostics.contains("leRemote={observed=true,status=0x00,edl=true,phy2m=false}"));
+        assertTrue(diagnostics, diagnostics.contains("leDle={observed=true,tx=251,rx=251}"));
+        assertTrue(diagnostics, diagnostics.contains("leReadPhy={observed=true,tx=1,rx=1}"));
+        assertTrue(logs().contains("remote peer does not advertise LE 2M PHY; skipping LE_Set_PHY."));
+    }
+
+    @Test public void retriesLeSetPhyWith1mOr2mOnStatus0x11AndFallsBackToReadPhy() throws Exception {
+        // (a) MT6653 exact repro: 2M-only returns 0x11, single retry with 1M|2M succeeds.
+        field("localLeDataLengthSupported").setBoolean(session, true);
+        field("localLe2mPhySupported").setBoolean(session, true);
+        final int[] setPhyCalls = {0};
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, true, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                int attempt = ++setPhyCalls[0];
+                if (attempt == 1) {
+                    assertArrayEquals(new byte[]{HANDLE, 0x00, 0x00, 0x02, 0x02, 0x00, 0x00},
+                            Arrays.copyOfRange(cmd, 3, cmd.length));
+                    emitStatus(opcode, 0x11);
+                } else if (attempt == 2) {
+                    assertArrayEquals(new byte[]{HANDLE, 0x00, 0x00, 0x03, 0x03, 0x00, 0x00},
+                            Arrays.copyOfRange(cmd, 3, cmd.length));
+                    emitStatus(opcode, 0x00);
+                    callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x00, HANDLE, 0x00, 0x02, 0x02});
+                } else {
+                    throw new AssertionError("Expected at most 2 LE_Set_PHY attempts");
+                }
+            } else if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
+                emitComplete(opcode, 0x00);
+                callbacks.hciEventReceived(new byte[]{
+                        0x3E, 0x0B, 0x07, HANDLE, 0x00,
+                        (byte) 251, 0x00, 0x48, 0x08, (byte) 251, 0x00, 0x48, 0x08});
+            } else {
+                throw new AssertionError("Unexpected HCI opcode: 0x" + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("negotiateLeLinkParameters", HANDLE);
+        assertEquals(2, setPhyCalls[0]);
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_PHY,
+                HciCodec.OPCODE_LE_SET_PHY,
+                HciCodec.OPCODE_LE_SET_DATA_LENGTH), controller.sentOpcodes());
+        String diagA = (String) invoke("pairingSmpDiagnostics");
+        assertTrue(diagA, diagA.contains("lePhy={observed=true,status=0x00,tx=2,rx=2}"));
+        assertTrue(logs().contains("LE_Set_PHY (2M-only) status=0x11; retrying with 1M|2M preference."));
+
+        // (b) When 0x2016 fails (0x01) AND both 0x2032 attempts fail (0x11), leObservedHandle is still -1;
+        //     0x2030 (LE_Read_PHY) must bind leObservedHandle and populate leReadPhy in diagnostics.
+        initSession();
+        field("localLeDataLengthSupported").setBoolean(session, false);
+        field("localLe2mPhySupported").setBoolean(session, true);
+        assertEquals(-1, field("leObservedHandle").getInt(session));
+        setPhyCalls[0] = 0;
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x01);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                int attempt = ++setPhyCalls[0];
+                byte expectedMask = attempt == 1 ? (byte) 0x02 : (byte) 0x03;
+                assertArrayEquals(new byte[]{HANDLE, 0x00, 0x00, expectedMask, expectedMask, 0x00, 0x00},
+                        Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitStatus(opcode, 0x11);
+            } else if (opcode == HciCodec.OPCODE_LE_READ_PHY) {
+                emitReadPhyComplete(0x00, HANDLE, 1, 1);
+            } else {
+                throw new AssertionError("Unexpected HCI opcode: 0x" + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("negotiateLeLinkParameters", HANDLE);
+        assertEquals(2, setPhyCalls[0]);
+        assertEquals(HANDLE, field("leObservedHandle").getInt(session));
+        assertFalse(session.leConfig.isFallbackArmed());
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_PHY,
+                HciCodec.OPCODE_LE_SET_PHY,
+                HciCodec.OPCODE_LE_READ_PHY), controller.sentOpcodes());
+        String diagB = (String) invoke("pairingSmpDiagnostics");
+        assertTrue(diagB, diagB.contains("lePhy={observed=false,status=none,tx=-1,rx=-1}"));
+        assertTrue(diagB, diagB.contains("leReadPhy={observed=true,tx=1,rx=1}"));
+    }
+
+    @Test public void defersRemoteConnParamRequestAndL2capUpdateWhileHciCommandInFlight() throws Exception {
+        // (a) 0x3E/0x06 arriving during 0x2016/0x2032 in-flight window must be deferred until depth==0.
+        field("localLeDataLengthSupported").setBoolean(session, false);
+        field("localLe2mPhySupported").setBoolean(session, true);
+        byte[] remoteParamEvent = {
+                0x3E, 11, 0x06, (byte) HANDLE, 0x00,
+                12, 0, 24, 0, 0, 0, (byte) 0x90, 0x01
+        };
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                callbacks.hciEventReceived(remoteParamEvent);
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, false, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                emitStatus(opcode, 0x00);
+                callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x00, HANDLE, 0x00, 0x02, 0x02});
+            } else if (opcode == 0x2021) {
+                assertEquals("0x2021 must not be transmitted while HCI commands are in flight",
+                        0, session.hciCommandInFlightDepth);
+            } else {
+                throw new AssertionError("Unexpected HCI opcode: 0x" + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("negotiateLeLinkParameters", HANDLE);
+        assertEquals(0, session.hciCommandInFlightDepth);
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_PHY), controller.sentOpcodes());
+
+        // Next nextPacket() immediately drains deferred 0x3E/0x06 and sends 0x2021.
+        callbacks.hciEventReceived(new byte[]{0x13, 0x05, 0x01, (byte) HANDLE, 0x00, 0x00, 0x00});
+        session.nextPacket(BridgeClock.elapsedRealtime() + 500L);
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_PHY,
+                0x2021), controller.sentOpcodes());
+
+        // (b) Accepted L2CAP CID 0x0005 Connection Parameter Update Request (0x12) under Mode.IOS while
+        //     hciCommandInFlightDepth > 0 sends L2CAP 0x13 accept ACL immediately and defers HCI 0x2013.
+        initSession();
+        session.activeSelectedStrategy = dev.applewatchandroid.bridge.spi.PairingStrategyId.DIRECT_IPSEC_S3;
+        Field modeField = HalTransportSession.class.getDeclaredField("configuredLinkPowerMode");
+        modeField.setAccessible(true);
+        modeField.set(session, WatchLinkPowerPolicy.Mode.IOS);
+        session.leLinkScheduler = new WatchLinkPowerPolicy.LeScheduler(WatchLinkPowerPolicy.Mode.IOS);
+
+        session.beginHciCommandInFlight();
+        byte[] l2capConnParamReq = {0x12, 0x07, 0x08, 0x00, 12, 0, 24, 0, 0, 0, (byte) 0x90, 0x01};
+        peer(BluetoothLinkMaintenance.LE_SIGNALING_CID, l2capConnParamReq);
+        callbacks.hciEventReceived(new byte[]{0x13, 0x05, 0x01, (byte) HANDLE, 0x00, 0x00, 0x00});
+        session.nextPacket(BridgeClock.elapsedRealtime() + 500L);
+
+        assertEquals(1, controller.sent.size());
+        HciCodec.L2capPdu acceptReply = new HciCodec.AclReassembler().accept(controller.sent.get(0));
+        assertEquals(BluetoothLinkMaintenance.LE_SIGNALING_CID, acceptReply.destinationCid);
+        assertArrayEquals(new byte[]{0x13, 0x07, 0x02, 0x00, 0x00, 0x00}, acceptReply.payload);
+        assertTrue("HCI 0x2013 must be deferred while command is in flight",
+                controller.sentOpcodes().isEmpty());
+        assertTrue(session.hasDeferredLeConnUpdate());
+        assertTrue(logs().contains("accepted while HCI command is in flight; deferring HCI 0x2013."));
+
+        session.endHciCommandInFlight();
+        callbacks.hciEventReceived(new byte[]{0x13, 0x05, 0x01, (byte) HANDLE, 0x00, 0x00, 0x00});
+        session.nextPacket(BridgeClock.elapsedRealtime() + 500L);
+        assertFalse(session.hasDeferredLeConnUpdate());
+        assertEquals(List.of(0x2013), controller.sentOpcodes());
+        assertArrayEquals(
+                WatchLinkPowerPolicy.connectionUpdateCommand(
+                        HANDLE, new WatchLinkPowerPolicy.LeParameters(12, 24, 0, 400)),
+                controller.sentCommands.get(0));
+    }
+
+    @Test public void fileFlagDisablesLeLinkNegotiationAndSystemPropertyWins() throws Exception {
+        String previous = System.getProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY);
+        Path tmpDir = Files.createTempDirectory("le-link-flag-test-");
+        try {
+            System.clearProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY);
+            assertTrue(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            Path flagFile = tmpDir.resolve(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_FILE);
+            Files.write(flagFile, "off\n".getBytes(StandardCharsets.US_ASCII));
+            assertFalse(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            Files.write(flagFile, "false".getBytes(StandardCharsets.US_ASCII));
+            assertFalse(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            Files.write(flagFile, "DISABLED ".getBytes(StandardCharsets.US_ASCII));
+            assertFalse(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            // System property overrides file.
+            System.setProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY, "true");
+            assertTrue(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            Files.write(flagFile, "true".getBytes(StandardCharsets.US_ASCII));
+            System.setProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY, "off");
+            assertFalse(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+            System.setProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY, "disabled");
+            assertFalse(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            // Oversized (>64 bytes) file is ignored.
+            System.clearProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY);
+            byte[] oversized = new byte[65];
+            Arrays.fill(oversized, (byte) ' ');
+            System.arraycopy("false".getBytes(StandardCharsets.US_ASCII), 0, oversized, 0, 5);
+            Files.write(flagFile, oversized);
+            assertTrue(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+
+            // Symlinks are rejected (NOFOLLOW_LINKS).
+            Files.delete(flagFile);
+            Path target = tmpDir.resolve("real-flag-target");
+            Files.write(target, "false".getBytes(StandardCharsets.US_ASCII));
+            Files.createSymbolicLink(flagFile, target);
+            assertTrue(HalLeLinkConfigurator.isLeLinkNegotiationConfiguredEnabled(tmpDir));
+        } finally {
+            if (previous == null) {
+                System.clearProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY);
+            } else {
+                System.setProperty(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_PROPERTY, previous);
+            }
+            Files.deleteIfExists(tmpDir.resolve(HalLeLinkConfigurator.LE_LINK_NEGOTIATION_FILE));
+            Files.deleteIfExists(tmpDir.resolve("real-flag-target"));
+            Files.deleteIfExists(tmpDir);
+        }
+    }
+
+    @Test public void sharedControllerSkipsGlobalLeWritesButKeepsReadMaxDataLength() throws Exception {
+        controller.sharesController = true;
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+                callbacks.hciEventReceived(new byte[]{
+                        0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
+                        0x20, 0x01, 0, 0, 0, 0, 0, 0});
+            } else if (opcode == HciCodec.OPCODE_LE_SET_EVENT_MASK) {
+                emitComplete(opcode, 0x00);
+            } else if (opcode == HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH) {
+                callbacks.hciEventReceived(new byte[]{
+                        0x0E, 0x0C, 0x01, 0x2F, 0x20, 0x00,
+                        (byte) 0x80, 0x00, 0x28, 0x04,
+                        (byte) 0x80, 0x00, 0x28, 0x04});
+            } else if (opcode == HciCodec.OPCODE_LE_READ_REMOTE_FEATURES) {
+                emitStatus(opcode, 0x00);
+                emitRemoteFeatures(0x00, true, true);
+            } else if (opcode == HciCodec.OPCODE_LE_SET_PHY) {
+                emitStatus(opcode, 0x00);
+                callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x00, HANDLE, 0x00, 0x02, 0x02});
+            } else if (opcode == HciCodec.OPCODE_LE_SET_DATA_LENGTH) {
+                assertArrayEquals(new byte[]{HANDLE, 0x00, (byte) 0x80, 0x00, 0x28, 0x04},
+                        Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitComplete(opcode, 0x00);
+                callbacks.hciEventReceived(new byte[]{
+                        0x3E, 0x0B, 0x07, HANDLE, 0x00,
+                        (byte) 0x80, 0x00, 0x28, 0x04, (byte) 0x80, 0x00, 0x28, 0x04});
+            } else {
+                throw new AssertionError("Unexpected shared-controller HCI opcode: 0x"
+                        + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("configureLocalLeCapabilities");
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES,
+                HciCodec.OPCODE_LE_SET_EVENT_MASK,
+                HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH), controller.sentOpcodes());
+        assertEquals(128, field("preferredLeTxOctets").getInt(session));
+        assertEquals(1064, field("preferredLeTxTimeUs").getInt(session));
+
+        // resetControllerLeDefaultsAfterFallback must be a no-op on shared controllers.
+        controller.sentCommands.clear();
+        session.leConfig.resetControllerLeDefaultsAfterFallback();
+        assertTrue(controller.sentOpcodes().isEmpty());
+
+        // Per-handle negotiation still runs and uses the clamped 0x202F values.
+        invoke("negotiateLeLinkParameters", HANDLE);
+        assertEquals(List.of(
+                HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                HciCodec.OPCODE_LE_SET_PHY,
+                HciCodec.OPCODE_LE_SET_DATA_LENGTH), controller.sentOpcodes());
+    }
+
+    @Test public void fallsBackToBaseLeEventMaskWhenBt40ControllerRejectsRichMask() throws Exception {
+        final List<byte[]> masks = new ArrayList<>();
+        controller.commandHandler = (opcode, cmd) -> {
+            if (opcode == HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT) {
+                emitComplete(opcode, 0x01);
+            } else if (opcode == HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES) {
+                callbacks.hciEventReceived(new byte[]{
+                        0x0E, 0x0C, 0x01, 0x03, 0x20, 0x00,
+                        0x00, 0x00, 0, 0, 0, 0, 0, 0});
+            } else if (opcode == HciCodec.OPCODE_LE_SET_EVENT_MASK) {
+                masks.add(Arrays.copyOfRange(cmd, 3, cmd.length));
+                emitComplete(opcode, masks.size() == 1 ? 0x11 : 0x00);
+            } else {
+                throw new AssertionError("Unexpected HCI opcode: 0x" + Integer.toHexString(opcode));
+            }
+        };
+
+        invoke("configureLocalLeCapabilities");
+        assertFalse(field("localLeDataLengthSupported").getBoolean(session));
+        assertFalse(field("localLe2mPhySupported").getBoolean(session));
+        assertEquals(2, masks.size());
+        assertArrayEquals(new byte[]{0x2F, 0x00, 0, 0, 0, 0, 0, 0}, masks.get(0));
+        assertArrayEquals(new byte[]{0x03, 0x00, 0, 0, 0, 0, 0, 0}, masks.get(1));
+        assertEquals(List.of(
+                HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT,
+                HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES,
+                HciCodec.OPCODE_LE_SET_EVENT_MASK,
+                HciCodec.OPCODE_LE_SET_EVENT_MASK), controller.sentOpcodes());
+    }
+
+    @Test public void awaitSmpPduLogsUnexpectedHciEventsWithoutPayloadBytes() throws Exception {
+        sendRequest();
+        // sendRequest() already enqueues a real NOCP (0x13) for the sent ACL packet; also verify
+        // already-logged LE PHY Update Complete (0x3E/0x0C) does NOT emit SMP WAIT HCI EVENT.
+        callbacks.hciEventReceived(new byte[]{0x3E, 0x06, 0x0C, 0x00, (byte) HANDLE, 0x00, 0x02, 0x02});
+        // Vendor event (0xFF) with recognizable sentinel payload bytes that must NEVER appear in logs.
+        callbacks.hciEventReceived(new byte[]{
+                (byte) 0xFF, 0x06, (byte) 0xDE, (byte) 0xAD, (byte) 0xBE, (byte) 0xEF, (byte) 0xCA, (byte) 0xFE});
+        // LE Meta event (0x3E) with subevent 0x02 and sentinel bytes.
+        callbacks.hciEventReceived(new byte[]{
+                0x3E, 0x05, 0x02, (byte) 0xAA, (byte) 0xBB, (byte) 0xCC, (byte) 0xDD});
+        // Unexpected Command Complete (0x0E) for opcode 0x2020 with status 0x12.
+        callbacks.hciEventReceived(new byte[]{0x0E, 0x04, 0x01, 0x20, 0x20, 0x12});
+        // Unexpected Command Status (0x0F) for opcode 0x2013 with status 0x0C.
+        callbacks.hciEventReceived(new byte[]{0x0F, 0x04, 0x0C, 0x01, 0x13, 0x20});
+
+        Exception timeout = assertThrows(Exception.class,
+                () -> await(BluetoothSmpCodec.PAIRING_RESPONSE, 40));
+        assertTrue(timeout.getMessage(), timeout.getMessage().contains("timed out after 40 ms"));
+        String logText = logs();
+        assertTrue(logText, logText.contains(
+                "SMP WAIT HCI EVENT: phase=SMP test response code=0xFF len=8; payload bytes logged=false."));
+        assertTrue(logText, logText.contains(
+                "SMP WAIT HCI EVENT: phase=SMP test response code=0x3E subevent=0x02 len=7; payload bytes logged=false."));
+        assertTrue(logText, logText.contains(
+                "SMP WAIT HCI EVENT: phase=SMP test response code=0x0E len=6 cmd=0x2020 status=0x12; payload bytes logged=false."));
+        assertTrue(logText, logText.contains(
+                "SMP WAIT HCI EVENT: phase=SMP test response code=0x0F len=6 cmd=0x2013 status=0x0C; payload bytes logged=false."));
+        assertFalse(logText, logText.contains("code=0x13"));
+        assertFalse(logText, logText.contains("subevent=0x0C"));
+        assertFalse(logText, logText.contains("DE AD"));
+        assertFalse(logText, logText.contains("DEAD"));
+        assertFalse(logText, logText.contains("BE EF"));
+        assertFalse(logText, logText.contains("AA BB"));
+        assertFalse(logText, logText.contains("AABB"));
+    }
+
     private void emitComplete(int opcode, int status) {
         callbacks.hciEventReceived(new byte[]{
                 0x0E, 0x04, 0x01,
                 (byte) (opcode & 0xFF), (byte) ((opcode >> 8) & 0xFF),
                 (byte) status
+        });
+    }
+
+    private void emitStatus(int opcode, int status) {
+        callbacks.hciEventReceived(new byte[]{
+                0x0F, 0x04, (byte) status, 0x01,
+                (byte) (opcode & 0xFF), (byte) ((opcode >> 8) & 0xFF)
+        });
+    }
+
+    private void emitRemoteFeatures(int status, boolean edl, boolean phy2m) {
+        callbacks.hciEventReceived(new byte[]{
+                0x3E, 12, 0x04, (byte) status,
+                (byte) HANDLE, 0x00,
+                (byte) (edl ? 0x20 : 0x00),
+                (byte) (phy2m ? 0x01 : 0x00),
+                0, 0, 0, 0, 0, 0
+        });
+    }
+
+    private void emitReadPhyComplete(int status, int handle, int txPhy, int rxPhy) {
+        callbacks.hciEventReceived(new byte[]{
+                0x0E, 0x08, 0x01, 0x30, 0x20, (byte) status,
+                (byte) (handle & 0xFF), (byte) ((handle >> 8) & 0xFF),
+                (byte) txPhy, (byte) rxPhy
         });
     }
 
@@ -1134,9 +1559,11 @@ public final class PairingSmpHandoffTest {
         private final List<byte[]> sentCommands = new ArrayList<>();
         private Callbacks callbacks;
         private boolean failWrite;
+        private boolean sharesController;
         private Runnable afterWrite;
         private java.util.function.BiConsumer<Integer, byte[]> commandHandler;
         @Override public void initialize(Callbacks callbacks) { this.callbacks = callbacks; }
+        @Override public boolean sharesController() { return sharesController; }
         @Override public void sendHciCommand(byte[] bytes) {
             byte[] copy = bytes.clone();
             sentCommands.add(copy);

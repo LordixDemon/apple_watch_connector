@@ -476,9 +476,43 @@ public final class HciCodecAndCreditTest {
     @Test
         public void buildsLeEventMasksAndPhyDataLengthCommands() {
             assertArrayEquals(new byte[]{0x03, 0, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask());
-            assertArrayEquals(new byte[]{0x4B, 0x08, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(true, true));
-            assertArrayEquals(new byte[]{0x4B, 0x00, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(true, false));
-            assertArrayEquals(new byte[]{0x0B, 0x08, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(false, true));
+            assertArrayEquals(new byte[]{0x6F, 0x08, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(true, true));
+            assertArrayEquals(new byte[]{0x6F, 0x00, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(true, false));
+            assertArrayEquals(new byte[]{0x2F, 0x08, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(false, true));
+            assertArrayEquals(new byte[]{0x2F, 0x00, 0, 0, 0, 0, 0, 0}, HciCodec.leEventMask(false, false));
+
+            assertArrayEquals(new byte[]{0x01, 0x00}, HciCodec.buildWriteLeHostSupportParameters());
+            assertArrayEquals(new byte[]{0x42, 0x00}, HciCodec.buildLeReadRemoteFeaturesParameters(0x0042));
+            assertArrayEquals(new byte[]{0x42, 0x00}, HciCodec.buildLeReadPhyParameters(0x0042));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.buildLeReadRemoteFeaturesParameters(-1));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.buildLeReadPhyParameters(0x0F00));
+
+            HciCodec.LePhyReadResult readPhy = HciCodec.parseLeReadPhy(
+                    HciCodec.parseCommandComplete(new byte[]{
+                            0x0E, 0x08, 0x01, 0x30, 0x20, 0x00, 0x42, (byte) 0xF0, 0x02, 0x01}));
+            assertEquals(0x0042, readPhy.connectionHandle);
+            assertEquals(2, readPhy.txPhy);
+            assertEquals(1, readPhy.rxPhy);
+
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.parseLeReadPhy(null));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.parseLeReadPhy(HciCodec.parseCommandComplete(new byte[]{
+                            0x0E, 0x08, 0x01, 0x31, 0x20, 0x00, 0x42, 0x00, 0x02, 0x02})));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.parseLeReadPhy(HciCodec.parseCommandComplete(new byte[]{
+                            0x0E, 0x08, 0x01, 0x30, 0x20, 0x11, 0x42, 0x00, 0x02, 0x02})));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.parseLeReadPhy(HciCodec.parseCommandComplete(new byte[]{
+                            0x0E, 0x07, 0x01, 0x30, 0x20, 0x00, 0x42, 0x00, 0x02})));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.parseLeReadPhy(HciCodec.parseCommandComplete(new byte[]{
+                            0x0E, 0x08, 0x01, 0x30, 0x20, 0x00, 0x42, 0x00, 0x00, 0x02})));
+            org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                    () -> HciCodec.parseLeReadPhy(HciCodec.parseCommandComplete(new byte[]{
+                            0x0E, 0x08, 0x01, 0x30, 0x20, 0x00, 0x42, 0x00, 0x02, 0x04})));
 
             assertEquals(2120, HciCodec.recommendedUncodedTxTimeUs(251));
             assertEquals(328, HciCodec.recommendedUncodedTxTimeUs(27));
@@ -575,10 +609,10 @@ public final class HciCodecAndCreditTest {
     @Test
         public void buildsExtendedLeMasksScanAndCreateConnectionCommands() {
             assertArrayEquals(
-                    new byte[]{0x4B, 0x1A, 0, 0, 0, 0, 0, 0},
+                    new byte[]{0x6F, 0x1A, 0, 0, 0, 0, 0, 0},
                     HciCodec.leEventMask(true, true, true));
             assertArrayEquals(
-                    new byte[]{0x0B, 0x12, 0, 0, 0, 0, 0, 0},
+                    new byte[]{0x2F, 0x12, 0, 0, 0, 0, 0, 0},
                     HciCodec.leEventMask(false, false, true));
             assertArrayEquals(
                     new byte[]{0x01, 0x00, 0x01, 0x01, 0x60, 0x00, 0x60, 0x00},

@@ -304,4 +304,36 @@ public class SharedHciBrokerTest {
         assertArrayEquals(command(0x200e),f.physical.commands.get(2)); // Background legacy 0x200d IS paused for Watch.
     }
 
+    @Test public void watchGlobalLeHostAndDefaultWritesAreSyntheticallyCompletedWithoutMutatingPhysicalController()
+            throws Exception {
+        var f = new Fixture(identity());
+        f.watch.sendHciCommand(HciCodec.buildCommand(
+                HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT,
+                HciCodec.buildWriteLeHostSupportParameters()));
+        f.watch.sendHciCommand(HciCodec.buildCommand(
+                HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH,
+                HciCodec.buildLeWriteSuggestedDefaultDataLengthParameters(251, 2120)));
+        f.watch.sendHciCommand(HciCodec.buildCommand(
+                HciCodec.OPCODE_LE_SET_DEFAULT_PHY,
+                HciCodec.buildLeSetDefaultPhyParameters(0, 0x03, 0x03)));
+        f.actor.drain();
+
+        assertTrue("Watch global LE host/default writes must not reach physical controller",
+                f.physical.commands.isEmpty());
+        assertEquals(3, f.w.events.size());
+        assertArrayEquals(complete(HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT), f.w.events.get(0));
+        assertArrayEquals(complete(HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH), f.w.events.get(1));
+        assertArrayEquals(complete(HciCodec.OPCODE_LE_SET_DEFAULT_PHY), f.w.events.get(2));
+        assertEquals(0, f.w.failed);
+        assertEquals(0, f.a.failed);
+
+        // Read-only 0x202F and per-handle commands still pass through cleanly to the physical controller.
+        f.watch.sendHciCommand(command(HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH));
+        f.actor.drain();
+        assertEquals(1, f.physical.commands.size());
+        assertArrayEquals(command(HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH), f.physical.commands.get(0));
+        f.response(complete(HciCodec.OPCODE_LE_READ_MAXIMUM_DATA_LENGTH));
+        assertEquals(4, f.w.events.size());
+    }
+
 }

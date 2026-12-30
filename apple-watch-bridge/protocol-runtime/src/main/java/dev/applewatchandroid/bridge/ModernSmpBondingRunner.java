@@ -11,6 +11,8 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  * Modern BLE LE Secure Connections OOB SMP bonding over fixed CID {@code 0x0006}.
  */
 final class ModernSmpBondingRunner {
+    private static final int MAX_UNEXPECTED_SMP_WAIT_EVENT_LOGS = 32;
+
     private final HalTransportSession session;
 
     ModernSmpBondingRunner(HalTransportSession session) {
@@ -464,6 +466,7 @@ final class ModernSmpBondingRunner {
         long deadline =
                 BridgeClock.elapsedRealtime() + timeoutMs;
         int securityRequests = 0;
+        int unexpectedHciEvents = 0;
         log("SMP WAIT BEGIN: " + label + "; " + session.pairingSmpDiagnostics());
         while (BridgeClock.elapsedRealtime() < deadline) {
             session.checkStop();
@@ -480,6 +483,10 @@ final class ModernSmpBondingRunner {
                 try {
                     if (packet.kind == HalTransportSession.PacketKind.EVENT) {
                         session.failIfPairingDisconnected(packet, label);
+                        if (unexpectedHciEvents < MAX_UNEXPECTED_SMP_WAIT_EVENT_LOGS
+                                && logUnexpectedSmpWaitEvent(packet.bytes, label)) {
+                            unexpectedHciEvents++;
+                        }
                         continue;
                     }
                     HciCodec.L2capPdu l2cap;
@@ -537,6 +544,60 @@ final class ModernSmpBondingRunner {
                         + timeoutMs
                         + " ms; securityRequests=" + securityRequests
                         + "; " + session.pairingSmpDiagnostics());
+    }
+
+    private static boolean logUnexpectedSmpWaitEvent(byte[] event, String label) {
+        if (event == null || event.length == 0) {
+            return false;
+        }
+        int eventCode = event[0] & 0xFF;
+        if (eventCode == 0x13 || eventCode == 0x05 || eventCode == 0x10 || eventCode == 0x1A) {
+            return false;
+        }
+        int subevent = -1;
+        if (eventCode == 0x3E && event.length >= 3) {
+            subevent = event[2] & 0xFF;
+            if (subevent == 0x04 || subevent == 0x07 || subevent == 0x0C) {
+                return false;
+            }
+        }
+        StringBuilder message = new StringBuilder();
+        message.append(String.format(Locale.US, "SMP WAIT HCI EVENT: phase=%s code=0x%02X", label, eventCode));
+        if (subevent >= 0) {
+            message.append(String.format(Locale.US, " subevent=0x%02X", subevent));
+        }
+        message.append(String.format(Locale.US, " len=%d", event.length));
+        if (eventCode == 0x0E) {
+            HciCodec.CommandComplete complete = HciCodec.parseCommandComplete(event);
+            if (complete != null) {
+                try {
+                    message.append(String.format(
+                            Locale.US, " cmd=0x%04X status=0x%02X", complete.opcode, complete.status));
+                } finally {
+                    HalTransportSession.wipe(complete.returnParameters);
+                }
+            }
+        } else if (eventCode == 0x0F) {
+            HciCodec.CommandStatus status = HciCodec.parseCommandStatus(event);
+            if (status != null) {
+                message.append(String.format(
+                        Locale.US, " cmd=0x%04X status=0x%02X", status.opcode, status.status));
+            }
+        } else if (eventCode == 0x08 || eventCode == 0x59) {
+            HciCodec.EncryptionChange enc = HciCodec.parseEncryptionChange(event);
+            if (enc != null) {
+                message.append(String.format(
+                        Locale.US, " status=0x%02X enabled=%d", enc.status, enc.encryptionEnabled));
+            }
+        } else if (eventCode == 0x30) {
+            HciCodec.EncryptionChange enc = HciCodec.parseEncryptionKeyRefreshComplete(event);
+            if (enc != null) {
+                message.append(String.format(Locale.US, " status=0x%02X", enc.status));
+            }
+        }
+        message.append("; payload bytes logged=false.");
+        log(message.toString());
+        return true;
     }
 
     /** Preserve fixed-channel traffic that races the final authenticated IKE ACK. */

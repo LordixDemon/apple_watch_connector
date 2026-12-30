@@ -581,8 +581,13 @@ final class NormalLinkLifecycleManager {
                 int handle = session.connectionHandle;
                 if (handle < 0) continue;
                 long nowMs = BridgeClock.elapsedRealtime();
-                if (session.leLinkScheduler.hasPendingUpdate(nowMs)) {
+                if (session.leLinkScheduler.hasPendingUpdate(nowMs) || session.hasDeferredLeConnUpdate()) {
                     log("LE PARAMETERS: Watch L2CAP update request accepted while an update is already pending; deferring HCI 0x2013.");
+                    continue;
+                }
+                if (session.hciCommandInFlightDepth > 0) {
+                    session.deferLeConnUpdate(handle, requested);
+                    log("LE PARAMETERS: Watch L2CAP update request accepted while HCI command is in flight; deferring HCI 0x2013.");
                     continue;
                 }
                 // As central, an accepted L2CAP request is applied with LE Connection Update.

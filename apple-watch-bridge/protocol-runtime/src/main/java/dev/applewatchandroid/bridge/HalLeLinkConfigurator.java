@@ -1,5 +1,10 @@
 package dev.applewatchandroid.bridge;
 
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -11,6 +16,18 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
  * HCI/ACL diagnostic logging for {@link HalTransportSession}.
  */
 final class HalLeLinkConfigurator {
+    static final String LE_LINK_NEGOTIATION_FILE = "le-link-negotiation";
+    static final String LE_LINK_NEGOTIATION_PROPERTY = "watch.le.link.negotiation";
+    private static final int MAX_FLAG_FILE_BYTES = 64;
+
+    enum LeEventWait {
+        REMOTE_FEATURES,
+        PHY_UPDATE,
+        DATA_LENGTH_CHANGE
+    }
+
+    private record AsyncCommandAck(int status, boolean commandStatusEvent) { }
+
     private final HalTransportSession session;
     private boolean leLinkNegotiationFallback;
 
@@ -19,7 +36,46 @@ final class HalLeLinkConfigurator {
     }
 
     static boolean isLeLinkNegotiationPropertyEnabled() {
-        return !"false".equalsIgnoreCase(System.getProperty("watch.le.link.negotiation", "true").trim());
+        return isLeLinkNegotiationConfiguredEnabled(ProtocolPaths.files());
+    }
+
+    static boolean isLeLinkNegotiationConfiguredEnabled(Path filesDirectory) {
+        String prop = System.getProperty(LE_LINK_NEGOTIATION_PROPERTY);
+        if (prop != null && !prop.trim().isEmpty()) {
+            String value = prop.trim().toLowerCase(Locale.ROOT);
+            return !("false".equals(value) || "off".equals(value) || "disabled".equals(value));
+        }
+        if (filesDirectory != null) {
+            try {
+                Path file = filesDirectory.resolve(LE_LINK_NEGOTIATION_FILE);
+                if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    byte[] buf = new byte[MAX_FLAG_FILE_BYTES + 1];
+                    try {
+                        int total = 0;
+                        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+                            int read;
+                            while (total < buf.length
+                                    && (read = in.read(buf, total, buf.length - total)) != -1) {
+                                total += read;
+                            }
+                        }
+                        if (total <= MAX_FLAG_FILE_BYTES) {
+                            String value = new String(buf, 0, total, StandardCharsets.US_ASCII)
+                                    .trim()
+                                    .toLowerCase(Locale.ROOT);
+                            if ("false".equals(value) || "off".equals(value) || "disabled".equals(value)) {
+                                return false;
+                            }
+                        }
+                    } finally {
+                        HalTransportSession.wipe(buf);
+                    }
+                }
+            } catch (Exception ignored) {
+                // Fall through to default enabled.
+            }
+        }
+        return true;
     }
 
     boolean isLeLinkNegotiationEnabled() {
@@ -37,6 +93,9 @@ final class HalLeLinkConfigurator {
     }
 
     void resetControllerLeDefaultsAfterFallback() {
+        if (session.hci.sharesController()) {
+            return;
+        }
         try {
             if (session.localLeDataLengthSupported) {
                 sendOptionalCommandComplete(
@@ -75,6 +134,8 @@ final class HalLeLinkConfigurator {
                 session.normalLink.fixedChannelRouter.reset();
                 session.normalLink.normalAttServer.reset();
                 session.clearDeferredSmpPdus();
+                session.clearDeferredWhileCommandInFlight();
+                session.clearDeferredLeConnUpdate();
                 session.finalPairingAckAtMs = -1;
                 session.smpRequestSubmittedAtMs = -1;
                 session.pairingSmpReceived = 0;
@@ -90,6 +151,18 @@ final class HalLeLinkConfigurator {
         session.localLe2mPhySupported = false;
         session.preferredLeTxOctets = HciCodec.LE_MAX_DATA_OCTETS;
         session.preferredLeTxTimeUs = HciCodec.LE_MAX_UNCODED_DATA_TIME_US;
+
+        if (!session.hci.sharesController()) {
+            HciCodec.CommandComplete hostSupportComplete = sendOptionalCommandComplete(
+                    HciCodec.OPCODE_WRITE_LE_HOST_SUPPORT,
+                    HciCodec.buildWriteLeHostSupportParameters(),
+                    -1);
+            log(String.format(
+                    Locale.US,
+                    "HCI WRITE LE HOST SUPPORT: status=%s.",
+                    hostSupportComplete == null ? "timeout"
+                            : String.format(Locale.US, "0x%02X", hostSupportComplete.status)));
+        }
 
         HciCodec.CommandComplete featuresComplete = sendOptionalCommandComplete(
                 HciCodec.OPCODE_LE_READ_LOCAL_SUPPORTED_FEATURES, new byte[0], -1);
@@ -118,9 +191,6 @@ final class HalLeLinkConfigurator {
                     HciCodec.OPCODE_LE_SET_EVENT_MASK,
                     HciCodec.leEventMask(session.localLeDataLengthSupported, session.localLe2mPhySupported));
         } catch (HostException rejectedMask) {
-            if (!session.localLeDataLengthSupported && !session.localLe2mPhySupported) {
-                throw rejectedMask;
-            }
             log("HCI LE SET EVENT MASK: extended mask rejected ("
                     + safeMessage(rejectedMask) + "); falling back to base mask.");
             session.localLeDataLengthSupported = false;
@@ -147,29 +217,33 @@ final class HalLeLinkConfigurator {
                 } catch (IllegalArgumentException ignored) {
                 }
             }
-            HciCodec.CommandComplete suggestedComplete = sendOptionalCommandComplete(
-                    HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH,
-                    HciCodec.buildLeWriteSuggestedDefaultDataLengthParameters(
-                            session.preferredLeTxOctets, session.preferredLeTxTimeUs),
-                    -1);
-            log(String.format(
-                    Locale.US,
-                    "HCI LE SUGGESTED DEFAULT DATA LENGTH: tx=%dB/%dus status=%s.",
-                    session.preferredLeTxOctets,
-                    session.preferredLeTxTimeUs,
-                    suggestedComplete == null ? "timeout"
-                            : String.format(Locale.US, "0x%02X", suggestedComplete.status)));
+            if (!session.hci.sharesController()) {
+                HciCodec.CommandComplete suggestedComplete = sendOptionalCommandComplete(
+                        HciCodec.OPCODE_LE_WRITE_SUGGESTED_DEFAULT_DATA_LENGTH,
+                        HciCodec.buildLeWriteSuggestedDefaultDataLengthParameters(
+                                session.preferredLeTxOctets, session.preferredLeTxTimeUs),
+                        -1);
+                log(String.format(
+                        Locale.US,
+                        "HCI LE SUGGESTED DEFAULT DATA LENGTH: tx=%dB/%dus status=%s.",
+                        session.preferredLeTxOctets,
+                        session.preferredLeTxTimeUs,
+                        suggestedComplete == null ? "timeout"
+                                : String.format(Locale.US, "0x%02X", suggestedComplete.status)));
+            }
         }
 
-        if (session.localLe2mPhySupported) {
+        if (session.localLe2mPhySupported && !session.hci.sharesController()) {
             HciCodec.CommandComplete defaultPhyComplete = sendOptionalCommandComplete(
                     HciCodec.OPCODE_LE_SET_DEFAULT_PHY,
                     HciCodec.buildLeSetDefaultPhyParameters(
-                            0, HciCodec.LE_PHY_2M_BIT, HciCodec.LE_PHY_2M_BIT),
+                            0,
+                            HciCodec.LE_PHY_1M_BIT | HciCodec.LE_PHY_2M_BIT,
+                            HciCodec.LE_PHY_1M_BIT | HciCodec.LE_PHY_2M_BIT),
                     -1);
             log(String.format(
                     Locale.US,
-                    "HCI LE SET DEFAULT PHY: preferred=2M status=%s.",
+                    "HCI LE SET DEFAULT PHY: preferred=1M|2M status=%s.",
                     defaultPhyComplete == null ? "timeout"
                             : String.format(Locale.US, "0x%02X", defaultPhyComplete.status)));
         }
@@ -194,102 +268,266 @@ final class HalLeLinkConfigurator {
             return;
         }
 
-        if (session.localLe2mPhySupported) {
-            if (session.leObservedHandle == handle && session.lePhyUpdateObserved) {
-                log(String.format(
-                        Locale.US,
-                        "LE PHY NEGOTIATION: handle=0x%04X already updated (status=0x%02X txPhy=%d rxPhy=%d).",
-                        handle, session.leObservedPhyStatus, session.leObservedTxPhy, session.leObservedRxPhy));
-            } else {
-                Integer phyStatus = sendOptionalCommandStatus(
-                        HciCodec.OPCODE_LE_SET_PHY,
-                        HciCodec.buildLeSetPhyParameters(
-                                handle, 0, HciCodec.LE_PHY_2M_BIT, HciCodec.LE_PHY_2M_BIT, 0),
-                        handle);
-                if (phyStatus != null && phyStatus == 0) {
-                    boolean completed = awaitObservedLeEvent(handle, true);
-                    if (!completed) {
-                        log(String.format(
-                                Locale.US,
-                                "LE PHY NEGOTIATION: handle=0x%04X timed out after %d ms; continuing.",
-                                handle, HalTransportSession.LE_LINK_NEGOTIATION_TIMEOUT_MS));
-                    }
-                } else {
-                    log(String.format(
-                            Locale.US,
-                            "LE PHY NEGOTIATION: LE_Set_PHY status=%s; continuing.",
-                            phyStatus == null ? "timeout"
-                                    : String.format(Locale.US, "0x%02X", phyStatus)));
-                }
-            }
-        }
-
         if (session.leObservedHandle == handle
-                && session.lePhyUpdateObserved
-                && session.leObservedPhyStatus == 0x3E) {
-            armFallbackOn0x3E(handle, "LE PHY Update Complete");
+                && ((session.lePhyUpdateObserved && session.leObservedPhyStatus == 0x3E)
+                || (session.leRemoteFeaturesObserved && session.leObservedRemoteFeaturesStatus == 0x3E))) {
+            String context = session.lePhyUpdateObserved && session.leObservedPhyStatus == 0x3E
+                    ? "LE PHY Update Complete"
+                    : "LE Read Remote Features Complete";
+            armFallbackOn0x3E(handle, context);
             log(String.format(
                     Locale.US,
-                    "LE LINK NEGOTIATION DONE: handle=0x%04X fallback=0x3E (DLE skipped).",
+                    "LE LINK NEGOTIATION DONE: handle=0x%04X fallback=0x3E (unsolicited before negotiation).",
                     handle));
             return;
         }
 
-        if (session.localLeDataLengthSupported) {
-            if (session.leObservedHandle == handle && session.leDataLengthChangeObserved) {
-                log(String.format(
-                        Locale.US,
-                        "LE DATA LENGTH NEGOTIATION: handle=0x%04X already updated (tx=%dB rx=%dB).",
-                        handle, session.leObservedMaxTxOctets, session.leObservedMaxRxOctets));
-            } else {
-                HciCodec.CommandComplete dleComplete = sendOptionalCommandComplete(
-                        HciCodec.OPCODE_LE_SET_DATA_LENGTH,
-                        HciCodec.buildLeSetDataLengthParameters(
-                                handle, session.preferredLeTxOctets, session.preferredLeTxTimeUs),
+        boolean needPhy = session.localLe2mPhySupported
+                && !(session.leObservedHandle == handle && session.lePhyUpdateObserved);
+        boolean needDle = session.localLeDataLengthSupported
+                && !(session.leObservedHandle == handle && session.leDataLengthChangeObserved);
+        if (!needPhy && !needDle) {
+            boolean phyReady = session.leObservedHandle == handle && session.lePhyUpdateObserved;
+            boolean dleReady = session.leObservedHandle == handle && session.leDataLengthChangeObserved;
+            log(String.format(
+                    Locale.US,
+                    "LE LINK NEGOTIATION SKIPPED: handle=0x%04X already updated "
+                            + "phyObserved=%b(status=%s,tx=%d,rx=%d) dleObserved=%b(tx=%dB,rx=%dB).",
+                    handle,
+                    phyReady,
+                    phyReady ? String.format(Locale.US, "0x%02X", session.leObservedPhyStatus) : "none",
+                    phyReady ? session.leObservedTxPhy : -1,
+                    phyReady ? session.leObservedRxPhy : -1,
+                    dleReady,
+                    dleReady ? session.leObservedMaxTxOctets : -1,
+                    dleReady ? session.leObservedMaxRxOctets : -1));
+            return;
+        }
+
+        session.beginHciCommandInFlight();
+        try {
+            // Step A: HCI_LE_Read_Remote_Features (0x2016)
+            if (!(session.leObservedHandle == handle && session.leRemoteFeaturesObserved)) {
+                AsyncCommandAck remoteAck = sendOptionalAsyncCommand(
+                        HciCodec.OPCODE_LE_READ_REMOTE_FEATURES,
+                        HciCodec.buildLeReadRemoteFeaturesParameters(handle),
                         handle);
-                if (dleComplete != null && dleComplete.status == 0) {
-                    boolean completed = awaitObservedLeEvent(handle, false);
+                if (remoteAck != null && remoteAck.commandStatusEvent && remoteAck.status == 0) {
+                    boolean completed = awaitObservedLeEvent(handle, LeEventWait.REMOTE_FEATURES);
                     if (!completed) {
                         log(String.format(
                                 Locale.US,
-                                "LE DATA LENGTH NEGOTIATION: handle=0x%04X timed out after %d ms; continuing.",
+                                "LE REMOTE FEATURES NEGOTIATION: handle=0x%04X timed out after %d ms; continuing.",
                                 handle, HalTransportSession.LE_LINK_NEGOTIATION_TIMEOUT_MS));
                     }
                 } else {
                     log(String.format(
                             Locale.US,
-                            "LE DATA LENGTH NEGOTIATION: LE_Set_Data_Length status=%s; continuing.",
-                            dleComplete == null ? "timeout"
-                                    : String.format(Locale.US, "0x%02X", dleComplete.status)));
+                            "LE REMOTE FEATURES NEGOTIATION: LE_Read_Remote_Features status=%s; continuing.",
+                            remoteAck == null ? "timeout"
+                                    : String.format(Locale.US, "0x%02X", remoteAck.status)));
                 }
             }
-        }
 
-        boolean phyReady = session.leObservedHandle == handle && session.lePhyUpdateObserved;
-        boolean dleReady = session.leObservedHandle == handle && session.leDataLengthChangeObserved;
-        log(String.format(
-                Locale.US,
-                "LE LINK NEGOTIATION DONE: handle=0x%04X phyObserved=%b(status=%s,tx=%d,rx=%d) dleObserved=%b(tx=%dB,rx=%dB).",
-                handle,
-                phyReady,
-                phyReady ? String.format(Locale.US, "0x%02X", session.leObservedPhyStatus) : "none",
-                phyReady ? session.leObservedTxPhy : -1,
-                phyReady ? session.leObservedRxPhy : -1,
-                dleReady,
-                dleReady ? session.leObservedMaxTxOctets : -1,
-                dleReady ? session.leObservedMaxRxOctets : -1));
+            if (session.leObservedHandle == handle
+                    && session.leRemoteFeaturesObserved
+                    && session.leObservedRemoteFeaturesStatus == 0x3E) {
+                armFallbackOn0x3E(handle, "LE Read Remote Features Complete");
+                log(String.format(
+                        Locale.US,
+                        "LE LINK NEGOTIATION DONE: handle=0x%04X fallback=0x3E (PHY/DLE skipped).",
+                        handle));
+                return;
+            }
+
+            // Step B: HCI_LE_Set_PHY (0x2032)
+            if (session.localLe2mPhySupported) {
+                if (session.leObservedHandle == handle && session.lePhyUpdateObserved) {
+                    log(String.format(
+                            Locale.US,
+                            "LE PHY NEGOTIATION: handle=0x%04X already updated (status=0x%02X txPhy=%d rxPhy=%d).",
+                            handle, session.leObservedPhyStatus, session.leObservedTxPhy, session.leObservedRxPhy));
+                } else if (session.leObservedHandle == handle
+                        && session.leRemoteFeaturesObserved
+                        && session.leObservedRemoteFeaturesStatus == 0
+                        && !session.leObservedRemotePhy2m) {
+                    log("LE PHY NEGOTIATION: remote peer does not advertise LE 2M PHY; skipping LE_Set_PHY.");
+                } else {
+                    AsyncCommandAck phyAck = sendOptionalAsyncCommand(
+                            HciCodec.OPCODE_LE_SET_PHY,
+                            HciCodec.buildLeSetPhyParameters(
+                                    handle, 0, HciCodec.LE_PHY_2M_BIT, HciCodec.LE_PHY_2M_BIT, 0),
+                            handle);
+                    if (phyAck != null && phyAck.status == 0x11) {
+                        log("LE PHY NEGOTIATION: LE_Set_PHY (2M-only) status=0x11; retrying with 1M|2M preference.");
+                        phyAck = sendOptionalAsyncCommand(
+                                HciCodec.OPCODE_LE_SET_PHY,
+                                HciCodec.buildLeSetPhyParameters(
+                                        handle,
+                                        0,
+                                        HciCodec.LE_PHY_1M_BIT | HciCodec.LE_PHY_2M_BIT,
+                                        HciCodec.LE_PHY_1M_BIT | HciCodec.LE_PHY_2M_BIT,
+                                        0),
+                                handle);
+                    }
+                    if (phyAck != null && phyAck.commandStatusEvent && phyAck.status == 0) {
+                        boolean completed = awaitObservedLeEvent(handle, LeEventWait.PHY_UPDATE);
+                        if (!completed) {
+                            log(String.format(
+                                    Locale.US,
+                                    "LE PHY NEGOTIATION: handle=0x%04X timed out after %d ms; continuing.",
+                                    handle, HalTransportSession.LE_LINK_NEGOTIATION_TIMEOUT_MS));
+                        }
+                    } else {
+                        log(String.format(
+                                Locale.US,
+                                "LE PHY NEGOTIATION: LE_Set_PHY status=%s; continuing.",
+                                phyAck == null ? "timeout"
+                                        : String.format(Locale.US, "0x%02X", phyAck.status)));
+                    }
+                }
+            }
+
+            if (session.leObservedHandle == handle
+                    && session.lePhyUpdateObserved
+                    && session.leObservedPhyStatus == 0x3E) {
+                armFallbackOn0x3E(handle, "LE PHY Update Complete");
+                log(String.format(
+                        Locale.US,
+                        "LE LINK NEGOTIATION DONE: handle=0x%04X fallback=0x3E (DLE skipped).",
+                        handle));
+                return;
+            }
+
+            // Step C: HCI_LE_Set_Data_Length (0x2022)
+            if (session.localLeDataLengthSupported) {
+                if (session.leObservedHandle == handle && session.leDataLengthChangeObserved) {
+                    log(String.format(
+                            Locale.US,
+                            "LE DATA LENGTH NEGOTIATION: handle=0x%04X already updated (tx=%dB rx=%dB).",
+                            handle, session.leObservedMaxTxOctets, session.leObservedMaxRxOctets));
+                } else if (session.leObservedHandle == handle
+                        && session.leRemoteFeaturesObserved
+                        && session.leObservedRemoteFeaturesStatus == 0
+                        && !session.leObservedRemoteEdl) {
+                    log("LE DATA LENGTH NEGOTIATION: remote peer does not advertise LE Data Length Extension; skipping LE_Set_Data_Length.");
+                } else {
+                    HciCodec.CommandComplete dleComplete = sendOptionalCommandComplete(
+                            HciCodec.OPCODE_LE_SET_DATA_LENGTH,
+                            HciCodec.buildLeSetDataLengthParameters(
+                                    handle, session.preferredLeTxOctets, session.preferredLeTxTimeUs),
+                            handle);
+                    if (dleComplete != null && dleComplete.status == 0) {
+                        boolean completed = awaitObservedLeEvent(handle, LeEventWait.DATA_LENGTH_CHANGE);
+                        if (!completed) {
+                            log(String.format(
+                                    Locale.US,
+                                    "LE DATA LENGTH NEGOTIATION: handle=0x%04X timed out after %d ms; continuing.",
+                                    handle, HalTransportSession.LE_LINK_NEGOTIATION_TIMEOUT_MS));
+                        }
+                    } else {
+                        log(String.format(
+                                Locale.US,
+                                "LE DATA LENGTH NEGOTIATION: LE_Set_Data_Length status=%s; continuing.",
+                                dleComplete == null ? "timeout"
+                                        : String.format(Locale.US, "0x%02X", dleComplete.status)));
+                    }
+                }
+            }
+
+            // Step D: Ground-truth HCI_LE_Read_PHY (0x2030)
+            if (session.localLe2mPhySupported
+                    && !(session.leObservedHandle == handle && session.lePhyUpdateObserved)) {
+                HciCodec.CommandComplete readPhyComplete = sendOptionalCommandComplete(
+                        HciCodec.OPCODE_LE_READ_PHY,
+                        HciCodec.buildLeReadPhyParameters(handle),
+                        handle);
+                if (readPhyComplete != null && readPhyComplete.status == 0) {
+                    try {
+                        HciCodec.LePhyReadResult result = HciCodec.parseLeReadPhy(readPhyComplete);
+                        if (result.connectionHandle == handle) {
+                            if (session.leObservedHandle != handle) {
+                                resetObservedLeLinkState();
+                                session.leObservedHandle = handle;
+                            }
+                            session.leReadPhyObserved = true;
+                            session.leReadTxPhy = result.txPhy;
+                            session.leReadRxPhy = result.rxPhy;
+                            log(String.format(
+                                    Locale.US,
+                                    "LE READ PHY: handle=0x%04X txPhy=%d rxPhy=%d.",
+                                    handle, result.txPhy, result.rxPhy));
+                        } else {
+                            log(String.format(
+                                    Locale.US,
+                                    "LE READ PHY: handle=0x%04X mismatched response handle=0x%04X.",
+                                    handle, result.connectionHandle));
+                        }
+                    } catch (IllegalArgumentException malformed) {
+                        log(String.format(
+                                Locale.US,
+                                "LE READ PHY: handle=0x%04X malformed response (%s).",
+                                handle, safeMessage(malformed)));
+                    }
+                } else {
+                    log(String.format(
+                            Locale.US,
+                            "LE READ PHY: handle=0x%04X status=%s.",
+                            handle,
+                            readPhyComplete == null ? "timeout"
+                                    : String.format(Locale.US, "0x%02X", readPhyComplete.status)));
+                }
+            }
+
+            boolean remoteReady = session.leObservedHandle == handle && session.leRemoteFeaturesObserved;
+            boolean phyReady = session.leObservedHandle == handle && session.lePhyUpdateObserved;
+            boolean readPhyReady = session.leObservedHandle == handle && session.leReadPhyObserved;
+            boolean dleReady = session.leObservedHandle == handle && session.leDataLengthChangeObserved;
+            log(String.format(
+                    Locale.US,
+                    "LE LINK NEGOTIATION DONE: handle=0x%04X remoteObserved=%b(status=%s,edl=%b,phy2m=%b) "
+                            + "phyObserved=%b(status=%s,tx=%d,rx=%d) readPhyObserved=%b(tx=%d,rx=%d) "
+                            + "dleObserved=%b(tx=%dB,rx=%dB).",
+                    handle,
+                    remoteReady,
+                    remoteReady ? String.format(Locale.US, "0x%02X", session.leObservedRemoteFeaturesStatus) : "none",
+                    remoteReady && session.leObservedRemoteEdl,
+                    remoteReady && session.leObservedRemotePhy2m,
+                    phyReady,
+                    phyReady ? String.format(Locale.US, "0x%02X", session.leObservedPhyStatus) : "none",
+                    phyReady ? session.leObservedTxPhy : -1,
+                    phyReady ? session.leObservedRxPhy : -1,
+                    readPhyReady,
+                    readPhyReady ? session.leReadTxPhy : -1,
+                    readPhyReady ? session.leReadRxPhy : -1,
+                    dleReady,
+                    dleReady ? session.leObservedMaxTxOctets : -1,
+                    dleReady ? session.leObservedMaxRxOctets : -1));
+        } finally {
+            session.endHciCommandInFlight();
+        }
     }
 
     boolean awaitObservedLeEvent(int handle, boolean waitForPhy) throws Exception {
+        return awaitObservedLeEvent(
+                handle, waitForPhy ? LeEventWait.PHY_UPDATE : LeEventWait.DATA_LENGTH_CHANGE);
+    }
+
+    boolean awaitObservedLeEvent(int handle, LeEventWait waitFor) throws Exception {
         long deadline = BridgeClock.elapsedRealtime() + HalTransportSession.LE_LINK_NEGOTIATION_TIMEOUT_MS;
         List<HalTransportSession.Packet> deferred = new ArrayList<>();
         try {
             while (true) {
-                if (waitForPhy && session.leObservedHandle == handle && session.lePhyUpdateObserved) {
-                    return true;
-                }
-                if (!waitForPhy && session.leObservedHandle == handle && session.leDataLengthChangeObserved) {
-                    return true;
+                if (session.leObservedHandle == handle) {
+                    if (waitFor == LeEventWait.REMOTE_FEATURES && session.leRemoteFeaturesObserved) {
+                        return true;
+                    }
+                    if (waitFor == LeEventWait.PHY_UPDATE && session.lePhyUpdateObserved) {
+                        return true;
+                    }
+                    if (waitFor == LeEventWait.DATA_LENGTH_CHANGE && session.leDataLengthChangeObserved) {
+                        return true;
+                    }
                 }
                 if (BridgeClock.elapsedRealtime() >= deadline) {
                     return false;
@@ -329,6 +567,7 @@ final class HalLeLinkConfigurator {
             int opcode, byte[] parameters, int activeHandle) throws Exception {
         session.checkStop();
         session.hci.sendHciCommand(HciCodec.buildCommand(opcode, parameters));
+        session.beginHciCommandInFlight();
         long deadline = BridgeClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
         List<HalTransportSession.Packet> deferred = new ArrayList<>();
         try {
@@ -379,13 +618,15 @@ final class HalLeLinkConfigurator {
             return null;
         } finally {
             restoreDeferredControllerPackets(deferred);
+            session.endHciCommandInFlight();
         }
     }
 
-    Integer sendOptionalCommandStatus(
+    private AsyncCommandAck sendOptionalAsyncCommand(
             int opcode, byte[] parameters, int activeHandle) throws Exception {
         session.checkStop();
         session.hci.sendHciCommand(HciCodec.buildCommand(opcode, parameters));
+        session.beginHciCommandInFlight();
         long deadline = BridgeClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
         List<HalTransportSession.Packet> deferred = new ArrayList<>();
         try {
@@ -424,18 +665,25 @@ final class HalLeLinkConfigurator {
                 HciCodec.CommandStatus status =
                         HciCodec.parseCommandStatus(packet.bytes);
                 if (status != null && status.opcode == opcode) {
-                    return status.status;
+                    return new AsyncCommandAck(status.status, true);
                 }
                 HciCodec.CommandComplete complete =
                         HciCodec.parseCommandComplete(packet.bytes);
                 if (complete != null && complete.opcode == opcode) {
-                    return complete.status;
+                    return new AsyncCommandAck(complete.status, false);
                 }
             }
             return null;
         } finally {
             restoreDeferredControllerPackets(deferred);
+            session.endHciCommandInFlight();
         }
+    }
+
+    Integer sendOptionalCommandStatus(
+            int opcode, byte[] parameters, int activeHandle) throws Exception {
+        AsyncCommandAck ack = sendOptionalAsyncCommand(opcode, parameters, activeHandle);
+        return ack == null ? null : ack.status;
     }
 
     void restoreDeferredControllerPackets(List<HalTransportSession.Packet> deferred) {
@@ -446,10 +694,17 @@ final class HalLeLinkConfigurator {
 
     void resetObservedLeLinkState() {
         session.leObservedHandle = -1;
+        session.leRemoteFeaturesObserved = false;
+        session.leObservedRemoteFeaturesStatus = -1;
+        session.leObservedRemoteEdl = false;
+        session.leObservedRemotePhy2m = false;
         session.lePhyUpdateObserved = false;
         session.leObservedPhyStatus = -1;
         session.leObservedTxPhy = -1;
         session.leObservedRxPhy = -1;
+        session.leReadPhyObserved = false;
+        session.leReadTxPhy = -1;
+        session.leReadRxPhy = -1;
         session.leDataLengthChangeObserved = false;
         session.leObservedMaxTxOctets = -1;
         session.leObservedMaxRxOctets = -1;
@@ -474,6 +729,14 @@ final class HalLeLinkConfigurator {
         HciCodec.LeReadRemoteFeaturesComplete remoteFeatures =
                 HciCodec.parseLeReadRemoteFeaturesComplete(packet.bytes);
         if (remoteFeatures != null) {
+            if (remoteFeatures.connectionHandle != session.leObservedHandle) {
+                resetObservedLeLinkState();
+                session.leObservedHandle = remoteFeatures.connectionHandle;
+            }
+            session.leRemoteFeaturesObserved = true;
+            session.leObservedRemoteFeaturesStatus = remoteFeatures.status;
+            session.leObservedRemoteEdl = remoteFeatures.dataLengthExtension;
+            session.leObservedRemotePhy2m = remoteFeatures.phy2m;
             log(String.format(
                     Locale.US,
                     "LE REMOTE FEATURES: handle=0x%04X status=0x%02X edl=%b phy2m=%b.",
