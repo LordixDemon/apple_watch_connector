@@ -197,4 +197,64 @@ public final class EventKitSyncSessionTest {
                     () -> session.prepare(header(PHONE, 2, NOW), 1100));
         }
     }
+
+    @Test
+    public void advancesAcrossMultipleBatchesAndAcceptsWatchOriginatedSessionPrefix() {
+        List<EventKitSyncProtocol.ChangeEnvelope> many = new java.util.ArrayList<>();
+        for (int i = 0; i < 300; i++) {
+            many.add(new EventKitSyncProtocol.ChangeEnvelope(1, UUID.randomUUID(), i,
+                    new byte[]{1, 2, 3}, null));
+        }
+        String watchSession = "W" + SESSION.substring(1);
+        try (var session = new EventKitSyncSession(PAIR, EPOCH, WATCH, watchSession, true, 120.0, many, 0)) {
+            assertEquals(2, session.batchCount());
+            session.prepare(header(PHONE, 1, NOW), 1000);
+            UUID startId = UUID.randomUUID();
+            session.sent(startId, 1100);
+            assertTrue(session.response(TOPIC, 0, startId,
+                    response(EventKitSyncProtocol.START, watchSession,
+                            header(WATCH, 1, NOW + 100), 0, true, false, false), 1200));
+            assertEquals(EventKitSyncSession.Stage.BATCH_READY, session.stage());
+            long seq = 2;
+            for (int batch = 0; batch < 2; batch++) {
+                int base = 1300 + batch * 300;
+                byte[] batchPacket = session.prepare(header(PHONE, seq++, NOW + 200 * seq), base);
+                var parsed = EventKitSyncProtocol.parseRequest(batchPacket);
+                assertEquals(batch, parsed.batchIndex());
+                assertTrue(parsed.changes().size() <= 256);
+                UUID batchId = UUID.randomUUID();
+                session.sent(batchId, base + 100);
+                assertTrue(session.response(TOPIC, 0, batchId,
+                        response(EventKitSyncProtocol.BATCH, watchSession,
+                                header(WATCH, seq, NOW + 200 * seq), batch, true, false, false),
+                        base + 200));
+                assertEquals("batch " + batch, batch == 0
+                                ? EventKitSyncSession.Stage.BATCH_READY
+                                : EventKitSyncSession.Stage.END_READY,
+                        session.stage());
+            }
+            assertEquals(EventKitSyncSession.Stage.END_READY, session.stage());
+            session.prepare(header(PHONE, seq++, NOW + 1200), 2000);
+            UUID endId = UUID.randomUUID();
+            session.sent(endId, 2100);
+            assertTrue(session.response(TOPIC, 0, endId,
+                    response(EventKitSyncProtocol.END, watchSession,
+                            header(WATCH, seq, NOW + 1300), 0, true, false, false), 2200));
+            assertEquals(EventKitSyncSession.Stage.APPLIED, session.stage());
+        }
+    }
+
+    @Test
+    public void rejectsSingleChangeTooLargeForBatchAndWipesPayloadOnClose() {
+        byte[] oversized = new byte[EventKitSyncProtocol.MAX_BATCH_BYTES];
+        assertThrows(IllegalArgumentException.class, () -> new EventKitSyncSession(PAIR, EPOCH, WATCH,
+                SESSION, true, 120.0,
+                List.of(new EventKitSyncProtocol.ChangeEnvelope(1, UUID.randomUUID(), 0, oversized)), 0));
+        byte[] payload = new byte[]{1, 2, 3, 4};
+        var session = new EventKitSyncSession(PAIR, EPOCH, WATCH, SESSION, true, 120.0,
+                List.of(new EventKitSyncProtocol.ChangeEnvelope(1, UUID.randomUUID(), 0, payload)), 0);
+        session.close();
+        org.junit.Assert.assertArrayEquals(new byte[4], payload);
+        assertTrue(session.terminal());
+    }
 }

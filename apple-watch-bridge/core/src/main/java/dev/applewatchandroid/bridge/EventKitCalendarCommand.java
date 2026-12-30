@@ -28,10 +28,13 @@ final class EventKitCalendarCommand {
     static final int MAX_SNAPSHOT_BYTES = 128 * 1024;
     static final int MAX_CALENDARS = 64;
     static final int MAX_EVENTS = 256;
+    static final double SESSION_TIMEOUT_SECONDS = 100.0;
+    static final long REQUEST_TIMEOUT_MS = 115_000L;
     private static final int MAX_TITLE_BYTES = 4096;
     private static final int MAX_DESCRIPTION_BYTES = 32 * 1024;
     private static final int MAX_LOCATION_BYTES = 4096;
     private static final int MAX_RRULE_BYTES = 2048;
+    private static final long MAX_EVENT_TIME_MS = 253_402_300_799_000L; // 9999-12-31T23:59:59Z
     private static final int VERSION = 1;
     private static final DateTimeFormatter UTC_STAMP =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
@@ -46,6 +49,35 @@ final class EventKitCalendarCommand {
     record Snapshot(List<Calendar> calendars, List<Event> events) { }
 
     private EventKitCalendarCommand() { }
+
+    static boolean isCommand(String line) {
+        return line != null && line.startsWith(PREFIX);
+    }
+
+    static int encodedCalendarBytes(Calendar calendar) {
+        return 8 + 4 + 1 + 4 + utf8Length(calendar.title());
+    }
+
+    static int encodedEventBytes(Event event) {
+        return 8 + 8
+                + 4 + utf8Length(event.title())
+                + 4 + utf8Length(event.description())
+                + 4 + utf8Length(event.location())
+                + 1 + 8 + 8
+                + 4 + utf8Length(event.rrule())
+                + 1 + 1;
+    }
+
+    static int encodedSnapshotBytes(Snapshot snapshot) {
+        int total = 1 + 4 + 4;
+        for (Calendar calendar : snapshot.calendars()) total += encodedCalendarBytes(calendar);
+        for (Event event : snapshot.events()) total += encodedEventBytes(event);
+        return total;
+    }
+
+    private static int utf8Length(String value) {
+        return value == null ? 0 : value.getBytes(StandardCharsets.UTF_8).length;
+    }
 
     static String command(Snapshot snapshot) {
         byte[] payload = encode(snapshot);
@@ -190,7 +222,7 @@ final class EventKitCalendarCommand {
         return List.copyOf(result);
     }
 
-    private static void validate(Snapshot snapshot) {
+    static void validate(Snapshot snapshot) {
         if (snapshot == null || snapshot.calendars() == null || snapshot.events() == null
                 || snapshot.calendars().size() > MAX_CALENDARS || snapshot.events().size() > MAX_EVENTS) {
             throw invalid();
@@ -201,7 +233,8 @@ final class EventKitCalendarCommand {
             if (calendar == null || calendar.id() <= 0 || !calendarIds.add(calendar.id())
                     || calendar.title() == null || calendar.title().isBlank()
                     || calendar.title().getBytes(StandardCharsets.UTF_8).length > MAX_TITLE_BYTES
-                    || calendar.title().indexOf('\0') >= 0 || calendar.primary() && hasPrimary) {
+                    || hasControlCharacters(calendar.title(), false)
+                    || calendar.primary() && hasPrimary) {
                 throw invalid();
             }
             if (calendar.primary()) hasPrimary = true;
@@ -211,20 +244,39 @@ final class EventKitCalendarCommand {
             if (event == null || event.id() <= 0 || !eventIds.add(event.id())
                     || !calendarIds.contains(event.calendarId())
                     || event.startMs() <= ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS
+                    || event.startMs() >= MAX_EVENT_TIME_MS
                     || event.endMs() <= event.startMs()
+                    || event.endMs() > MAX_EVENT_TIME_MS
                     || event.title() == null || event.title().isBlank()
                     || event.title().getBytes(StandardCharsets.UTF_8).length > MAX_TITLE_BYTES
+                    || hasControlCharacters(event.title(), true)
                     || event.description() == null
                     || event.description().getBytes(StandardCharsets.UTF_8).length > MAX_DESCRIPTION_BYTES
+                    || hasControlCharacters(event.description(), true)
                     || event.location() == null
                     || event.location().getBytes(StandardCharsets.UTF_8).length > MAX_LOCATION_BYTES
+                    || hasControlCharacters(event.location(), true)
                     || event.rrule() == null || event.rrule().getBytes(StandardCharsets.UTF_8).length > MAX_RRULE_BYTES
-                    || event.rrule().indexOf('\r') >= 0 || event.rrule().indexOf('\n') >= 0
+                    || hasControlCharacters(event.rrule(), false)
                     || event.status() < 0 || event.status() > 2
                     || event.availability() < 0 || event.availability() > 3) {
                 throw invalid();
             }
         }
+        if (encodedSnapshotBytes(snapshot) > MAX_SNAPSHOT_BYTES) throw invalid();
+    }
+
+    private static boolean hasControlCharacters(String value, boolean allowWhitespace) {
+        for (int i = 0; i < value.length(); ) {
+            int codePoint = value.codePointAt(i);
+            i += Character.charCount(codePoint);
+            if (codePoint == 0x7f) return true;
+            if (codePoint < 0x20) {
+                if (allowWhitespace && (codePoint == '\n' || codePoint == '\r' || codePoint == '\t')) continue;
+                return true;
+            }
+        }
+        return false;
     }
 
     private static byte[] ics(Event event, UUID eventId) {
@@ -315,11 +367,15 @@ final class EventKitCalendarCommand {
     }
 
     private static void writeText(DataOutputStream out, String value, int maxBytes) throws IOException {
-        if (value == null || value.indexOf('\0') >= 0) throw invalid();
+        if (value == null) throw invalid();
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > maxBytes) throw invalid();
-        out.writeInt(bytes.length);
-        out.write(bytes);
+        try {
+            if (bytes.length > maxBytes) throw invalid();
+            out.writeInt(bytes.length);
+            out.write(bytes);
+        } finally {
+            java.util.Arrays.fill(bytes, (byte) 0);
+        }
     }
 
     private static String readText(DataInputStream in, int maxBytes) throws IOException {
@@ -327,10 +383,13 @@ final class EventKitCalendarCommand {
         if (length < 0 || length > maxBytes) throw invalid();
         byte[] bytes = in.readNBytes(length);
         if (bytes.length != length) throw invalid();
-        String value = new String(bytes, StandardCharsets.UTF_8);
-        if (!java.util.Arrays.equals(bytes, value.getBytes(StandardCharsets.UTF_8))
-                || value.indexOf('\0') >= 0) throw invalid();
-        return value;
+        try {
+            String value = new String(bytes, StandardCharsets.UTF_8);
+            if (!java.util.Arrays.equals(bytes, value.getBytes(StandardCharsets.UTF_8))) throw invalid();
+            return value;
+        } finally {
+            java.util.Arrays.fill(bytes, (byte) 0);
+        }
     }
 
     private static IllegalArgumentException invalid() {

@@ -258,13 +258,14 @@ public final class OperationalWatchService extends Service implements Operationa
 
     static void refreshCalendar() {
         OperationalWatchService service = active;
-        if (service != null && !service.stopping) service.main.post(() -> service.calendar.refresh(false));
+        if (service != null && !service.stopping && service.calendar != null) {
+            service.main.post(() -> service.calendar.refresh(false));
+        }
     }
 
     static void syncCalendar() {
         OperationalWatchService service = active;
-        if (service != null && !service.stopping) {
-            AndroidCalendarSync.markSyncing(service);
+        if (service != null && !service.stopping && service.calendar != null) {
             service.main.post(() -> service.calendar.refresh(true));
         }
     }
@@ -519,6 +520,11 @@ public final class OperationalWatchService extends Service implements Operationa
     static boolean sendCommand(String command, java.util.UUID requestId, java.util.UUID expectedEpoch) {
         OperationalWatchService service = active;
         return expectedEpoch != null && service != null && service.enqueueCommand(command, requestId, expectedEpoch);
+    }
+    static boolean sendCommand(String command, java.util.UUID requestId, java.util.UUID expectedEpoch, long deadline) {
+        OperationalWatchService service = active;
+        return expectedEpoch != null && service != null
+                && service.enqueueCommand(command, requestId, expectedEpoch, deadline);
     }
 
     /**

@@ -254,11 +254,7 @@ final class ModernIdsAppServiceBridge {
                     beginClockFaceDelta(msg.request, remoteCid);
                     continue;
                 }
-                if (msg.request != null && EventKitSyncProbe.COMMAND.equals(msg.request.command())) {
-                    beginEventKitSyncProbe(msg.request, remoteCid);
-                    continue;
-                }
-                if (msg.request != null && msg.request.command().startsWith(EventKitCalendarCommand.PREFIX)) {
+                if (msg.request != null && EventKitCalendarCommand.isCommand(msg.request.command())) {
                     beginEventKitCalendarSync(msg.request, remoteCid);
                     continue;
                 }
@@ -787,36 +783,23 @@ final class ModernIdsAppServiceBridge {
         if (runner.clockFaceDelta != null) { runner.clockFaceDelta.disconnected(); finishClockFaceDeltaIfTerminal(); }
     }
 
-    void beginEventKitSyncProbe(BridgeCommandCodec.Request request, int remoteCid) throws Exception {
-        if (request == null || !EventKitSyncProbe.COMMAND.equals(request.command())) {
-            throw new IllegalArgumentException("Expected EventKit sync probe command");
+    static double eventKitSessionTimeoutSeconds(BridgeCommandCodec.Request request, long now) {
+        if (request == null) throw new IllegalArgumentException("Missing EventKit sync request");
+        long remainingMs = request.deadlineMs() - now;
+        double timeoutSeconds = Math.min(EventKitCalendarCommand.SESSION_TIMEOUT_SECONDS,
+                remainingMs / 1000.0 - 2.0);
+        if (!Double.isFinite(timeoutSeconds) || timeoutSeconds < EventKitSyncProtocol.MIN_TIMEOUT) {
+            throw new IllegalStateException("EventKit sync request has insufficient time remaining");
         }
-        if (session.activePairingSessionRecord == null || session.operationalPairingId == null
-                || runner.clockFaceObservationEpoch == null || runner.activeIdsBridge == null
-                || !runner.operationalSnapshotPublished
-                || !request.epoch().equals(runner.clockFaceObservationEpoch)) {
-            throw new IllegalStateException("EventKit sync outside active operational transport");
-        }
-        if (runner.eventKitSync != null && !runner.eventKitSync.terminal()) {
-            throw new IllegalStateException("EventKit sync is already active");
-        }
-        UUID pair = UUID.fromString(session.operationalPairingId);
-        long unixMs = System.currentTimeMillis();
-        var changes = EventKitSyncProbe.changes(pair, request.id(), unixMs);
-        String syncSession = java.time.format.DateTimeFormatter.ofPattern("'P'uuuu-MM-dd'T'HH:mm:ss.SSS", Locale.ROOT)
-                .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(unixMs));
-        EventKitSyncSession sync = new EventKitSyncSession(pair, request.epoch(), null, syncSession,
-                true, 120.0, changes, BridgeClock.elapsedRealtime());
-        runner.eventKitSync = sync;
-        runner.eventKitSyncRequest = request;
-        log("EVENTKIT SYNC begin: session=" + syncSession + " changes=" + changes.size()
-                + " reset=true; probe payload logged=false.");
-        advanceEventKitSync(remoteCid);
+        return timeoutSeconds;
     }
 
     void beginEventKitCalendarSync(BridgeCommandCodec.Request request, int remoteCid) throws Exception {
-        if (request == null || !request.command().startsWith(EventKitCalendarCommand.PREFIX)) {
+        if (request == null || !EventKitCalendarCommand.isCommand(request.command())) {
             throw new IllegalArgumentException("Expected EventKit calendar sync command");
+        }
+        if (!OPERATIONAL_REQUESTS.canSend(request, BridgeClock.elapsedRealtime())) {
+            throw new IllegalStateException("EventKit sync request is no longer active");
         }
         if (session.activePairingSessionRecord == null || session.operationalPairingId == null
                 || runner.clockFaceObservationEpoch == null || runner.activeIdsBridge == null
@@ -827,6 +810,8 @@ final class ModernIdsAppServiceBridge {
         if (runner.eventKitSync != null && !runner.eventKitSync.terminal()) {
             throw new IllegalStateException("EventKit sync is already active");
         }
+        long startedAt = BridgeClock.elapsedRealtime();
+        double timeoutSeconds = eventKitSessionTimeoutSeconds(request, startedAt);
         UUID pair = UUID.fromString(session.operationalPairingId);
         var snapshot = EventKitCalendarCommand.parse(request.command());
         var changes = EventKitCalendarCommand.changes(pair, snapshot);
@@ -834,12 +819,12 @@ final class ModernIdsAppServiceBridge {
         String syncSession = java.time.format.DateTimeFormatter.ofPattern("'P'uuuu-MM-dd'T'HH:mm:ss.SSS", Locale.ROOT)
                 .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(unixMs));
         EventKitSyncSession sync = new EventKitSyncSession(pair, request.epoch(), null, syncSession,
-                true, 120.0, changes, BridgeClock.elapsedRealtime());
+                true, timeoutSeconds, changes, startedAt);
         runner.eventKitSync = sync;
         runner.eventKitSyncRequest = request;
         log("EVENTKIT CALENDAR SYNC begin: session=" + syncSession + " calendars=" + snapshot.calendars().size()
                 + " events=" + snapshot.events().size() + " changes=" + changes.size()
-                + " reset=true; details logged=false.");
+                + " timeout=" + timeoutSeconds + " reset=true; details logged=false.");
         advanceEventKitSync(remoteCid);
     }
 
@@ -847,8 +832,11 @@ final class ModernIdsAppServiceBridge {
         EventKitSyncSession sync = runner.eventKitSync;
         if (sync == null) return;
         try {
-            sync.tick(BridgeClock.elapsedRealtime());
-            if (runner.activeIdsBridge == null || session.operationalPairingId == null
+            long now = BridgeClock.elapsedRealtime();
+            sync.tick(now);
+            boolean requestActive = runner.eventKitSyncRequest != null
+                    && OPERATIONAL_REQUESTS.isPending(runner.eventKitSyncRequest, now);
+            if (!requestActive || runner.activeIdsBridge == null || session.operationalPairingId == null
                     || !sync.pair().toString().equals(session.operationalPairingId)
                     || !sync.epoch().equals(runner.clockFaceObservationEpoch)) {
                 sync.disconnected();
@@ -911,10 +899,11 @@ final class ModernIdsAppServiceBridge {
                     ? BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED
                     : sync.stage() == EventKitSyncSession.Stage.REJECTED
                     ? BridgeCommandCodec.Stage.REJECTED : BridgeCommandCodec.Stage.UNKNOWN;
-            OPERATIONAL_REQUESTS.complete(runner.eventKitSyncRequest.id(),
-                    runner.eventKitSyncRequest.epoch(), status);
-            publishCommandStatus(new BridgeCommandCodec.Status(runner.eventKitSyncRequest.id(),
-                    runner.eventKitSyncRequest.epoch(), status));
+            if (OPERATIONAL_REQUESTS.complete(runner.eventKitSyncRequest.id(),
+                    runner.eventKitSyncRequest.epoch(), status)) {
+                publishCommandStatus(new BridgeCommandCodec.Status(runner.eventKitSyncRequest.id(),
+                        runner.eventKitSyncRequest.epoch(), status));
+            }
         }
         sync.close();
         runner.eventKitSync = null;

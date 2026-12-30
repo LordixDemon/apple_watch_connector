@@ -474,4 +474,25 @@ void main() {
       );
     }
   });
+
+  group('Calendar feature gating', () {
+    test(
+      'Calendar phone services commands require phoneServices and probe is absent',
+      tags: ['unit'],
+      () {
+        for (final method in [
+          'getCalendarStatus',
+          'syncCalendar',
+          'requestCalendarPermission',
+        ]) {
+          expect(WatchFeatures.featureForCommand(method), 'phoneServices');
+        }
+        expect(WatchFeatures.featureForCommand('syncEventKitProbe'), isNot('phoneServices'));
+        final disabled = WatchFeatures.fromMap({'phoneServices': false});
+        expect(disabled.supportsCommand('syncCalendar'), isFalse);
+        final enabled = WatchFeatures.fromMap({'phoneServices': true});
+        expect(enabled.supportsCommand('syncCalendar'), isTrue);
+      },
+    );
+  });
 }

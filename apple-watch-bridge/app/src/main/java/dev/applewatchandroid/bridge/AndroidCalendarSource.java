@@ -9,10 +9,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 
 /** Read-only bounded export of visible Android calendars and upcoming events. */
 final class AndroidCalendarSource {
@@ -23,8 +21,13 @@ final class AndroidCalendarSource {
     private static final int MAX_DESCRIPTION_BYTES = 32 * 1024;
     private static final int MAX_LOCATION_BYTES = 4096;
     private static final int MAX_RRULE_BYTES = 2048;
+    private static final int SNAPSHOT_BASE_BYTES = 1 + 4 + 4;
+    private static final int CALENDAR_SECTION_RESERVE = 64;
 
     private AndroidCalendarSource() { }
+
+    private record Candidate(long id, long calendarId, boolean allDay, long startMs, long endMs,
+                             int status, int availability) { }
 
     static EventKitCalendarCommand.Snapshot read(Context context) throws IOException {
         if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
@@ -32,7 +35,6 @@ final class AndroidCalendarSource {
         }
         long now = System.currentTimeMillis();
         var resolver = context.getContentResolver();
-        Map<Long, String> titles = new HashMap<>();
         List<EventKitCalendarCommand.Calendar> calendars = new ArrayList<>();
         boolean hasPrimary = false;
         String[] calendarProjection = {
@@ -57,8 +59,8 @@ final class AndroidCalendarSource {
                 int color = cursor.isNull(4) ? 0 : cursor.getInt(4);
                 boolean primary = !cursor.isNull(5) && cursor.getInt(5) != 0 && !hasPrimary;
                 if (primary) hasPrimary = true;
-                titles.put(id, title);
-                calendars.add(new EventKitCalendarCommand.Calendar(id, bounded(title, MAX_TITLE_BYTES), color, primary));
+                calendars.add(new EventKitCalendarCommand.Calendar(id,
+                        bounded(sanitize(title, false), MAX_TITLE_BYTES), color, primary));
             }
         } catch (SecurityException denied) {
             throw denied;
@@ -70,26 +72,36 @@ final class AndroidCalendarSource {
         }
         if (!hasPrimary) {
             var first = calendars.get(0);
-            calendars.set(0, new EventKitCalendarCommand.Calendar(first.id(), first.title(), first.colorArgb(), true));
+            calendars.set(0, new EventKitCalendarCommand.Calendar(first.id(), first.title(),
+                    first.colorArgb(), true));
         }
+        calendars = fitCalendarsToBudget(calendars);
+        Map<Long, Boolean> calendarIds = new HashMap<>();
+        int calendarBytes = 0;
+        for (var calendar : calendars) {
+            calendarIds.put(calendar.id(), Boolean.TRUE);
+            calendarBytes += EventKitCalendarCommand.encodedCalendarBytes(calendar);
+        }
+        int eventBudget = EventKitCalendarCommand.MAX_SNAPSHOT_BYTES - SNAPSHOT_BASE_BYTES - calendarBytes;
+        if (eventBudget < 0) throw new IOException("Calendar snapshot exceeds command bounds");
+        List<EventKitCalendarCommand.Event> events = readEvents(resolver, calendars, calendarIds, now, eventBudget);
+        var snapshot = new EventKitCalendarCommand.Snapshot(List.copyOf(calendars), List.copyOf(events));
+        try {
+            EventKitCalendarCommand.validate(snapshot);
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("Calendar snapshot exceeds command bounds", invalid);
+        }
+        return snapshot;
+    }
 
-        List<EventKitCalendarCommand.Event> candidates = new ArrayList<>();
-        String placeholders = String.join(",", java.util.Collections.nCopies(calendars.size(), "?"));
-        String[] eventProjection = {
-                CalendarContract.Events._ID,
-                CalendarContract.Events.CALENDAR_ID,
-                CalendarContract.Events.TITLE,
-                CalendarContract.Events.DESCRIPTION,
-                CalendarContract.Events.EVENT_LOCATION,
-                CalendarContract.Events.DTSTART,
-                CalendarContract.Events.DTEND,
-                CalendarContract.Events.DURATION,
-                CalendarContract.Events.ALL_DAY,
-                CalendarContract.Events.RRULE,
-                CalendarContract.Events.STATUS,
-                CalendarContract.Events.AVAILABILITY
-        };
+    private static List<EventKitCalendarCommand.Event> readEvents(
+            android.content.ContentResolver resolver,
+            List<EventKitCalendarCommand.Calendar> calendars,
+            Map<Long, Boolean> calendarIds,
+            long now,
+            int eventBudget) throws IOException {
         long horizon = now > Long.MAX_VALUE - UPCOMING_HORIZON_MS ? Long.MAX_VALUE : now + UPCOMING_HORIZON_MS;
+        String placeholders = String.join(",", java.util.Collections.nCopies(calendars.size(), "?"));
         String selection = CalendarContract.Events.DELETED + " = 0 AND "
                 + CalendarContract.Events.DTSTART + " IS NOT NULL AND "
                 + CalendarContract.Events.CALENDAR_ID + " IN (" + placeholders + ") AND "
@@ -104,62 +116,161 @@ final class AndroidCalendarSource {
         args.add(Long.toString(horizon));
         args.add(Long.toString(now));
         args.add(Long.toString(now));
-        try (var cursor = resolver.query(CalendarContract.Events.CONTENT_URI, eventProjection, selection,
+        String[] lightweightProjection = {
+                CalendarContract.Events._ID,
+                CalendarContract.Events.CALENDAR_ID,
+                CalendarContract.Events.DTSTART,
+                CalendarContract.Events.DTEND,
+                CalendarContract.Events.DURATION,
+                CalendarContract.Events.ALL_DAY,
+                CalendarContract.Events.STATUS,
+                CalendarContract.Events.AVAILABILITY
+        };
+        Comparator<Candidate> order = Comparator
+                .<Candidate>comparingLong(candidate -> Math.max(candidate.startMs(), now))
+                .thenComparingLong(Candidate::id);
+        List<Candidate> selected = new ArrayList<>(MAX_EVENTS + 1);
+        try (var cursor = resolver.query(CalendarContract.Events.CONTENT_URI, lightweightProjection, selection,
                 args.toArray(new String[0]), CalendarContract.Events.DTSTART + " ASC, "
                         + CalendarContract.Events._ID + " ASC")) {
             if (cursor == null) throw new IOException("Calendar events unavailable");
             int scanned = 0;
             while (scanned++ < MAX_SCAN_ROWS && cursor.moveToNext()) {
                 long id = cursor.getLong(0);
+                if (id <= 0) continue;
                 long calendarId = cursor.getLong(1);
-                if (id <= 0 || !titles.containsKey(calendarId)) continue;
-                long startMs = cursor.isNull(5) ? 0 : cursor.getLong(5);
+                if (!calendarIds.containsKey(calendarId)) continue;
+                long startMs = cursor.isNull(2) ? 0 : cursor.getLong(2);
                 if (startMs <= ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS) continue;
-                int status = cursor.isNull(10) ? CalendarContract.Events.STATUS_CONFIRMED : cursor.getInt(10);
+                int status = cursor.isNull(6) ? CalendarContract.Events.STATUS_CONFIRMED : cursor.getInt(6);
                 if (status == CalendarContract.Events.STATUS_CANCELED) continue;
-                boolean allDay = !cursor.isNull(8) && cursor.getInt(8) != 0;
-                long endMs = cursor.isNull(6) ? 0 : cursor.getLong(6);
-                String duration = cursor.isNull(7) ? "" : cursor.getString(7);
+                boolean allDay = !cursor.isNull(5) && cursor.getInt(5) != 0;
+                long endMs = cursor.isNull(3) ? 0 : cursor.getLong(3);
+                String duration = cursor.isNull(4) ? "" : cursor.getString(4);
                 if (endMs <= startMs) endMs = startMs + resolveDurationMs(duration, allDay);
                 if (endMs <= startMs) endMs = startMs + (allDay ? 24L * 60 * 60 * 1000 : 60L * 60 * 1000);
-                String title = cursor.isNull(2) ? null : cursor.getString(2);
-                String description = cursor.isNull(3) ? "" : cursor.getString(3);
-                String location = cursor.isNull(4) ? "" : cursor.getString(4);
-                String rrule = cursor.isNull(9) ? "" : cursor.getString(9).trim();
-                if (rrule.startsWith("RRULE:")) rrule = rrule.substring("RRULE:".length()).trim();
-                int availability = cursor.isNull(11) ? CalendarContract.Events.AVAILABILITY_BUSY : cursor.getInt(11);
+                int availability = cursor.isNull(7) ? CalendarContract.Events.AVAILABILITY_BUSY : cursor.getInt(7);
                 if (availability < 0 || availability > 3) availability = CalendarContract.Events.AVAILABILITY_BUSY;
-                candidates.add(new EventKitCalendarCommand.Event(id, calendarId,
-                        bounded(title == null || title.isBlank() ? "(No title)" : title, MAX_TITLE_BYTES),
-                        bounded(description == null ? "" : description, MAX_DESCRIPTION_BYTES),
-                        bounded(location == null ? "" : location, MAX_LOCATION_BYTES),
-                        allDay, startMs, endMs, bounded(rrule, MAX_RRULE_BYTES),
+                var candidate = new Candidate(id, calendarId, allDay, startMs, endMs,
                         status == CalendarContract.Events.STATUS_TENTATIVE
                                 ? CalendarContract.Events.STATUS_TENTATIVE
                                 : CalendarContract.Events.STATUS_CONFIRMED,
-                        availability));
+                        availability);
+                if (selected.size() >= MAX_EVENTS && order.compare(candidate, selected.get(selected.size() - 1)) >= 0) {
+                    continue;
+                }
+                int index = 0;
+                while (index < selected.size() && order.compare(selected.get(index), candidate) <= 0) index++;
+                selected.add(index, candidate);
+                if (selected.size() > MAX_EVENTS) selected.remove(selected.size() - 1);
             }
         } catch (SecurityException denied) {
             throw denied;
         } catch (RuntimeException unavailable) {
             throw new IOException("Calendar events query failed", unavailable);
         }
+        if (selected.isEmpty()) return List.of();
 
-        candidates.sort(Comparator.<EventKitCalendarCommand.Event>comparingLong(
+        Map<Long, Candidate> byId = new HashMap<>();
+        List<String> detailArgs = new ArrayList<>(selected.size());
+        for (var candidate : selected) {
+            byId.put(candidate.id(), candidate);
+            detailArgs.add(Long.toString(candidate.id()));
+        }
+        String detailPlaceholders = String.join(",", java.util.Collections.nCopies(selected.size(), "?"));
+        String detailSelection = CalendarContract.Events.DELETED + " = 0 AND "
+                + CalendarContract.Events._ID + " IN (" + detailPlaceholders + ")";
+        String[] textProjection = {
+                CalendarContract.Events._ID,
+                CalendarContract.Events.TITLE,
+                CalendarContract.Events.DESCRIPTION,
+                CalendarContract.Events.EVENT_LOCATION,
+                CalendarContract.Events.RRULE
+        };
+        List<EventKitCalendarCommand.Event> events = new ArrayList<>(selected.size());
+        try (var cursor = resolver.query(CalendarContract.Events.CONTENT_URI, textProjection, detailSelection,
+                detailArgs.toArray(new String[0]), null)) {
+            if (cursor == null) throw new IOException("Calendar events unavailable");
+            while (cursor.moveToNext()) {
+                long id = cursor.getLong(0);
+                var candidate = byId.get(id);
+                if (candidate == null) continue;
+                String title = cursor.isNull(1) ? null : cursor.getString(1);
+                String description = cursor.isNull(2) ? "" : cursor.getString(2);
+                String location = cursor.isNull(3) ? "" : cursor.getString(3);
+                String rrule = cursor.isNull(4) ? "" : cursor.getString(4);
+                rrule = bounded(sanitize(rrule, false).trim(), MAX_RRULE_BYTES);
+                if (rrule.startsWith("RRULE:")) rrule = rrule.substring("RRULE:".length()).trim();
+                String safeTitle = sanitize(title == null ? "" : title, true);
+                if (safeTitle.isBlank()) safeTitle = "(No title)";
+                events.add(new EventKitCalendarCommand.Event(
+                        candidate.id(), candidate.calendarId(),
+                        bounded(safeTitle, MAX_TITLE_BYTES),
+                        bounded(sanitize(description == null ? "" : description, true), MAX_DESCRIPTION_BYTES),
+                        bounded(sanitize(location == null ? "" : location, true), MAX_LOCATION_BYTES),
+                        candidate.allDay(), candidate.startMs(), candidate.endMs(), rrule,
+                        candidate.status(), candidate.availability()));
+            }
+        } catch (SecurityException denied) {
+            throw denied;
+        } catch (RuntimeException unavailable) {
+            throw new IOException("Calendar events query failed", unavailable);
+        }
+        events.sort(Comparator.<EventKitCalendarCommand.Event>comparingLong(
                         event -> Math.max(event.startMs(), now))
                 .thenComparingLong(EventKitCalendarCommand.Event::id));
-        List<EventKitCalendarCommand.Event> selected = new ArrayList<>(candidates.subList(0,
-                Math.min(MAX_EVENTS, candidates.size())));
-        while (true) {
-            try {
-                var snapshot = new EventKitCalendarCommand.Snapshot(List.copyOf(calendars), List.copyOf(selected));
-                EventKitCalendarCommand.command(snapshot);
-                return snapshot;
-            } catch (IllegalArgumentException tooLarge) {
-                if (selected.isEmpty()) throw new IOException("Calendar snapshot exceeds command bounds", tooLarge);
-                selected.remove(selected.size() - 1);
-            }
+        int eventBytes = 0;
+        for (var event : events) eventBytes += EventKitCalendarCommand.encodedEventBytes(event);
+        while (!events.isEmpty() && eventBytes > eventBudget) {
+            var removed = events.remove(events.size() - 1);
+            eventBytes -= EventKitCalendarCommand.encodedEventBytes(removed);
         }
+        return events;
+    }
+
+    private static List<EventKitCalendarCommand.Calendar> fitCalendarsToBudget(
+            List<EventKitCalendarCommand.Calendar> calendars) {
+        long limit = EventKitCalendarCommand.MAX_SNAPSHOT_BYTES - SNAPSHOT_BASE_BYTES - CALENDAR_SECTION_RESERVE;
+        int total = 0;
+        for (var calendar : calendars) total += EventKitCalendarCommand.encodedCalendarBytes(calendar);
+        if (total <= limit) return calendars;
+        List<EventKitCalendarCommand.Calendar> result = new ArrayList<>(calendars);
+        for (int i = result.size() - 1; i >= 0 && total > limit; i--) {
+            var calendar = result.get(i);
+            int titleBytes = calendar.title().getBytes(StandardCharsets.UTF_8).length;
+            int overflow = (int) Math.min(Integer.MAX_VALUE, total - limit);
+            String shortened = bounded(calendar.title(), Math.max(1, titleBytes - overflow));
+            if (shortened.isBlank()) shortened = "C";
+            var replacement = new EventKitCalendarCommand.Calendar(
+                    calendar.id(), shortened, calendar.colorArgb(), calendar.primary());
+            total -= EventKitCalendarCommand.encodedCalendarBytes(calendar);
+            total += EventKitCalendarCommand.encodedCalendarBytes(replacement);
+            result.set(i, replacement);
+        }
+        return result;
+    }
+
+    private static String sanitize(String value, boolean allowWhitespace) {
+        if (value == null) return "";
+        StringBuilder out = null;
+        for (int i = 0; i < value.length(); ) {
+            int codePoint = value.codePointAt(i);
+            int width = Character.charCount(codePoint);
+            boolean forbidden = codePoint == 0x7f
+                    || codePoint < 0x20 && !(allowWhitespace
+                    && (codePoint == '\n' || codePoint == '\r' || codePoint == '\t'));
+            if (forbidden) {
+                if (out == null) {
+                    out = new StringBuilder(value.length());
+                    out.append(value, 0, i);
+                }
+                out.append(' ');
+            } else if (out != null) {
+                out.appendCodePoint(codePoint);
+            }
+            i += width;
+        }
+        return out == null ? value : out.toString();
     }
 
     private static String firstNonBlank(String... values) {
@@ -169,7 +280,7 @@ final class AndroidCalendarSource {
         return "Calendar";
     }
 
-    private static String bounded(String value, int maxBytes) {
+    static String bounded(String value, int maxBytes) {
         if (value == null) return "";
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         if (bytes.length <= maxBytes) return value;
@@ -187,7 +298,7 @@ final class AndroidCalendarSource {
         return out.toString();
     }
 
-    private static long resolveDurationMs(String value, boolean allDay) {
+    static long resolveDurationMs(String value, boolean allDay) {
         if (value == null || value.isBlank()) return allDay ? 24L * 60 * 60 * 1000 : 60L * 60 * 1000;
         String raw = value.trim().toUpperCase(java.util.Locale.ROOT);
         if (raw.matches("[0-9]{1,12}")) {

@@ -81,6 +81,7 @@ public final class EventKitCalendarCommandTest {
     @Test
     public void rejectsMalformedCommandsAndSnapshots() {
         assertFalse(OperationalCommandPolicy.isAllowed(EventKitCalendarCommand.PREFIX + "not-base64!"));
+        assertFalse(OperationalCommandPolicy.isAllowed("EVENTKIT_SYNC_PROBE"));
         assertThrows(IllegalArgumentException.class,
                 () -> EventKitCalendarCommand.parse(EventKitCalendarCommand.PREFIX + "AAAA"));
         var missingCalendar = new EventKitCalendarCommand.Snapshot(List.of(),
@@ -91,5 +92,78 @@ public final class EventKitCalendarCommandTest {
                 new EventKitCalendarCommand.Calendar(1L, "A", 0, true),
                 new EventKitCalendarCommand.Calendar(2L, "B", 0, true)), List.of());
         assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(duplicatePrimary));
+    }
+
+    @Test
+    public void boundsTimestampsAndRejectsControlCharacters() {
+        var calendar = new EventKitCalendarCommand.Calendar(1L, "Personal", 0xff0088ff, true);
+        long maxTime = 253_402_300_799_000L;
+        assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(
+                new EventKitCalendarCommand.Snapshot(List.of(calendar), List.of(
+                        new EventKitCalendarCommand.Event(1L, 1L, "Late", "", "", false,
+                                START, maxTime + 1, "", 0, 0)))));
+        assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(
+                new EventKitCalendarCommand.Snapshot(List.of(calendar), List.of(
+                        new EventKitCalendarCommand.Event(1L, 1L, "Too late start", "", "", false,
+                                maxTime, maxTime + 1, "", 0, 0)))));
+        assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(
+                new EventKitCalendarCommand.Snapshot(List.of(
+                        new EventKitCalendarCommand.Calendar(1L, "Line\nBreak", 0, true)), List.of())));
+        assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(
+                new EventKitCalendarCommand.Snapshot(List.of(calendar), List.of(
+                        new EventKitCalendarCommand.Event(1L, 1L, "Title", "bad\u0001control", "", false,
+                                START, START + 60_000L, "", 0, 0)))));
+        assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(
+                new EventKitCalendarCommand.Snapshot(List.of(calendar), List.of(
+                        new EventKitCalendarCommand.Event(1L, 1L, "Title", "", "", false,
+                                START, START + 60_000L, "FREQ=DAILY\u0000", 0, 0)))));
+    }
+
+    @Test
+    public void encodedSizeMatchesPayloadAndFoldsLongMultibyteIcsLines() {
+        String longTitle = "Café ".repeat(40) + "日本語".repeat(30);
+        String description = "Line one\nLine two\tTab";
+        var calendar = new EventKitCalendarCommand.Calendar(1L, "Personal", 0xff0088ff, true);
+        var event = new EventKitCalendarCommand.Event(1L, 1L, longTitle, description, "Room 1",
+                false, START, START + 3_600_000L, "FREQ=WEEKLY;BYDAY=MO", 0, 0);
+        var snapshot = new EventKitCalendarCommand.Snapshot(List.of(calendar), List.of(event));
+        byte[] encoded = EventKitCalendarCommand.encode(snapshot);
+        assertEquals(encoded.length, EventKitCalendarCommand.encodedSnapshotBytes(snapshot));
+        String ics = new String(EventKitIcsCodec.decodeUncompressed(
+                ((NativeEventKitSyncCodec.EventChange) NativeEventKitSyncCodec.parse(
+                        EventKitCalendarCommand.changes(PAIR, snapshot).get(2).changeData()).change())
+                        .compressedIcs()), StandardCharsets.UTF_8);
+        for (String line : ics.split("\r\n")) {
+            assertTrue("ICS line exceeds 75 octets: " + line,
+                    line.getBytes(StandardCharsets.UTF_8).length <= 75);
+        }
+        String unfolded = ics.replace("\r\n ", "");
+        assertTrue(unfolded.contains("SUMMARY:Café Café"));
+        assertTrue(unfolded.contains("DESCRIPTION:Line one\\nLine two\tTab"));
+        assertTrue(unfolded.contains("RRULE:FREQ=WEEKLY;BYDAY=MO"));
+    }
+
+    @Test
+    public void rejectsOversizedSnapshotsAndKeepsDeterministicIds() {
+        var calendar = new EventKitCalendarCommand.Calendar(1L, "Personal", 0xff0088ff, true);
+        String huge = "x".repeat(32 * 1024);
+        var events = new java.util.ArrayList<EventKitCalendarCommand.Event>();
+        for (int i = 0; i < 10; i++) {
+            events.add(new EventKitCalendarCommand.Event(i + 1L, 1L, "Event " + i, huge, "",
+                    false, START + i * 60_000L, START + i * 60_000L + 30_000L, "", 0, 0));
+        }
+        var oversized = new EventKitCalendarCommand.Snapshot(List.of(calendar), events);
+        assertThrows(IllegalArgumentException.class, () -> EventKitCalendarCommand.command(oversized));
+        var snapshot = snapshot();
+        var first = EventKitCalendarCommand.changes(PAIR, snapshot);
+        var second = EventKitCalendarCommand.changes(PAIR, snapshot);
+        var other = EventKitCalendarCommand.changes(UUID.randomUUID(), snapshot);
+        assertEquals(first.size(), second.size());
+        for (int i = 0; i < first.size(); i++) {
+            assertEquals(first.get(i).type(), second.get(i).type());
+            assertEquals(first.get(i).objectId(), second.get(i).objectId());
+            org.junit.Assert.assertArrayEquals(first.get(i).changeData(), second.get(i).changeData());
+        }
+        assertFalse(first.get(0).objectId().equals(other.get(0).objectId()));
     }
 }

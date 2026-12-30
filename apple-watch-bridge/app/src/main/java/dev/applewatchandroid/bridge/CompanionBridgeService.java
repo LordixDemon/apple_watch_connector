@@ -361,7 +361,6 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 if ("pingWatch".equals(method)) command = "PING_WATCH";
                 else if ("refreshWatchState".equals(method)) command = "REQUEST_DEVICE_ABOUT";
                 else if ("refreshFaceCollection".equals(method)) command = "REQUEST_FACE_COLLECTION";
-                else if ("syncEventKitProbe".equals(method)) command = EventKitSyncProbe.COMMAND;
                 else if ("syncWifi".equals(method)) {
                     boolean savedInline = saveInlineWifiCredentialsIfProvided(data);
                     if (!BridgeIpcDispatcher.getInstance().isConnected()

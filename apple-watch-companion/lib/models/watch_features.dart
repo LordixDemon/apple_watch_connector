@@ -158,7 +158,6 @@ final class WatchFeatures {
     'getContactsStatus' ||
     'setContactsEnabled' ||
     'syncContacts' ||
-    'syncEventKitProbe' ||
     'getCalendarStatus' ||
     'syncCalendar' ||
     'requestCalendarPermission' ||

@@ -23,7 +23,6 @@ final class EventKitSyncProtocol {
     static final int END = 0x69;
     static final int MAX_BATCH_BYTES = 512 * 1024;
     static final int MAX_CHANGES = 256;
-    static final int MAX_RESPONSE_BYTES = 16 * 1024;
     static final double MIN_TIMEOUT = 90.0;
     static final double MAX_TIMEOUT = 1800.0;
 
@@ -70,9 +69,14 @@ final class EventKitSyncProtocol {
         int size = out.size() + 8;
         for (ChangeEnvelope change : changes) {
             byte[] encoded = encodeChange(change);
-            if (encoded.length > MAX_BATCH_BYTES - size) throw invalid("batch size");
-            writeBytes(out, 4, encoded);
-            size += encoded.length + 8;
+            int encodedLength = encoded.length;
+            try {
+                if (encodedLength > MAX_BATCH_BYTES - size) throw invalid("batch size");
+                writeBytes(out, 4, encoded);
+            } finally {
+                Arrays.fill(encoded, (byte) 0);
+            }
+            size += encodedLength + 8;
         }
         if (out.size() > MAX_BATCH_BYTES) throw invalid("batch size");
         return out.toByteArray();

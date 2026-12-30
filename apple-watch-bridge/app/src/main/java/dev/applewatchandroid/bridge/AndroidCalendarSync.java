@@ -6,6 +6,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.provider.CalendarContract;
 import java.io.IOException;
 import java.security.MessageDigest;
@@ -20,7 +21,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** One-way CalendarContract reset sync through native EventKitSync. Never writes CalendarContract. */
 final class AndroidCalendarSync implements AutoCloseable {
-    private static final long COMMAND_TIMEOUT_MS = 62_000L;
+    private static final long RECEIPT_GRACE_MS = 5_000L;
     private final OperationalSessionAccess session;
     private final java.util.concurrent.ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ArrayBlockingQueue<BridgeCommandCodec.Status> receipts = new ArrayBlockingQueue<>(16);
@@ -43,27 +44,35 @@ final class AndroidCalendarSync implements AutoCloseable {
             }
         };
         BridgeIpcDispatcher.getInstance().addOperationListener(listener);
+        String pair = OperationalWatchService.currentPairing();
+        if (pair != null) {
+            var p = preferences(session.context());
+            if ("SYNCING".equals(p.getString(pair + ".status", ""))) {
+                p.edit().putString(pair + ".status", "RETRY_NEEDED").apply();
+            }
+        }
     }
 
     private static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences("watch-calendar-sync", Context.MODE_PRIVATE);
     }
 
-    static void markSyncing(Context context) {
-        String pair = OperationalWatchService.currentPairing();
-        if (pair == null) return;
-        preferences(context).edit().putString("lastPair", pair)
-                .putString(pair + ".status", "SYNCING").apply();
+    static String resolveStatus(boolean permissionGranted, boolean watchReady, String pair, String storedStatus) {
+        if (!permissionGranted) return "PERMISSION_REQUIRED";
+        if (pair == null) return "WAITING_FOR_WATCH";
+        String status = storedStatus == null || storedStatus.isBlank() ? "READY" : storedStatus;
+        return "SYNCING".equals(status) && !watchReady ? "WAITING_FOR_WATCH" : status;
     }
 
     static Bundle status(Context context) {
         var p = preferences(context);
         String pair = OperationalWatchService.currentPairing();
         String key = pair == null ? p.getString("lastPair", "") : pair;
-        String state = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED
-                ? "PERMISSION_REQUIRED"
-                : pair == null ? "WAITING_FOR_WATCH"
-                : p.getString(key + ".status", "READY");
+        String state = resolveStatus(
+                context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED,
+                OperationalWatchService.readyEpoch() != null,
+                pair,
+                p.getString(key + ".status", "READY"));
         Bundle result = new Bundle();
         result.putString("status", state);
         result.putInt("calendarCount", p.getInt(key + ".calendars", 0));
@@ -72,19 +81,41 @@ final class AndroidCalendarSync implements AutoCloseable {
         return result;
     }
 
+    private void markSyncing(String pair) {
+        if (pair == null) return;
+        preferences(session.context()).edit().putString("lastPair", pair)
+                .putString(pair + ".status", "SYNCING").apply();
+    }
+
+    private void markRetry(String pair) {
+        if (pair == null) return;
+        preferences(session.context()).edit().putString("lastPair", pair)
+                .putString(pair + ".status", "RETRY_NEEDED").apply();
+    }
+
     void refresh(boolean force) {
         if (closed) return;
         if (force) forceNext.set(true);
+        String pair = session.pairing();
         if (session.context().checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED
-                || !session.connected() || session.epoch() == null) return;
+                || !session.connected() || session.epoch() == null || pair == null) return;
+        if (force) markSyncing(pair);
         synchronized (this) {
             if (!observing) {
+                boolean firstRegistered = false;
                 try {
                     session.context().getContentResolver().registerContentObserver(
                             CalendarContract.Events.CONTENT_URI, true, observer);
+                    firstRegistered = true;
                     session.context().getContentResolver().registerContentObserver(
                             CalendarContract.Calendars.CONTENT_URI, true, observer);
                 } catch (SecurityException permissionChanged) {
+                    if (firstRegistered) {
+                        try {
+                            session.context().getContentResolver().unregisterContentObserver(observer);
+                        } catch (RuntimeException ignored) { }
+                    }
+                    if (force) markRetry(pair);
                     return;
                 }
                 observing = true;
@@ -108,17 +139,18 @@ final class AndroidCalendarSync implements AutoCloseable {
             });
         } catch (RejectedExecutionException stopped) {
             running.set(false);
+            if (force) markRetry(pair);
         }
     }
 
     private void synchronize(boolean force) {
         UUID epoch = session.epoch();
         String pair = session.pairing();
-        if (epoch == null || pair == null) return;
         var p = preferences(session.context());
         String state = "RETRY_NEEDED";
         UUID request = null;
         try {
+            if (epoch == null || pair == null) throw new IOException("Calendar sync context unavailable");
             check(pair, epoch);
             var snapshot = AndroidCalendarSource.read(session.context());
             String command = EventKitCalendarCommand.command(snapshot);
@@ -143,12 +175,13 @@ final class AndroidCalendarSync implements AutoCloseable {
             expectedReceipt = request;
             receipts.clear();
             check(pair, epoch);
-            if (!OperationalWatchService.sendCommand(command, request, epoch)) {
+            long commandDeadline = SystemClock.elapsedRealtime() + EventKitCalendarCommand.REQUEST_TIMEOUT_MS;
+            if (!OperationalWatchService.sendCommand(command, request, epoch, commandDeadline)) {
                 throw new IOException("Calendar request not queued");
             }
-            long deadline = android.os.SystemClock.elapsedRealtime() + COMMAND_TIMEOUT_MS;
+            long waitDeadline = commandDeadline + RECEIPT_GRACE_MS;
             boolean accepted = false;
-            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+            while (SystemClock.elapsedRealtime() < waitDeadline) {
                 check(pair, epoch);
                 BridgeCommandCodec.Status receipt;
                 try {

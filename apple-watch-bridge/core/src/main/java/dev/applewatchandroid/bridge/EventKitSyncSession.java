@@ -38,10 +38,9 @@ final class EventKitSyncSession implements AutoCloseable {
                 || elapsedMs < 0 || !Double.isFinite(timeoutSeconds)
                 || timeoutSeconds < EventKitSyncProtocol.MIN_TIMEOUT
                 || timeoutSeconds > EventKitSyncProtocol.MAX_TIMEOUT
-                || session == null || !session.matches("P[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}")) {
+                || session == null || !session.matches("[WP][0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}")) {
             throw invalid();
         }
-        this.watchPeer = watchPeer;
         this.pair = pair;
         this.epoch = epoch;
         this.watchPeer = watchPeer;
@@ -167,6 +166,11 @@ final class EventKitSyncSession implements AutoCloseable {
     @Override public void close() {
         disconnected();
         closed = true;
+        for (var batch : batches) {
+            for (var change : batch) {
+                if (change.changeData() != null) java.util.Arrays.fill(change.changeData(), (byte) 0);
+            }
+        }
     }
 
     private static List<List<EventKitSyncProtocol.ChangeEnvelope>> partition(
@@ -175,17 +179,28 @@ final class EventKitSyncSession implements AutoCloseable {
         List<EventKitSyncProtocol.ChangeEnvelope> current = new ArrayList<>();
         int bytes = 0;
         for (var change : changes) {
-            int size = EventKitSyncProtocol.encodeChange(change).length + 8;
+            byte[] encoded = EventKitSyncProtocol.encodeChange(change);
+            int size;
+            try {
+                size = encoded.length + 8;
+            } finally {
+                java.util.Arrays.fill(encoded, (byte) 0);
+            }
+            if (size > EventKitSyncProtocol.MAX_BATCH_BYTES - FRAME_OVERHEAD_BYTES) throw invalid();
             if (!current.isEmpty() && (current.size() >= EventKitSyncProtocol.MAX_CHANGES
                     || bytes + size > EventKitSyncProtocol.MAX_BATCH_BYTES - FRAME_OVERHEAD_BYTES)) {
                 result.add(List.copyOf(current));
+                if (result.size() > 129) throw invalid();
                 current.clear();
                 bytes = 0;
             }
             current.add(change);
             bytes += size;
         }
-        if (!current.isEmpty()) result.add(List.copyOf(current));
+        if (!current.isEmpty()) {
+            result.add(List.copyOf(current));
+            if (result.size() > 129) throw invalid();
+        }
         return List.copyOf(result);
     }
 

@@ -1776,7 +1776,6 @@ final class ModernIdsSessionRunner {
     void beginClockFaceDelta(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginClockFaceDelta(request, remoteCid); }
     void advanceClockFaceDelta(int remoteCid) { appServices.advanceClockFaceDelta(remoteCid); }
     void clearClockFaceDeltaOnDisconnect() { appServices.clearClockFaceDeltaOnDisconnect(); }
-    void beginEventKitSyncProbe(BridgeCommandCodec.Request request, int remoteCid) throws Exception { appServices.beginEventKitSyncProbe(request, remoteCid); }
     void advanceEventKitSync(int remoteCid) { appServices.advanceEventKitSync(remoteCid); }
     void clearEventKitSyncOnDisconnect() { appServices.clearEventKitSyncOnDisconnect(); }
     void finishEventKitSyncIfTerminal() { appServices.finishEventKitSyncIfTerminal(); }
