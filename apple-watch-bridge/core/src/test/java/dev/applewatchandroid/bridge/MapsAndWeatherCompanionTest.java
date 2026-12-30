@@ -108,16 +108,16 @@ public final class MapsAndWeatherCompanionTest {
         assertArrayEquals(catalog.announce(), new WeatherCompanionCatalog(pair).announce());
         assertFalse(Arrays.equals(catalog.announce(), new WeatherCompanionCatalog(UUID.randomUUID()).announce()));
         assertEquals(1L, announcement.get("T"));
-        assertEquals(3L, announcement.get("DBS"));
+        assertEquals(4L, announcement.get("DBS"));
         Object database = announcement.get("DBU");
         var bundles = receive(catalog, Map.of("T", 28L));
         assertEquals(29, bundles.responseType());
         assertFalse(bundles.confirmed());
         Map<?, ?> list = (Map<?, ?>) AppleBinaryPropertyList.decode(bundles.reply());
-        assertEquals(List.of("com.apple.weather", "com.apple.compass", "com.apple.shortcuts"), list.get("BL"));
+        assertEquals(List.of("com.apple.weather", "com.apple.compass", "com.apple.shortcuts", "com.apple.mobilecal"), list.get("BL"));
         assertEquals(database, list.get("DBU"));
         var apps = receive(
-                catalog, Map.of("T", 23L, "BL", List.of("com.apple.weather", "com.apple.compass", "com.apple.shortcuts")));
+                catalog, Map.of("T", 23L, "BL", List.of("com.apple.weather", "com.apple.compass", "com.apple.shortcuts", "com.apple.mobilecal")));
         Map<?, ?> info = (Map<?, ?>) AppleBinaryPropertyList.decode(apps.reply());
         var weather = (Map<?, ?>) ((List<?>) info.get("IL")).get(0);
         assertEquals(database, weather.get("DBUUID"));
@@ -133,6 +133,12 @@ public final class MapsAndWeatherCompanionTest {
         assertEquals(3L, shortcuts.get("sequenceNumber"));
         assertEquals("com.apple.shortcuts", shortcuts.get("CFBundleIdentifier"));
         assertEquals(List.of("com.apple.shortcuts.watch"), shortcuts.get("counterpartIdentifiers"));
+        var calendar = (Map<?, ?>) ((List<?>) info.get("IL")).get(3);
+        assertEquals(database, calendar.get("DBUUID"));
+        assertEquals(4L, calendar.get("sequenceNumber"));
+        assertEquals("com.apple.mobilecal", calendar.get("CFBundleIdentifier"));
+        assertEquals(List.of("com.apple.NanoCalendar"), calendar.get("counterpartIdentifiers"));
+        assertEquals("Calendar (Android compatibility)", calendar.get("n"));
         var events = receive(catalog, Map.of("T", 25L));
         Map<?, ?> history = (Map<?, ?>) AppleBinaryPropertyList.decode(events.reply());
         assertEquals(26L, history.get("T"));
@@ -140,15 +146,17 @@ public final class MapsAndWeatherCompanionTest {
         assertEquals(
                 List.of(
                         Map.of("R", 0L, "B", "com.apple.compass", "S", 2L),
-                        Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L)),
+                        Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L),
+                        Map.of("R", 0L, "B", "com.apple.mobilecal", "S", 4L)),
                 history.get("AE"));
         assertFalse(events.confirmed());
         assertFalse(receive(catalog, Map.of("T", 27L, "DBU", UUID.randomUUID().toString(), "DBS", 1L)).confirmed());
         assertFalse(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 1L)).confirmed());
         assertFalse(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 2L)).confirmed());
-        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 3L)).confirmed());
+        assertFalse(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 3L)).confirmed());
+        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 4L)).confirmed());
         Map<?, ?> acknowledged = (Map<?, ?>) AppleBinaryPropertyList.decode(receive(catalog, Map.of("T", 25L)).reply());
-        assertEquals(4L, acknowledged.get("DBS"));
+        assertEquals(5L, acknowledged.get("DBS"));
         assertEquals(List.of(), acknowledged.get("AE"));
     }
 
@@ -169,7 +177,8 @@ public final class MapsAndWeatherCompanionTest {
         assertEquals(
                 List.of(
                         Map.of("R", 0L, "B", "com.apple.compass", "S", 2L),
-                        Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L)),
+                        Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L),
+                        Map.of("R", 0L, "B", "com.apple.mobilecal", "S", 4L)),
                 history.get("AE"));
         var info = (Map<?, ?>) AppleBinaryPropertyList.decode(
                 receive(catalog, Map.of("T", 23L, "BL", List.of("com.apple.compass"))).reply());
@@ -177,7 +186,8 @@ public final class MapsAndWeatherCompanionTest {
         assertEquals(1, records.size());
         assertEquals("com.apple.compass", ((Map<?, ?>) records.get(0)).get("CFBundleIdentifier"));
         assertFalse(receive(catalog, Map.of("T", 27L, "DBU", oldDatabase, "DBS", 2L)).confirmed());
-        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", oldDatabase, "DBS", 3L)).confirmed());
+        assertFalse(receive(catalog, Map.of("T", 27L, "DBU", oldDatabase, "DBS", 3L)).confirmed());
+        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", oldDatabase, "DBS", 4L)).confirmed());
         assertTrue(receive(catalog, Map.of("T", 27L, "DBU", oldDatabase, "DBS", 1L)).confirmed());
     }
 
@@ -188,16 +198,20 @@ public final class MapsAndWeatherCompanionTest {
         var announcement = (Map<?, ?>) AppleBinaryPropertyList.decode(catalog.announce());
         Object database = announcement.get("DBU");
         assertFalse(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 2L)).confirmed());
-        var expected = List.of(Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L));
+        var expected = List.of(
+                Map.of("R", 0L, "B", "com.apple.shortcuts", "S", 3L),
+                Map.of("R", 0L, "B", "com.apple.mobilecal", "S", 4L));
         byte[] first = receive(catalog, Map.of("T", 25L)).reply();
         assertArrayEquals(first, receive(catalog, Map.of("T", 25L)).reply());
-        var shortcutsOnly = (Map<?, ?>) AppleBinaryPropertyList.decode(first);
-        assertEquals(3L, shortcutsOnly.get("DBS"));
-        assertEquals(expected, shortcutsOnly.get("AE"));
-        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 3L)).confirmed());
-        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 2L)).confirmed());
+        var remaining = (Map<?, ?>) AppleBinaryPropertyList.decode(first);
+        assertEquals(3L, remaining.get("DBS"));
+        assertEquals(expected, remaining.get("AE"));
+        assertFalse(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 3L)).confirmed());
+        assertFalse(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 2L)).confirmed());
+        assertTrue(receive(catalog, Map.of("T", 27L, "DBU", database, "DBS", 4L)).confirmed());
         var caughtUp = (Map<?, ?>) AppleBinaryPropertyList.decode(receive(catalog, Map.of("T", 25L)).reply());
         assertEquals(List.of(), caughtUp.get("AE"));
+        assertEquals(5L, caughtUp.get("DBS"));
     }
 
     @Test
@@ -212,5 +226,79 @@ public final class MapsAndWeatherCompanionTest {
                 IllegalArgumentException.class,
                 () -> receive(catalog, Map.of("T", 23L, "BL", List.of("com.apple.Health"))));
         assertThrows(IllegalArgumentException.class, () -> receive(catalog, Map.of("T", 27L)));
+        var oversized = catalog.receive(new byte[64 * 1024 + 1]);
+        assertNull(oversized.reply());
+        assertFalse(oversized.confirmed());
+        assertFalse(receive(catalog, Map.of(
+                "T", 23L, "BL", List.of("com.apple.mobilecal"))).confirmed());
+        var calendarInfo = (Map<?, ?>) AppleBinaryPropertyList.decode(
+                receive(catalog, Map.of("T", 23L, "BL", List.of("com.apple.mobilecal"))).reply());
+        var record = (Map<?, ?>) ((List<?>) calendarInfo.get("IL")).get(0);
+        assertEquals("com.apple.mobilecal", record.get("CFBundleIdentifier"));
+        assertEquals(List.of("com.apple.NanoCalendar"), record.get("counterpartIdentifiers"));
+        assertTrue(catalog.includesWeatherMaps());
+        assertThrows(IllegalArgumentException.class, () -> catalog.receive(null));
+        assertThrows(IllegalArgumentException.class, () -> catalog.receive(new byte[0]));
+    }
+
+    @Test
+    public void calendarOnlyCatalogPublishesSingleCounterpartWithoutWeatherMaps() {
+        UUID pair = UUID.randomUUID();
+        var full = new WeatherCompanionCatalog(pair);
+        var calendarOnly = WeatherCompanionCatalog.calendarOnly(pair);
+        String expectedDatabase = UUID.nameUUIDFromBytes(
+                        ("awc-calendar-counterpart-v1/" + pair).getBytes(StandardCharsets.US_ASCII))
+                .toString()
+                .toUpperCase(Locale.ROOT);
+        assertEquals(expectedDatabase, calendarOnly.databaseUuid());
+        assertNotEquals(full.databaseUuid(), calendarOnly.databaseUuid());
+        assertEquals(1L, calendarOnly.sequenceNumber());
+        assertFalse(calendarOnly.includesWeatherMaps());
+        assertTrue(full.includesWeatherMaps());
+
+        Map<?, ?> announcement = (Map<?, ?>) AppleBinaryPropertyList.decode(calendarOnly.announce());
+        assertEquals(1L, announcement.get("T"));
+        assertEquals(expectedDatabase, announcement.get("DBU"));
+        assertEquals(1L, announcement.get("DBS"));
+
+        var bundles = receive(calendarOnly, Map.of("T", 28L));
+        assertEquals(29, bundles.responseType());
+        assertFalse(bundles.confirmed());
+        Map<?, ?> list = (Map<?, ?>) AppleBinaryPropertyList.decode(bundles.reply());
+        assertEquals(expectedDatabase, list.get("DBU"));
+        assertEquals(1L, list.get("DBS"));
+        assertEquals(List.of("com.apple.mobilecal"), list.get("BL"));
+
+        var infoRes = receive(calendarOnly, Map.of("T", 23L, "BL", List.of("com.apple.mobilecal")));
+        assertEquals(24, infoRes.responseType());
+        Map<?, ?> info = (Map<?, ?>) AppleBinaryPropertyList.decode(infoRes.reply());
+        assertEquals(1L, info.get("DBS"));
+        var record = (Map<?, ?>) ((List<?>) info.get("IL")).get(0);
+        assertEquals("com.apple.mobilecal", record.get("CFBundleIdentifier"));
+        assertEquals(expectedDatabase, record.get("DBUUID"));
+        assertEquals(1L, record.get("sequenceNumber"));
+        assertEquals(List.of("com.apple.NanoCalendar"), record.get("counterpartIdentifiers"));
+        assertEquals("Calendar (Android compatibility)", record.get("n"));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> receive(calendarOnly, Map.of("T", 23L, "BL", List.of("com.apple.weather"))));
+
+        var events = receive(calendarOnly, Map.of("T", 25L));
+        assertEquals(26, events.responseType());
+        assertFalse(events.confirmed());
+        Map<?, ?> history = (Map<?, ?>) AppleBinaryPropertyList.decode(events.reply());
+        assertEquals(expectedDatabase, history.get("DBU"));
+        assertEquals(2L, history.get("DBS"));
+        assertEquals(List.of(), history.get("AE"));
+
+        // T=27 must reject out-of-range sequence (> 1) and confirm at DBS=1.
+        assertFalse(receive(calendarOnly, Map.of("T", 27L, "DBU", expectedDatabase, "DBS", 0L)).confirmed());
+        assertFalse(receive(calendarOnly, Map.of("T", 27L, "DBU", expectedDatabase, "DBS", 2L)).confirmed());
+        assertFalse(receive(calendarOnly, Map.of("T", 27L, "DBU", full.databaseUuid(), "DBS", 1L)).confirmed());
+        assertTrue(receive(calendarOnly, Map.of("T", 27L, "DBU", expectedDatabase, "DBS", 1L)).confirmed());
+
+        assertThrows(IllegalArgumentException.class, () -> WeatherCompanionCatalog.calendarOnly(null));
+        assertThrows(IllegalArgumentException.class, () -> calendarOnly.receive(null));
+        assertThrows(IllegalArgumentException.class, () -> calendarOnly.receive(new byte[0]));
     }
 }

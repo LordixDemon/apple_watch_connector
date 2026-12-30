@@ -68,9 +68,13 @@ final class ModernIdsAppConduitBridge {
             handleCatalogCommand(pair, epoch, msg.request, cmd, remoteCid);
             return;
         }
-        if (WeatherCompanionCatalog.COMMAND.equals(cmd)) {
+        if (WeatherCompanionCatalog.COMMAND.equals(cmd)
+                || WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND.equals(cmd)) {
             String wireTopic = runner.resolveAppSyncTopic();
-            runner.counterpartCatalog = new WeatherCompanionCatalog(pair);
+            boolean fullCatalog = WeatherCompanionCatalog.COMMAND.equals(cmd);
+            runner.counterpartCatalog = fullCatalog
+                    ? new WeatherCompanionCatalog(pair)
+                    : WeatherCompanionCatalog.calendarOnly(pair);
             byte[] announcement = runner.counterpartCatalog.announce();
             List<AppConduitCatalogSession.OutboundFrame> followUps = List.of();
             try {
@@ -78,7 +82,8 @@ final class ModernIdsAppConduitBridge {
                         runner.activeIdsBridge.sendCounterpartCatalog(wireTopic, announcement, null);
                 String reunionUuid = ModernIdsAppServiceBridge.extractDataSentUuid(sent, wireTopic);
                 runner.outputProcessor.processModernIdsOutput(
-                        sent, remoteCid, "WEATHER COUNTERPART ANNOUNCE");
+                        sent, remoteCid,
+                        fullCatalog ? "WEATHER COUNTERPART ANNOUNCE" : "CALENDAR COUNTERPART ANNOUNCE");
                 runner.flushPendingIdsFrames(remoteCid);
                 AppConduitCatalogSession catalog = runner.ensureAppConduitCatalog(pair, epoch);
                 followUps = catalog.recordExternalReunionSync(reunionUuid, System.currentTimeMillis());
@@ -92,8 +97,10 @@ final class ModernIdsAppConduitBridge {
                     followUp.destroy();
                 }
             }
-        } else {
+        } else if (WeatherCompanionCatalog.DISABLE.equals(cmd)) {
             runner.counterpartCatalog = null;
+        } else {
+            throw new IllegalArgumentException("Unsupported AppSync counterpart command");
         }
         OPERATIONAL_REQUESTS.counterpartConsumed(msg.request);
     }

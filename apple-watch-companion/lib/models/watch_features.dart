@@ -158,6 +158,10 @@ final class WatchFeatures {
     'getContactsStatus' ||
     'setContactsEnabled' ||
     'syncContacts' ||
+    'getCalendarStatus' ||
+    'setCalendarEnabled' ||
+    'syncCalendar' ||
+    'requestCalendarPermission' ||
     'requestContactsPermission' ||
     'getCallHistoryStatus' ||
     'setCallHistoryEnabled' ||

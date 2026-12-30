@@ -105,7 +105,7 @@ Evidence: [345](live-20261005-sync/NOTIFICATION-345-ACTION-CLAIMS-EVIDENCE.md).
 | G05.update | Обновление карточки | I | Revision обновляется, старое действие не применяется |
 | G05.remove | Удаление/dismiss | I | Точный publisherBulletinId в обе стороны, actual Watch tap |
 | G05.icons | Иконки | R | Native ресурс отображается, отсутствующий не заменяется чужим |
-| G05.attachments | Вложения | R | Фото/ресурс/hash/размер/ошибка загрузки |
+| G05.attachments | Вложения | R | Фото/ресурс/hash/размер/ошибка загрузки; Bridge отправляет type-01 gzip resource, attachmentID и file URL; в Companion доступны IMAGE_ATTACHED/IMAGE_DROPPED; видимость на часах подтвердить |
 | G05.per_app | Настройки по приложениям | I | Native settings readback и действие фильтра |
 | G05.sound | Звук | R | Фактический звук и silent policy |
 | G05.haptics | Вибрация | R | Фактическая haptic и silent policy |

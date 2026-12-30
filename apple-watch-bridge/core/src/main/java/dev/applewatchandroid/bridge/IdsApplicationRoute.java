@@ -205,6 +205,8 @@ final class IdsApplicationRoute {
                         topic)
                 || NowPlayingCodec.TOPIC.equals(topic)
                 || NativeAddressBookSyncCodec.TOPIC.equals(topic)
+                || NativeEventKitSyncCodec.TOPIC.equals(topic)
+                || NativeEventKitSyncCodec.MUTATION_TOPIC.equals(topic)
                 || CALL_HISTORY_SYNC_SERVICE.equals(topic)
                 || NativeAutoUnlockEnvelope.TOPIC.equals(topic)
                 || WifiNetworkSyncCodec.TOPIC.equals(topic)

@@ -18,6 +18,7 @@ internal object CompanionBridgeContract {
         "setNotificationRelay", "listNotificationApps", "getNotificationAppIcons", "notificationDiagnostics", "retryPendingNotifications",
         "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
         "getCallsStatus", "setCallsEnabled", "getContactsStatus", "setContactsEnabled", "syncContacts",
+        "getCalendarStatus", "setCalendarEnabled", "syncCalendar",
         "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
         "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
         "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction", "clockAlarmAction",
@@ -283,6 +284,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
         }
         val permissionScope = when (call.method) {
             "requestContactsPermission" -> "contacts"
+            "requestCalendarPermission" -> "calendar"
             "requestCallHistoryPermission" -> "callHistory"
             "requestSmsPermission" -> "sms"
             "requestSmsSendPermission" -> "smsSend"
@@ -358,7 +360,7 @@ internal class CompanionFlutterBridge(private val activity: Activity, engine: Fl
                 return null
             }
         }
-        if (call.method == "setUnlockWatchWhenWorn") {
+        if (call.method == "setUnlockWatchWhenWorn" || call.method == "setCalendarEnabled") {
             val boolValue = CompanionBridgeContract.parseStrictBooleanValueArgument(rawArgs)
             if (boolValue == null) {
                 result.error("INVALID_ARGUMENT", "Missing or non-boolean value", null)

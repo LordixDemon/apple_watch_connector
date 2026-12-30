@@ -17,6 +17,7 @@ import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/widgets/ios_list_tile.dart';
 import 'package:apple_watch_companion/widgets/notification_relay_panel.dart';
+import 'package:apple_watch_companion/widgets/notification_relay_sheets.dart';
 import '../support/fake_bridge_transport.dart';
 import '../support/fake_watch_face_api.dart';
 
@@ -626,6 +627,45 @@ void main() {
           ),
           findsOneWidget,
         );
+      },
+    );
+
+    testWidgets(
+      'NotificationDiagnosticsSheet renders IMAGE_ATTACHED and IMAGE_DROPPED entries',
+      (tester) async {
+        await tester.pumpWidget(
+          CupertinoApp(
+            localizationsDelegates: _delegates,
+            supportedLocales: Strings.supportedLocales,
+            home: CupertinoPageScaffold(
+              child: NotificationDiagnosticsSheet(
+                appLabels: const {'com.example.chat': 'Example Chat'},
+                loadDiagnostics: () async => const NotificationDiagnosticsSnapshot(
+                  entries: [
+                    NotificationDiagnosticEntry(
+                      timestampMs: 1791252995000,
+                      sectionId: 'com.example.chat',
+                      kind: 'IMAGE_ATTACHED',
+                      detailCode: 'pic_jpeg_9k',
+                    ),
+                    NotificationDiagnosticEntry(
+                      timestampMs: 1791253000000,
+                      sectionId: 'com.example.chat',
+                      kind: 'IMAGE_DROPPED',
+                      detailCode: 'pic_icon_failed',
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Image Included'), findsOneWidget);
+        expect(find.text('Image Not Included'), findsOneWidget);
+        expect(find.text('Example Chat · pic_jpeg_9k'), findsOneWidget);
+        expect(find.text('Example Chat · pic_icon_failed'), findsOneWidget);
       },
     );
 

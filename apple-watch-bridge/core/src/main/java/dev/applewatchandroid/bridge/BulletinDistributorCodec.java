@@ -47,6 +47,11 @@ public final class BulletinDistributorCodec {
     public static final int UPDATE_TYPE_ADD = 0;
     public static final int UPDATE_TYPE_MODIFY = 1;
 
+    /** Bulletin image budget shared with the extractor and Watch attachment transfer. */
+    public static final int MAX_IMAGE_BYTES = 65_536;
+    /** Bound for the resource-transfer bplist carrying an image plus transport metadata. */
+    public static final int MAX_IMAGE_RESOURCE_BYTES = 72_000;
+
     public static final int INTERRUPTION_LEVEL_PASSIVE = 0;
     public static final int INTERRUPTION_LEVEL_ACTIVE = 1;
     public static final int INTERRUPTION_LEVEL_TIME_SENSITIVE = 2;
@@ -483,6 +488,7 @@ public final class BulletinDistributorCodec {
         private Double publicationDate;
         private String dismissalId;
         private String threadId;
+        private String attachmentId;
         private boolean suppressDelayForForwardedBulletins;
         private SectionIcon icon;
         private Integer interruptionLevel;
@@ -490,7 +496,7 @@ public final class BulletinDistributorCodec {
         private boolean hasSubordinateIcon;
 
         public Bulletin withImage(byte[] bytes) {
-            if (bytes == null || bytes.length < 8 || bytes.length > 65_536
+            if (bytes == null || bytes.length < 8 || bytes.length > MAX_IMAGE_BYTES
                     || !(bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8
                     || bytes[0] == (byte) 0x89 && bytes[1] == 'P' && bytes[2] == 'N' && bytes[3] == 'G'))
                 throw new IllegalArgumentException("Invalid bulletin image");
@@ -499,6 +505,14 @@ public final class BulletinDistributorCodec {
         }
 
         public byte[] image() { return image == null ? null : image.clone(); }
+
+        public String attachmentId() { return attachmentId; }
+
+        public Bulletin withAttachmentId(String attachmentId) {
+            requireValidAttachmentId(attachmentId);
+            this.attachmentId = attachmentId;
+            return this;
+        }
 
         public Bulletin withTextInputAction(TextInputAction action) {
             this.textInputAction = action;
@@ -709,6 +723,7 @@ public final class BulletinDistributorCodec {
 
             if (dismissalId != null) writeStringField(out, 32, dismissalId);
             if (threadId != null) writeStringField(out, 39, threadId);
+            if (attachmentId != null) writeStringField(out, 40, attachmentId);
             if (replyToken != null) writeStringField(out, 43, replyToken);
             if (suppressDelayForForwardedBulletins) {
                 writeTag(out, 50, WIRE_VARINT);
@@ -750,6 +765,7 @@ public final class BulletinDistributorCodec {
             Double decodedPublicationDate = null;
             String decodedDismissalId = null;
             String decodedThreadId = null;
+            String decodedAttachmentId = null;
             boolean decodedSuppressDelay = false;
             SectionIcon decodedIcon = null;
             Integer decodedInterruptionLevel = null;
@@ -758,90 +774,98 @@ public final class BulletinDistributorCodec {
             TextInputAction decodedReply = null;
             List<SupplementaryAction> decodedActions = new ArrayList<>();
 
-            while (reader.hasRemaining()) {
-                int tag = reader.readTag();
-                int field = tag >>> 3;
-                switch (field) {
-                    case 1 -> bId = reader.readString();
-                    case 2 -> sId = reader.readString();
-                    case 3 -> sDisplayName = reader.readString();
-                    case 4 -> t = reader.readString();
-                    case 5 -> sub = reader.readString();
-                    case 6 -> msg = reader.readString();
-                    case 7 -> {
-                        if ((tag & 7) == WIRE_FIXED64) {
+            try {
+                while (reader.hasRemaining()) {
+                    int tag = reader.readTag();
+                    int field = tag >>> 3;
+                    switch (field) {
+                        case 1 -> bId = reader.readString();
+                        case 2 -> sId = reader.readString();
+                        case 3 -> sDisplayName = reader.readString();
+                        case 4 -> t = reader.readString();
+                        case 5 -> sub = reader.readString();
+                        case 6 -> msg = reader.readString();
+                        case 7 -> {
+                            if ((tag & 7) == WIRE_FIXED64) {
+                                double d = Double.longBitsToDouble(reader.readFixed64());
+                                ts = (long) (d * 1000);
+                            } else {
+                                reader.skipField(tag);
+                            }
+                        }
+                        case 8 -> {
+                            if (image != null) Arrays.fill(image, (byte) 0);
+                            image = reader.readBytes();
+                        }
+                        case 27 -> attachmentType = (int) reader.readVarint();
+                        case 9 -> {
+                            byte[] rawAction = reader.readBytes();
+                            try {
+                                Object parsed = decodeActionSubmessage(rawAction);
+                                if (parsed instanceof TextInputAction reply) decodedReply = reply;
+                                else if (parsed instanceof SupplementaryAction action) decodedActions.add(action);
+                            } finally { Arrays.fill(rawAction, (byte) 0); }
+                        }
+                        case 10 -> decodedFeed = (int) reader.readVarint();
+                        case 12 -> recId = reader.readString();
+                        case 13 -> pubId = reader.readString();
+                        case 15 -> decodedSubtype = (int) reader.readVarint();
+                        case 18 -> {
                             double d = Double.longBitsToDouble(reader.readFixed64());
-                            ts = (long) (d * 1000);
-                        } else {
-                            reader.skipField(tag);
+                            if (!Double.isFinite(d)) throw new IllegalArgumentException("Invalid publicationDate");
+                            decodedPublicationDate = d;
                         }
-                    }
-                    case 8 -> image = reader.readBytes();
-                    case 27 -> attachmentType = (int) reader.readVarint();
-                    case 9 -> {
-                        byte[] rawAction = reader.readBytes();
-                        try {
-                            Object parsed = decodeActionSubmessage(rawAction);
-                            if (parsed instanceof TextInputAction reply) decodedReply = reply;
-                            else if (parsed instanceof SupplementaryAction action) decodedActions.add(action);
-                        } finally { Arrays.fill(rawAction, (byte) 0); }
-                    }
-                    case 10 -> decodedFeed = (int) reader.readVarint();
-                    case 12 -> recId = reader.readString();
-                    case 13 -> pubId = reader.readString();
-                    case 15 -> decodedSubtype = (int) reader.readVarint();
-                    case 18 -> {
-                        double d = Double.longBitsToDouble(reader.readFixed64());
-                        if (!Double.isFinite(d)) throw new IllegalArgumentException("Invalid publicationDate");
-                        decodedPublicationDate = d;
-                    }
-                    case 19 -> sound = reader.readVarint() != 0;
-                    case 24 -> alertType = (int) reader.readVarint();
-                    case 30 -> decodedTurnsOnDisplay = reader.readVarint() != 0;
-                    case 32 -> decodedDismissalId = reader.readString();
-                    case 39 -> decodedThreadId = reader.readString();
-                    case 43 -> repToken = reader.readString();
-                    case 50 -> decodedSuppressDelay = readBoolean(reader);
-                    case 51 -> {
-                        byte[] rawIcon = reader.readBytes();
-                        try { decodedIcon = SectionIcon.decode(rawIcon); }
-                        finally { Arrays.fill(rawIcon, (byte) 0); }
-                    }
-                    case 56 -> {
-                        long level = reader.readVarint();
-                        if (level < INTERRUPTION_LEVEL_PASSIVE || level > INTERRUPTION_LEVEL_CRITICAL) {
-                            throw new IllegalArgumentException("Invalid interruptionLevel");
+                        case 19 -> sound = reader.readVarint() != 0;
+                        case 24 -> alertType = (int) reader.readVarint();
+                        case 30 -> decodedTurnsOnDisplay = reader.readVarint() != 0;
+                        case 32 -> decodedDismissalId = reader.readString();
+                        case 39 -> decodedThreadId = reader.readString();
+                        case 40 -> decodedAttachmentId = reader.readString();
+                        case 43 -> repToken = reader.readString();
+                        case 50 -> decodedSuppressDelay = readBoolean(reader);
+                        case 51 -> {
+                            byte[] rawIcon = reader.readBytes();
+                            try { decodedIcon = SectionIcon.decode(rawIcon); }
+                            finally { Arrays.fill(rawIcon, (byte) 0); }
                         }
-                        decodedInterruptionLevel = (int) level;
+                        case 56 -> {
+                            long level = reader.readVarint();
+                            if (level < INTERRUPTION_LEVEL_PASSIVE || level > INTERRUPTION_LEVEL_CRITICAL) {
+                                throw new IllegalArgumentException("Invalid interruptionLevel");
+                            }
+                            decodedInterruptionLevel = (int) level;
+                        }
+                        case 58 -> {
+                            byte[] rawCtx = reader.readBytes();
+                            try { decodedCommContext = CommunicationContext.decode(rawCtx); }
+                            finally { Arrays.fill(rawCtx, (byte) 0); }
+                        }
+                        case 62 -> decodedHasSubordinateIcon = readBoolean(reader);
+                        default -> reader.skipField(tag);
                     }
-                    case 58 -> {
-                        byte[] rawCtx = reader.readBytes();
-                        try { decodedCommContext = CommunicationContext.decode(rawCtx); }
-                        finally { Arrays.fill(rawCtx, (byte) 0); }
-                    }
-                    case 62 -> decodedHasSubordinateIcon = readBoolean(reader);
-                    default -> reader.skipField(tag);
                 }
+                Bulletin bulletin = new Bulletin(bId, sId, sDisplayName, t, sub, msg, pubId, recId, repToken, sound, alertType, ts)
+                        .withFeed(decodedFeed)
+                        .withSectionSubtype(decodedSubtype)
+                        .withPublicationDate(decodedPublicationDate)
+                        .withDismissalId(decodedDismissalId)
+                        .withThreadId(decodedThreadId)
+                        .withAttachmentId(decodedAttachmentId)
+                        .withSuppressDelayForForwardedBulletins(decodedSuppressDelay)
+                        .withIcon(decodedIcon)
+                        .withInterruptionLevel(decodedInterruptionLevel)
+                        .withCommunicationContext(decodedCommContext)
+                        .withHasSubordinateIcon(decodedHasSubordinateIcon);
+                if (image != null && attachmentType == 1) {
+                    bulletin.withImage(image);
+                }
+                if (decodedTurnsOnDisplay != null) bulletin.withTurnsOnDisplay(decodedTurnsOnDisplay);
+                if (decodedReply != null) bulletin.withTextInputAction(decodedReply);
+                for (SupplementaryAction action : decodedActions) bulletin.addSupplementaryAction(action);
+                return bulletin;
+            } finally {
+                if (image != null) Arrays.fill(image, (byte) 0);
             }
-            Bulletin bulletin = new Bulletin(bId, sId, sDisplayName, t, sub, msg, pubId, recId, repToken, sound, alertType, ts)
-                    .withFeed(decodedFeed)
-                    .withSectionSubtype(decodedSubtype)
-                    .withPublicationDate(decodedPublicationDate)
-                    .withDismissalId(decodedDismissalId)
-                    .withThreadId(decodedThreadId)
-                    .withSuppressDelayForForwardedBulletins(decodedSuppressDelay)
-                    .withIcon(decodedIcon)
-                    .withInterruptionLevel(decodedInterruptionLevel)
-                    .withCommunicationContext(decodedCommContext)
-                    .withHasSubordinateIcon(decodedHasSubordinateIcon);
-            if (image != null) {
-                try { if (attachmentType == 1) bulletin.withImage(image); }
-                finally { Arrays.fill(image, (byte) 0); }
-            }
-            if (decodedTurnsOnDisplay != null) bulletin.withTurnsOnDisplay(decodedTurnsOnDisplay);
-            if (decodedReply != null) bulletin.withTextInputAction(decodedReply);
-            for (SupplementaryAction action : decodedActions) bulletin.addSupplementaryAction(action);
-            return bulletin;
         }
 
         private static Object decodeActionSubmessage(byte[] data) {
@@ -895,56 +919,166 @@ public final class BulletinDistributorCodec {
     /** Apply today's setting to a locally generated bulletin queued before images were disabled. */
     static byte[] withoutImage(byte[] payload) {
         BulletinRequest request = BulletinRequest.decode(payload);
-        if (request.bulletin == null || request.bulletin.image == null) return payload;
-        Arrays.fill(request.bulletin.image, (byte) 0);
-        request.bulletin.image = null;
-        return request.encode();
+        if (request.bulletin == null) return payload;
+        boolean changed = false;
+        if (request.bulletin.image != null) {
+            Arrays.fill(request.bulletin.image, (byte) 0);
+            request.bulletin.image = null;
+            changed = true;
+        }
+        if (request.bulletin.attachmentId != null) {
+            request.bulletin.attachmentId = null;
+            changed = true;
+        }
+        return changed ? request.encode() : payload;
+    }
+
+    /**
+     * Resource transfer wire shape used for bulletin attachments. Verified watchOS receivers set
+     * {@code resumeResourceTransfers = YES}, strip the leading 0x01 marker, then decompress the
+     * bplist header before locating the attachment file.
+     */
+    enum ImageTransferMode {
+        /** Native modern framing: marker 0x01 followed by a gzip-compressed bplist header. */
+        TYPE01_GZIP,
+        /** Legacy raw bplist header with a big-endian 64-bit offset prefix on the first chunk. */
+        LEGACY_BPLIST
     }
 
     /** Inline bytes are durable IPC storage; modern Watch rendering needs an IDS file first. */
     static ImageTransfer prepareImageTransfer(byte[] request, BulletinTransportSession session, boolean resumable) {
+        return prepareImageTransfer(
+                request,
+                session,
+                resumable ? ImageTransferMode.TYPE01_GZIP : ImageTransferMode.LEGACY_BPLIST);
+    }
+
+    static ImageTransfer prepareImageTransfer(
+            byte[] request,
+            BulletinTransportSession session,
+            ImageTransferMode mode) {
+        if (mode == null) throw new IllegalArgumentException("Missing image transfer mode");
         Reader reader = new Reader(request);
         byte[] bulletinBytes = null;
-        while (reader.hasRemaining()) {
-            int tag = reader.readTag();
-            if (tag >>> 3 == 1) {
-                if (bulletinBytes != null) throw new IllegalArgumentException("Duplicate bulletin");
-                bulletinBytes = reader.readBytes();
-            } else reader.skipField(tag);
-        }
-        if (bulletinBytes == null) return null;
-        byte[] image = null, chunk = null, changed = null;
+        Bulletin bulletin = null;
+        byte[] image = null, chunk = null, changed = null, identified = null, resource = null, finalRequest = null;
+        Map<String, Object> previewMetadata = null;
+        boolean success = false;
         try {
-            Bulletin bulletin = Bulletin.decode(bulletinBytes);
+            while (reader.hasRemaining()) {
+                int tag = reader.readTag();
+                if (tag >>> 3 == 1) {
+                    if (bulletinBytes != null) throw new IllegalArgumentException("Duplicate bulletin");
+                    bulletinBytes = reader.readBytes();
+                } else reader.skipField(tag);
+            }
+            if (bulletinBytes == null) return null;
+            bulletin = Bulletin.decode(bulletinBytes);
             image = bulletin.image();
             if (image == null) return null;
-            String path = "/tmp/" + UUID.nameUUIDFromBytes(bulletin.bulletinId.getBytes(StandardCharsets.UTF_8))
-                    + (image[0] == (byte) 0x89 ? ".png" : ".jpg");
-            // iOS17 attachmentKey:nil = sectionID--publisherMatchID. Type1 is attachment file.
-            chunk = resumable ? image.clone() : ByteBuffer.allocate(8 + image.length).putLong(0).put(image).array();
-            byte[] header = AppleBinaryPropertyList.encode(Map.of(
-                    "ids-message-resource-transfer-total-bytes", image.length,
-                    "ids-message-resource-transfer-url", path,
-                    "ids-message-resource-transfer-data", chunk,
-                    "ids-message-resource-transfer-expiry-date", (System.currentTimeMillis() + 60_000) / 1000.0 - 978307200.0,
-                    "ids-message-resource-transfer-metadata", session.fileMetadata(Map.of("BLTFileURLType", 1,
-                            "BLTFileURLKey", bulletin.sectionId + "--" + bulletin.publisherBulletinId))));
-            byte[] resource = header;
-            if (resumable) {
-                // Watch10's observed JW first frame: marker1 + gzip(header), raw initial data.
-                var compressed = new ByteArrayOutputStream(); compressed.write(1);
-                try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) { gzip.write(header); }
-                catch (java.io.IOException failed) { throw new IllegalStateException(failed); }
-                finally { Arrays.fill(header, (byte) 0); }
-                resource = compressed.toByteArray();
+            String attachmentId = bulletin.attachmentId();
+            requireValidAttachmentId(attachmentId);
+            if (attachmentId == null || attachmentId.isEmpty()) {
+                attachmentId = UUID.nameUUIDFromBytes(
+                                ("attachment:" + bulletin.bulletinId).getBytes(StandardCharsets.UTF_8))
+                        .toString()
+                        .toUpperCase(java.util.Locale.ROOT);
             }
-            changed = replaceBytesField(bulletinBytes, 8, 33, ("file://" + path).getBytes(StandardCharsets.UTF_8));
-            return new ImageTransfer(replaceBytesField(request, 1, 1, changed), resource);
+            String path = "/tmp/" + attachmentId + (image[0] == (byte) 0x89 ? ".png" : ".jpg");
+            // iOS17 attachmentKey:nil = sectionID--publisherMatchID. Type1 is attachment file.
+            boolean resumable = mode == ImageTransferMode.TYPE01_GZIP;
+            chunk = resumable ? image.clone() : ByteBuffer.allocate(8 + image.length).putLong(0).put(image).array();
+            Map<String, Object> urlMetadata = Map.of(
+                    "BLTFileURLType", 1,
+                    "BLTFileURLKey", bulletin.sectionId + "--" + bulletin.publisherBulletinId);
+
+            // Encode once from a non-consuming preview and advance the shared Bulletin sequence
+            // only after validation and ImageTransfer construction succeed.
+            previewMetadata = session.previewFileMetadata(urlMetadata);
+            resource = encodeImageResource(image.length, path, chunk, previewMetadata, resumable);
+            if (resource.length > MAX_IMAGE_RESOURCE_BYTES) {
+                throw new IllegalArgumentException("Bulletin image resource exceeds limit");
+            }
+            changed = replaceBytesField(
+                    bulletinBytes,
+                    8,
+                    33,
+                    ("file://" + path).getBytes(StandardCharsets.UTF_8));
+            identified = replaceBytesField(
+                    changed,
+                    40,
+                    40,
+                    attachmentId.getBytes(StandardCharsets.UTF_8));
+            finalRequest = replaceBytesField(request, 1, 1, identified);
+            ImageTransfer transfer = new ImageTransfer(finalRequest, resource, mode);
+            session.advanceFileMetadataSequence();
+            success = true;
+            return transfer;
         } finally {
-            Arrays.fill(bulletinBytes, (byte) 0);
+            if (bulletinBytes != null) Arrays.fill(bulletinBytes, (byte) 0);
+            if (bulletin != null && bulletin.image != null) {
+                Arrays.fill(bulletin.image, (byte) 0);
+                bulletin.image = null;
+            }
             if (image != null) Arrays.fill(image, (byte) 0);
             if (chunk != null) Arrays.fill(chunk, (byte) 0);
             if (changed != null) Arrays.fill(changed, (byte) 0);
+            if (identified != null) Arrays.fill(identified, (byte) 0);
+            if (previewMetadata != null && previewMetadata.get("t") instanceof byte[] t) {
+                Arrays.fill(t, (byte) 0);
+            }
+            if (!success) {
+                if (resource != null) Arrays.fill(resource, (byte) 0);
+                if (finalRequest != null) Arrays.fill(finalRequest, (byte) 0);
+            }
+        }
+    }
+
+    private static byte[] encodeImageResource(
+            int imageLength,
+            String path,
+            byte[] chunk,
+            Map<String, Object> metadata,
+            boolean resumable) {
+        byte[] header = AppleBinaryPropertyList.encode(Map.of(
+                "ids-message-resource-transfer-total-bytes", imageLength,
+                "ids-message-resource-transfer-url", path,
+                "ids-message-resource-transfer-data", chunk,
+                "ids-message-resource-transfer-expiry-date",
+                (System.currentTimeMillis() + 60_000) / 1000.0 - 978307200.0,
+                "ids-message-resource-transfer-metadata", metadata));
+        if (!resumable) {
+            return header;
+        }
+        try {
+            var compressed = new ByteArrayOutputStream();
+            compressed.write(1);
+            try (var gzip = new java.util.zip.GZIPOutputStream(compressed)) {
+                gzip.write(header);
+            }
+            return compressed.toByteArray();
+        } catch (java.io.IOException failed) {
+            throw new IllegalStateException(failed);
+        } finally {
+            Arrays.fill(header, (byte) 0);
+        }
+    }
+
+    private static void requireValidAttachmentId(String attachmentId) {
+        if (attachmentId == null) return;
+        if (attachmentId.isEmpty() || attachmentId.length() > 128
+                || attachmentId.contains("..") || attachmentId.endsWith(".")) {
+            throw new IllegalArgumentException("Invalid bulletin attachment ID");
+        }
+        for (int i = 0; i < attachmentId.length(); i++) {
+            char c = attachmentId.charAt(i);
+            boolean valid = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '.' || c == '_' || c == '-';
+            if (!valid) {
+                throw new IllegalArgumentException("Invalid bulletin attachment ID");
+            }
         }
     }
 
@@ -961,7 +1095,8 @@ public final class BulletinDistributorCodec {
         return out.toByteArray();
     }
 
-    record ImageTransfer(byte[] request, byte[] resource) implements AutoCloseable {
+    record ImageTransfer(byte[] request, byte[] resource, ImageTransferMode mode) implements AutoCloseable {
+        boolean compressed() { return mode == ImageTransferMode.TYPE01_GZIP; }
         @Override public void close() { Arrays.fill(request, (byte) 0); Arrays.fill(resource, (byte) 0); }
     }
 
@@ -1010,7 +1145,11 @@ public final class BulletinDistributorCodec {
                 int tag = reader.readTag();
                 int field = tag >>> 3;
                 switch (field) {
-                    case 1 -> b = Bulletin.decode(reader.readBytes());
+                    case 1 -> {
+                        byte[] bulletinBytes = reader.readBytes();
+                        try { b = Bulletin.decode(bulletinBytes); }
+                        finally { Arrays.fill(bulletinBytes, (byte) 0); }
+                    }
                     case 2 -> sirens = reader.readVarint() != 0;
                     case 3 -> {
                         if ((tag & 7) == WIRE_FIXED64) {

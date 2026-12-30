@@ -498,6 +498,13 @@ final class IdsModernApplicationSender {
                 IdsSocketPairCodec.COMMAND_DATA, true);
     }
 
+    /** CompanionSync start/batch/end request for EventKitSync; waits for peer reply. */
+    IdsModernSessionCoordinator.Output sendEventKitSyncRequest(byte[] payload) {
+        EventKitSyncProtocol.validateRequest(payload);
+        return sendApplicationData(NativeEventKitSyncCodec.TOPIC, payload,
+                IdsSocketPairCodec.COMMAND_DATA, true);
+    }
+
     /**
      * One-way data reply correlated to the Watch message UUID.
      * Flags stay clear of {@code EXPECTS_PEER_RESPONSE}: this is the response.
@@ -669,6 +676,11 @@ final class IdsModernApplicationSender {
 
     IdsModernSessionCoordinator.Output sendApplicationData(IdsApplicationRoute route, byte[] payload,
             int command, boolean requestReply, java.util.UUID healthMessage) {
+        return sendApplicationData(route, payload, command, requestReply, healthMessage, false);
+    }
+
+    IdsModernSessionCoordinator.Output sendApplicationData(IdsApplicationRoute route, byte[] payload,
+            int command, boolean requestReply, java.util.UUID healthMessage, boolean compressedPayload) {
         String topic = route.topic;
         coord.requireUsable();
         coord.requireControlReady();
@@ -690,13 +702,13 @@ final class IdsModernApplicationSender {
         IdsSocketPairCodec.DataMessage envelope = new IdsSocketPairCodec.DataMessage(
                 command, metadata.sequence, mapped.streamId,
                 metadata.flagsWithoutTopic | (mapped.includeTopic ? IdsSocketPairCodec.FLAG_HAS_TOPIC : 0)
-                        | (command == IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER && payload[0] == 1
-                                ? IdsSocketPairCodec.FLAG_COMPRESSED : 0),
+                        | (compressedPayload ? IdsSocketPairCodec.FLAG_COMPRESSED : 0),
                 metadata.peerResponseIdentifier, metadata.messageUuid, mapped.wireTopic(), payload, null);
         byte[] frame = null;
         IdsModernSessionCoordinator.OutputBuilder output = new IdsModernSessionCoordinator.OutputBuilder();
         try {
             frame = IdsSocketPairCodec.encodeData(envelope);
+            coord.observeOutgoingFrame("data", topic, command, false, frame);
             coord.dataChannelEngine.sendSocketPairFrame(state, frame, null, output);
             output.events.add(IdsModernSessionCoordinator.SessionEvent.data(IdsModernSessionCoordinator.EventType.DATA_SENT,
                     state.connection != null ? state.connection.connectionId : 0,

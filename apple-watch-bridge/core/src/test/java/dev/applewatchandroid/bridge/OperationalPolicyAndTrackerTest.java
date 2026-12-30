@@ -340,6 +340,68 @@ public final class OperationalPolicyAndTrackerTest {
     }
 
     @Test
+    public void completeMarksMultiFrameRequestTerminalWithoutExtraReceipt() {
+        UUID epoch = tracker.newEpoch();
+        var request = request(epoch, 60_000);
+        assertTrue(tracker.accept(request, 0, () -> true));
+        tracker.idsQueued(request, NativeEventKitSyncCodec.TOPIC, "eventkit-message", EventKitSyncProtocol.START);
+        tracker.appAck(NativeEventKitSyncCodec.TOPIC, "eventkit-message", 1);
+        int count = receipts.size();
+        assertTrue(tracker.complete(request.id(), epoch, BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED));
+        assertFalse(tracker.complete(request.id(), epoch, BridgeCommandCodec.Stage.FAILED));
+        assertEquals(count, receipts.size());
+        tracker.expire(60_001);
+        assertEquals(count, receipts.size());
+        assertFalse(tracker.canSend(request, 60_001));
+        assertFalse(tracker.isPending(request, 60_001));
+    }
+
+    @Test
+    public void completeCannotOverwriteExpiredTerminalReceipt() {
+        UUID epoch = tracker.newEpoch();
+        var request = request(epoch, 60_000);
+        assertTrue(tracker.accept(request, 0, () -> true));
+        tracker.idsQueued(request, NativeEventKitSyncCodec.TOPIC, "eventkit-message", EventKitSyncProtocol.START);
+        tracker.expire(60_001);
+        assertEquals(BridgeCommandCodec.Stage.UNKNOWN, lastStage());
+        int count = receipts.size();
+        assertFalse(tracker.complete(request.id(), epoch, BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED));
+        assertEquals(count, receipts.size());
+        assertEquals(BridgeCommandCodec.Stage.UNKNOWN, receipts.get(receipts.size() - 1).stage());
+    }
+
+    @Test
+    public void calendarRequestGetsExtendedBoundedDeadline() {
+        UUID epoch = tracker.newEpoch();
+        var snapshot = new EventKitCalendarCommand.Snapshot(List.of(), List.of());
+        var calendar = new BridgeCommandCodec.Request(UUID.randomUUID(), epoch,
+                EventKitCalendarCommand.REQUEST_TIMEOUT_MS, EventKitCalendarCommand.command(snapshot));
+        assertTrue(tracker.accept(calendar, 0, () -> true));
+        assertTrue(tracker.isPending(calendar, EventKitCalendarCommand.REQUEST_TIMEOUT_MS - 1));
+        var tooLong = new BridgeCommandCodec.Request(UUID.randomUUID(), epoch,
+                EventKitCalendarCommand.REQUEST_TIMEOUT_MS + 1, EventKitCalendarCommand.command(snapshot));
+        assertFalse(tracker.accept(tooLong, 0, () -> true));
+    }
+
+    @Test
+    public void calendarOnlyCompanionCommandIsAllowedAndConsumedByTracker() {
+        assertTrue(OperationalCommandPolicy.isAllowed(WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND));
+        assertTrue(OperationalCommandPolicy.isAllowed(WeatherCompanionCatalog.COMMAND));
+        assertTrue(OperationalCommandPolicy.isAllowed(WeatherCompanionCatalog.DISABLE));
+
+        UUID epoch = tracker.newEpoch();
+        var calendarCompanion = new BridgeCommandCodec.Request(
+                UUID.randomUUID(), epoch, 60_000, WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND);
+        assertTrue(tracker.accept(calendarCompanion, 0, () -> true));
+        assertEquals(BridgeCommandCodec.Stage.HAL_ACCEPTED, lastStage());
+        tracker.counterpartConsumed(calendarCompanion);
+        assertEquals(BridgeCommandCodec.Stage.HAL_CONSUMED, lastStage());
+
+        var other = request(epoch, 60_000);
+        assertThrows(IllegalArgumentException.class, () -> tracker.counterpartConsumed(other));
+    }
+
+    @Test
     public void duplicateIdsDoNotEnqueueOrResendIncludingAfterAck() {
         var request = request(tracker.newEpoch(), 60_000);
         AtomicInteger offers = new AtomicInteger();

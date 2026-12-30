@@ -33,10 +33,11 @@ public final class IdsModernSessionCoordinatorTest {
             byte[] request = BridgeIpcDispatcher.getInstance().createBulletinPayload("Picture", null, "Body",
                     "com.example.photos", "Photos", true, true, 0, "publisher", "record", "reply", "action", List.of(), image);
             try (var media = BulletinDistributorCodec.prepareImageTransfer(request, new BulletinTransportSession(), true);
-                 var sent = phone.coordinator.sendBulletinImageResource(media.resource());
+                 var sent = phone.coordinator.sendBulletinImageResource(media.resource(), media.compressed());
                  var received = pump(phone, watch, sent)) {
                 var resource = sent.events().stream().filter(e -> e.type == IdsModernSessionCoordinator.EventType.DATA_SENT).findFirst().orElseThrow();
                 assertEquals(IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER, resource.command);
+                assertTrue((resource.flags & IdsSocketPairCodec.FLAG_COMPRESSED) != 0);
                 assertEquals(1, received.count("watch", IdsModernSessionCoordinator.EventType.APP_ACK_SENT));
                 assertEquals(1, received.count("phone", IdsModernSessionCoordinator.EventType.APP_ACK_RECEIVED));
                 assertTrue(received.sawDataClass(OrdinaryIkeAuth.DataClass.CLASS_C));
@@ -53,6 +54,30 @@ public final class IdsModernSessionCoordinatorTest {
                 }
             }
         } finally { PairedSyncResourceStore.setDirectoryForTesting(null); }
+    }
+
+    @Test public void compressedBulletinImageResourceRequiresType01GzipFraming() throws Exception {
+        byte[] image = new byte[128];
+        image[0] = (byte) 0xff;
+        image[1] = (byte) 0xd8;
+        byte[] request = BridgeIpcDispatcher.getInstance().createBulletinPayload("Picture", null, "Body",
+                "com.example.photos", "Photos", true, true, 0, "publisher", "record", "reply", "action", List.of(), image);
+        try (ModernSide phone = phone();
+             var compressed = BulletinDistributorCodec.prepareImageTransfer(
+                     request, new BulletinTransportSession(), true);
+             var uncompressed = BulletinDistributorCodec.prepareImageTransfer(
+                     request, new BulletinTransportSession(), false)) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> phone.coordinator.sendBulletinImageResource(new byte[]{1, 2, 3}, true));
+            assertThrows(IllegalArgumentException.class,
+                    () -> phone.coordinator.sendBulletinImageResource(new byte[]{0x01, 0x1f, 0x00}, true));
+            assertThrows(IllegalArgumentException.class,
+                    () -> phone.coordinator.sendBulletinImageResource(compressed.resource(), false));
+            assertThrows(IllegalArgumentException.class,
+                    () -> phone.coordinator.sendBulletinImageResource(uncompressed.resource(), true));
+        } finally {
+            wipe(request);
+        }
     }
 
     @Test public void bulletinSettingsAliasedAppAckRecoversExactSettingsTopic() throws Exception {

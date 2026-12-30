@@ -3054,6 +3054,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get notificationDiagSnoozed => 'Snoozed on Watch';
 
   @override
+  String get notificationDiagImageAttached => 'Image Included';
+
+  @override
+  String get notificationDiagImageDropped => 'Image Not Included';
+
+  @override
   String get companionServicesSection => 'Media & Services';
 
   @override

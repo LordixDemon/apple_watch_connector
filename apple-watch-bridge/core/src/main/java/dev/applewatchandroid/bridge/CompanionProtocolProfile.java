@@ -40,7 +40,7 @@ enum CompanionProtocolProfile {
         throw new IllegalArgumentException("No verified companion protocol profile for the observed Watch version");
     }
     boolean accepts(int peer) { return peer >= minimum && peer <= maximum; }
-    /** watchOS 6-10 / Strategy 3 peers (max 13..22) use resumable bulletin image transfers and may alias acks. */
+    /** watchOS 6-10 / Strategy 3 peers (max 13..22) may alias bulletin session acknowledgements. */
     boolean usesCompatibility21Bulletins() { return this == IOS_LEGACY_S3 || this == IOS_LEGACY_S3_PRE_8; }
     boolean supportsDirectMsgInfo() { return this != IOS_LEGACY_S3_PRE_8; }
     IdsControlChannelCodec.HelloMessage hello(UUID instance, UUID device, boolean direct) {

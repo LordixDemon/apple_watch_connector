@@ -553,12 +553,26 @@ final class IdsModernSessionCoordinator
     synchronized Output sendHealthSyncRequest(byte[] encrypted, java.util.UUID message) { return appSender.sendHealthSyncRequest(encrypted, message); }
     synchronized Output sendClockFaceCollectionRequest(byte[] payload) { return appSender.sendClockFaceCollectionRequest(payload); }
     synchronized Output sendClockFaceDeltaRequest(byte[] payload) { return appSender.sendClockFaceDeltaRequest(payload); }
+    synchronized Output sendEventKitSyncRequest(byte[] payload) { return appSender.sendEventKitSyncRequest(payload); }
     synchronized Output sendApplicationDataResponse(String topic, byte[] payload, String outgoingResponseIdentifier) { return appSender.sendApplicationDataResponse(topic, payload, outgoingResponseIdentifier); }
+    private static boolean isType01Gzip(byte[] payload) {
+        return payload != null && payload.length >= 3
+                && payload[0] == (byte) 0x01 && payload[1] == (byte) 0x1f && payload[2] == (byte) 0x8b;
+    }
+
     synchronized Output sendBulletinImageResource(byte[] payload) {
-        if (payload == null || payload.length == 0 || payload.length > 70_000)
+        return sendBulletinImageResource(payload, isType01Gzip(payload));
+    }
+
+    synchronized Output sendBulletinImageResource(byte[] payload, boolean compressed) {
+        if (payload == null || payload.length == 0
+                || payload.length > BulletinDistributorCodec.MAX_IMAGE_RESOURCE_BYTES)
             throw new IllegalArgumentException("Invalid bulletin resource");
-        return appSender.sendApplicationData(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE,
-                payload, IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER);
+        if (compressed != isType01Gzip(payload))
+            throw new IllegalArgumentException("Bulletin resource compression flag mismatches framing");
+        return appSender.sendApplicationData(
+                IdsApplicationRoute.forTopic(IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE),
+                payload, IdsSocketPairCodec.COMMAND_RESOURCE_TRANSFER, false, null, compressed);
     }
 
     synchronized Output sendCounterpartCatalog(byte[] payload, String responseTo) {

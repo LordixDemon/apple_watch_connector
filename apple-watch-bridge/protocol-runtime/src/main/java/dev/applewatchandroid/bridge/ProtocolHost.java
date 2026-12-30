@@ -300,6 +300,10 @@ class ProtocolHost {
                 topic = IdsApplicationRoute.CLOCKFACE_SYNC_SERVICE;
                 type = ClockFaceSyncHeaderCodec.FULL_REQUEST;
                 payload = new byte[0]; // Identity/counter/time reserved on HAL send thread.
+            } else if (EventKitCalendarCommand.isCommand(command)) {
+                topic = NativeEventKitSyncCodec.TOPIC;
+                type = EventKitSyncProtocol.START;
+                payload = new byte[0]; // Calendar changes/session header are generated on the HAL send thread.
             } else if (command.equals(WifiNetworkSyncCodec.COMMAND)) {
                 topic = WifiNetworkSyncCodec.TOPIC;
                 type = -1;
@@ -336,7 +340,9 @@ class ProtocolHost {
                 type = 0;
                 payload = NowPlayingCodec.commandPayload(command, command.startsWith(NowPlayingCodec.SNAPSHOT)
                         ? NowPlayingCodec.SNAPSHOT : NowPlayingCodec.RESULT);
-            } else if (WeatherCompanionCatalog.COMMAND.equals(command) || WeatherCompanionCatalog.DISABLE.equals(command)) {
+            } else if (WeatherCompanionCatalog.COMMAND.equals(command)
+                    || WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND.equals(command)
+                    || WeatherCompanionCatalog.DISABLE.equals(command)) {
                 topic = AppSyncConduitCodec.TOPIC;
                 type = 0;
                 payload = new byte[0];
@@ -443,7 +449,9 @@ class ProtocolHost {
                     || SoftwareUpdateSession.allows(command)
                     || WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE.equals(command)
                     || WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL.equals(command)
-                    || command.equals(WifiNetworkSyncCodec.COMMAND) || ClockFaceDeltaCommand.matches(command), request);
+                    || command.equals(WifiNetworkSyncCodec.COMMAND)
+                    || EventKitCalendarCommand.isCommand(command)
+                    || ClockFaceDeltaCommand.matches(command), request);
             OutboundAppMessage outgoing = message;
             boolean accepted = OPERATIONAL_REQUESTS.accept(request, BridgeClock.elapsedRealtime(),
                     () -> offerOutbound(queue, outgoing));

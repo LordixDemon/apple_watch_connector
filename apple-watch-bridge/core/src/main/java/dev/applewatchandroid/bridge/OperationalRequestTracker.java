@@ -68,7 +68,9 @@ final class OperationalRequestTracker {
         if (!request.epoch().equals(epoch) || now >= request.deadlineMs()) {
             output.accept(new BridgeCommandCodec.Status(request.id(), request.epoch(), EXPIRED)); return false;
         }
-        if (request.deadlineMs() - now > TIMEOUT_MS) {
+        long maxTimeout = EventKitCalendarCommand.isCommand(request.command())
+                ? EventKitCalendarCommand.REQUEST_TIMEOUT_MS : TIMEOUT_MS;
+        if (request.deadlineMs() - now > maxTimeout) {
             output.accept(new BridgeCommandCodec.Status(request.id(), request.epoch(), REJECTED)); return false;
         }
         Entry existing = entries.get(request.id());
@@ -325,7 +327,9 @@ final class OperationalRequestTracker {
         return request.command().startsWith(NowPlayingCodec.SNAPSHOT) || request.command().startsWith(NowPlayingCodec.RESULT);
     }
     synchronized void counterpartConsumed(BridgeCommandCodec.Request request) {
-        if (!WeatherCompanionCatalog.COMMAND.equals(request.command()) && !WeatherCompanionCatalog.DISABLE.equals(request.command()))
+        if (!WeatherCompanionCatalog.COMMAND.equals(request.command())
+                && !WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND.equals(request.command())
+                && !WeatherCompanionCatalog.DISABLE.equals(request.command()))
             throw new IllegalArgumentException("Not a local service command");
         Entry entry = entries.get(request.id());
         if (entry != null && request.epoch().equals(epoch) && entry.stage == HAL_ACCEPTED) emit(entry, HAL_CONSUMED);
@@ -339,6 +343,24 @@ final class OperationalRequestTracker {
     synchronized void failed(BridgeCommandCodec.Request request) {
         Entry entry = entries.get(request.id());
         if (entry != null && entry.pending()) emit(entry, entry.stage == HAL_ACCEPTED ? FAILED : UNKNOWN);
+    }
+    /** Marks a pending long multi-frame operation terminal before publishing its final status. */
+    synchronized boolean complete(UUID requestId, UUID requestEpoch, BridgeCommandCodec.Stage stage) {
+        if (requestId == null || requestEpoch == null || stage == null || this.epoch == null) return false;
+        Entry entry = entries.get(requestId);
+        if (entry == null || !entry.epoch.equals(this.epoch) || !entry.epoch.equals(requestEpoch)
+                || !entry.pending()) {
+            return false;
+        }
+        entry.stage = stage;
+        return true;
+    }
+    /** Returns true while the tracked request is still active, expiring overdue entries first. */
+    synchronized boolean isPending(BridgeCommandCodec.Request request, long now) {
+        if (request == null || this.epoch == null || !request.epoch().equals(this.epoch)) return false;
+        expire(now);
+        Entry entry = entries.get(request.id());
+        return entry != null && entry.epoch.equals(this.epoch) && entry.pending();
     }
     synchronized void expire(long now) {
         for (Entry entry : entries.values()) {

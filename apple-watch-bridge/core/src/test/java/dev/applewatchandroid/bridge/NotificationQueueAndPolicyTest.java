@@ -333,15 +333,17 @@ public final class NotificationQueueAndPolicyTest {
         for (NotificationDeliveryDiagnostics.EventKind kind : NotificationDeliveryDiagnostics.EventKind.values()) {
             diag.record(10_000L + i++, "com.whatsapp", kind, "ok");
         }
-        assertEquals(11, diag.size());
+        assertEquals(NotificationDeliveryDiagnostics.EventKind.values().length, diag.size());
         List<NotificationDeliveryDiagnostics.Entry> entries = diag.snapshot();
-        assertEquals(11, entries.size());
+        assertEquals(NotificationDeliveryDiagnostics.EventKind.values().length, entries.size());
         assertEquals(NotificationDeliveryDiagnostics.EventKind.QUEUED, entries.get(0).kind());
         assertEquals(NotificationDeliveryDiagnostics.EventKind.SNOOZED_FROM_WATCH, entries.get(10).kind());
+        assertEquals(NotificationDeliveryDiagnostics.EventKind.IMAGE_ATTACHED, entries.get(11).kind());
+        assertEquals(NotificationDeliveryDiagnostics.EventKind.IMAGE_DROPPED, entries.get(12).kind());
 
         // Negative timestamp clamps to 0.
         diag.record(-42L, "com.whatsapp", NotificationDeliveryDiagnostics.EventKind.APP_ACK, "ok");
-        assertEquals(0L, diag.snapshot().get(11).timestampMs());
+        assertEquals(0L, diag.snapshot().get(entries.size()).timestampMs());
 
         // Null EventKind and invalid capacities fail closed.
         assertThrows(IllegalArgumentException.class,

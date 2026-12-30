@@ -308,6 +308,21 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     reply(message.replyTo, RESPONSE, result);
                     return;
                 }
+                if ("getCalendarStatus".equals(method) || "setCalendarEnabled".equals(method)
+                        || "syncCalendar".equals(method)) {
+                    if ("setCalendarEnabled".equals(method)) {
+                        AndroidCalendarSync.enabled(this, data.getBoolean("value", false));
+                        OperationalWatchService.refreshCounterparts();
+                        OperationalWatchService.refreshCalendar();
+                    } else if ("syncCalendar".equals(method)) {
+                        OperationalWatchService.syncCalendar();
+                    }
+                    Bundle result = AndroidCalendarSync.status(this);
+                    result.putString("featureStatus", result.getString("status"));
+                    result.putAll(response(requestId, "OK"));
+                    reply(message.replyTo, RESPONSE, result);
+                    return;
+                }
                 if ("getCallHistoryStatus".equals(method) || "setCallHistoryEnabled".equals(method)
                         || "syncCallHistory".equals(method)) {
                     if ("setCallHistoryEnabled".equals(method)) AndroidCallHistorySync.enabled(this, data.getBoolean("value", false));

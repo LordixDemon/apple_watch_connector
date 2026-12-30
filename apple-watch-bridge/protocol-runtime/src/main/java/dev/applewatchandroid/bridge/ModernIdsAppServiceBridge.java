@@ -19,7 +19,7 @@ final class ModernIdsAppServiceBridge {
     private final ModernIdsWatchAccountSyncBridge watchAccountSync;
     private final ModernIdsWalletBridge wallet;
 
-    /** WatchOS 10 peers (max <= 21) use resumable image transfers and may alias session replies. */
+    /** WatchOS 10 peers (max <= 21) may alias bulletin session replies. */
     boolean usesCompatibility21Bulletins() {
         Integer observed = runner.activeIdsBridge != null
                 ? runner.activeIdsBridge.observedPeerMaxPairingVersion()
@@ -136,6 +136,7 @@ final class ModernIdsAppServiceBridge {
         runner.callRelay.poll(remoteCid);
         drainPhonePingReplies(remoteCid);
         advanceClockFaceDelta(remoteCid);
+        advanceEventKitSync(remoteCid);
         drainPendingFaceSelect(remoteCid);
         if (runner.activeIdsBridge == null
                 || (session.priorityOutboundAppMessages.isEmpty() && session.outboundAppMessages.isEmpty())) {
@@ -253,6 +254,10 @@ final class ModernIdsAppServiceBridge {
                     beginClockFaceDelta(msg.request, remoteCid);
                     continue;
                 }
+                if (msg.request != null && EventKitCalendarCommand.isCommand(msg.request.command())) {
+                    beginEventKitCalendarSync(msg.request, remoteCid);
+                    continue;
+                }
                 if ((NativeAutoUnlockWire.topic(msg.topic) || NativePairedUnlockAction.TOPIC.equals(msg.topic))
                         && (msg.request == null
                                 || !runner.operationalSnapshotPublished || !session.watchUnlock.encrypted()
@@ -345,9 +350,14 @@ final class ModernIdsAppServiceBridge {
                 if (!msg.dataFrame && IdsApplicationRoute.BULLETIN_DISTRIBUTOR_SERVICE.equals(msg.topic)) {
                     try (var image = msg.protobufType == BulletinDistributorCodec.TYPE_ADD_BULLETIN
                             ? BulletinDistributorCodec.prepareImageTransfer(msg.payload, runner.bulletinTransport,
-                                    usesCompatibility21Bulletins()) : null) {
+                                    BulletinDistributorCodec.ImageTransferMode.TYPE01_GZIP) : null) {
                         if (image != null) {
-                            runner.outputProcessor.processModernIdsOutput(runner.activeIdsBridge.sendBulletinImageResource(image.resource()),
+                            log("BULLETIN IMAGE TRANSFER: mode=type01_gzip resourceBytes="
+                                    + image.resource().length + " compressed=" + image.compressed()
+                                    + "; bytes logged=false.");
+                            runner.outputProcessor.processModernIdsOutput(
+                                    runner.activeIdsBridge.sendBulletinImageResource(
+                                            image.resource(), image.compressed()),
                                     remoteCid, "BULLETIN IMAGE RESOURCE TX");
                             runner.flushPendingIdsFrames(remoteCid);
                         }
@@ -776,6 +786,159 @@ final class ModernIdsAppServiceBridge {
             runner.pendingSelectRequest = null;
         }
         if (runner.clockFaceDelta != null) { runner.clockFaceDelta.disconnected(); finishClockFaceDeltaIfTerminal(); }
+    }
+
+    static double eventKitSessionTimeoutSeconds(BridgeCommandCodec.Request request, long now) {
+        if (request == null) throw new IllegalArgumentException("Missing EventKit sync request");
+        long remainingMs = request.deadlineMs() - now;
+        double timeoutSeconds = Math.min(EventKitCalendarCommand.SESSION_TIMEOUT_SECONDS,
+                remainingMs / 1000.0 - 2.0);
+        if (!Double.isFinite(timeoutSeconds) || timeoutSeconds < EventKitSyncProtocol.MIN_TIMEOUT) {
+            throw new IllegalStateException("EventKit sync request has insufficient time remaining");
+        }
+        return timeoutSeconds;
+    }
+
+    void beginEventKitCalendarSync(BridgeCommandCodec.Request request, int remoteCid) throws Exception {
+        if (request == null || !EventKitCalendarCommand.isCommand(request.command())) {
+            throw new IllegalArgumentException("Expected EventKit calendar sync command");
+        }
+        if (!OPERATIONAL_REQUESTS.canSend(request, BridgeClock.elapsedRealtime())) {
+            throw new IllegalStateException("EventKit sync request is no longer active");
+        }
+        if (session.activePairingSessionRecord == null || session.operationalPairingId == null
+                || runner.clockFaceObservationEpoch == null || runner.activeIdsBridge == null
+                || !runner.operationalSnapshotPublished
+                || !request.epoch().equals(runner.clockFaceObservationEpoch)) {
+            throw new IllegalStateException("EventKit sync outside active operational transport");
+        }
+        if (runner.eventKitSync != null && !runner.eventKitSync.terminal()) {
+            throw new IllegalStateException("EventKit sync is already active");
+        }
+        long startedAt = BridgeClock.elapsedRealtime();
+        double timeoutSeconds = eventKitSessionTimeoutSeconds(request, startedAt);
+        UUID pair = UUID.fromString(session.operationalPairingId);
+        var snapshot = EventKitCalendarCommand.parse(request.command());
+        var changes = EventKitCalendarCommand.changes(pair, snapshot);
+        boolean handedOff = false;
+        try {
+            long unixMs = System.currentTimeMillis();
+            String syncSession = java.time.format.DateTimeFormatter.ofPattern("'P'uuuu-MM-dd'T'HH:mm:ss.SSS", Locale.ROOT)
+                    .withZone(java.time.ZoneOffset.UTC).format(java.time.Instant.ofEpochMilli(unixMs));
+            EventKitSyncSession sync = new EventKitSyncSession(pair, request.epoch(), null, syncSession,
+                    true, timeoutSeconds, changes, startedAt);
+            runner.eventKitSync = sync;
+            runner.eventKitSyncRequest = request;
+            handedOff = true;
+            log("EVENTKIT CALENDAR SYNC begin: session=" + syncSession + " calendars=" + snapshot.calendars().size()
+                    + " events=" + snapshot.events().size() + " changes=" + changes.size()
+                    + " timeout=" + timeoutSeconds + " reset=true; details logged=false.");
+        } finally {
+            if (!handedOff) {
+                EventKitCalendarCommand.wipeChanges(changes);
+            }
+        }
+        advanceEventKitSync(remoteCid);
+    }
+
+    void advanceEventKitSync(int remoteCid) {
+        EventKitSyncSession sync = runner.eventKitSync;
+        if (sync == null) return;
+        try {
+            long now = BridgeClock.elapsedRealtime();
+            sync.tick(now);
+            boolean requestActive = runner.eventKitSyncRequest != null
+                    && OPERATIONAL_REQUESTS.isPending(runner.eventKitSyncRequest, now);
+            if (!requestActive || runner.activeIdsBridge == null || session.operationalPairingId == null
+                    || !sync.pair().toString().equals(session.operationalPairingId)
+                    || !sync.epoch().equals(runner.clockFaceObservationEpoch)) {
+                sync.disconnected();
+            }
+            var stage = sync.stage();
+            if (stage == EventKitSyncSession.Stage.START_READY
+                    || stage == EventKitSyncSession.Stage.BATCH_READY
+                    || stage == EventKitSyncSession.Stage.END_READY) {
+                byte[] header = eventKitClient().reserveHeader(System.currentTimeMillis(), false);
+                byte[] packet = null;
+                try {
+                    var identity = ClockFaceSyncHeaderCodec.decode(header);
+                    log("EVENTKIT SYNC header: stage=" + stage + " seq=" + identity.sequence()
+                            + " clocks=" + identity.clocks().size()
+                            + " selfClock=" + identity.clocks().get(identity.peer())
+                            + " watchPeerKnown=" + (sync.watchPeer() != null)
+                            + " ageMs=" + (System.currentTimeMillis()
+                            - Math.round(identity.timestamp() * 1000.0 + ClockFaceSyncHeaderCodec.APPLE_EPOCH_MS)));
+                    packet = sync.prepare(header, BridgeClock.elapsedRealtime());
+                    try (var out = runner.activeIdsBridge.sendEventKitSyncRequest(packet)) {
+                        String identifier = null;
+                        for (var event : out.idsEvents()) {
+                            if (event.type == IdsModernSessionCoordinator.EventType.DATA_SENT
+                                    && NativeEventKitSyncCodec.TOPIC.equals(event.topic)) {
+                                identifier = event.messageUuid;
+                                break;
+                            }
+                        }
+                        if (identifier == null) throw new IllegalStateException("EventKit sync has no IDS response identifier");
+                        sync.sent(UUID.fromString(identifier), BridgeClock.elapsedRealtime());
+                        if (stage == EventKitSyncSession.Stage.START_READY && runner.eventKitSyncRequest != null) {
+                            OPERATIONAL_REQUESTS.idsQueued(runner.eventKitSyncRequest, NativeEventKitSyncCodec.TOPIC,
+                                    identifier, EventKitSyncProtocol.START);
+                        }
+                        log("EVENTKIT SYNC TX: stage=" + sync.stage() + " bytes=" + packet.length
+                                + " session=" + sync.session());
+                        runner.outputProcessor.processModernIdsOutput(out, remoteCid, "EVENTKIT SYNC TX");
+                        runner.flushPendingIdsFrames(remoteCid);
+                    }
+                } finally {
+                    HalTransportSession.wipe(header);
+                    HalTransportSession.wipe(packet);
+                }
+            }
+        } catch (Exception failure) {
+            boolean sent = sync.hasSentPacket();
+            if (runner.eventKitSync != null) runner.eventKitSync.disconnected();
+            log((sent ? "EVENTKIT SYNC outcome unknown: " : "EVENTKIT SYNC failed before send: ")
+                    + safeMessage(failure));
+        }
+        finishEventKitSyncIfTerminal();
+    }
+
+    void finishEventKitSyncIfTerminal() {
+        EventKitSyncSession sync = runner.eventKitSync;
+        if (sync == null || !sync.terminal()) return;
+        log("EVENTKIT SYNC result: stage=" + sync.stage() + " session=" + sync.session()
+                + (sync.stage() == EventKitSyncSession.Stage.APPLIED
+                ? "; Watch accepted reset END." : "; not applied."));
+        if (runner.eventKitSyncRequest != null) {
+            var status = sync.stage() == EventKitSyncSession.Stage.APPLIED
+                    ? BridgeCommandCodec.Stage.APP_RESPONSE_RECEIVED
+                    : sync.stage() == EventKitSyncSession.Stage.REJECTED
+                    ? BridgeCommandCodec.Stage.REJECTED
+                    : !sync.hasSentPacket()
+                    ? BridgeCommandCodec.Stage.FAILED
+                    : BridgeCommandCodec.Stage.UNKNOWN;
+            if (OPERATIONAL_REQUESTS.complete(runner.eventKitSyncRequest.id(),
+                    runner.eventKitSyncRequest.epoch(), status)) {
+                publishCommandStatus(new BridgeCommandCodec.Status(runner.eventKitSyncRequest.id(),
+                        runner.eventKitSyncRequest.epoch(), status));
+            }
+        }
+        sync.close();
+        runner.eventKitSync = null;
+        runner.eventKitSyncRequest = null;
+    }
+
+    void clearEventKitSyncOnDisconnect() {
+        if (runner.eventKitSync != null) {
+            runner.eventKitSync.disconnected();
+            finishEventKitSyncIfTerminal();
+        }
+    }
+
+    ClockFaceSyncClient eventKitClient() {
+        if (session.activePairingSessionRecord == null) throw new IllegalStateException("No durable eventkit pair");
+        return new ClockFaceSyncClient(BridgePaths.files().resolve("eventkit-client"),
+                OperationalSessionPolicy.pairingId(session.activePairingSessionRecord));
     }
 
     ClockFaceSyncClient clockFaceClient() {

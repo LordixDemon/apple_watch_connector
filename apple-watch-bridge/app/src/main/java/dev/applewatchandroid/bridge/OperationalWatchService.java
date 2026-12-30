@@ -84,6 +84,7 @@ public final class OperationalWatchService extends Service implements Operationa
     private AndroidSmsSender smsSender;
     private AndroidCallHistorySync callHistory;
     private AndroidContactsSync contacts;
+    private AndroidCalendarSync calendar;
 
     private volatile String sessionPairing;
     private volatile String sessionProductType;
@@ -237,6 +238,7 @@ public final class OperationalWatchService extends Service implements Operationa
         if (stopping || !connected || epoch == null) return;
         contacts.refresh();
         callHistory.refresh();
+        if (supportsModernServices) calendar.refresh(false);
         sms.refresh();
         if (reconnectGate.due("device-about", sessionPairing, android.os.SystemClock.elapsedRealtime(),
                 ReconnectSyncGate.DEVICE_ABOUT_INTERVAL_MS)) {
@@ -252,6 +254,25 @@ public final class OperationalWatchService extends Service implements Operationa
     static void refreshCallHistory() {
         OperationalWatchService service = active;
         if (service != null && !service.stopping) service.main.post(service.callHistory::refresh);
+    }
+
+    static void refreshCalendar() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping && service.supportsModernServices && service.calendar != null) {
+            service.main.post(() -> service.calendar.refresh(false));
+        }
+    }
+
+    static void syncCalendar() {
+        OperationalWatchService service = active;
+        if (service != null && !service.stopping && service.connected
+                && service.supportsModernServices && service.transportEpoch != null
+                && service.calendar != null && service.sessionPairing != null) {
+            String preparedPair = service.calendar.prepareManualSync();
+            if (preparedPair != null) {
+                service.main.post(() -> service.calendar.startPreparedSync(preparedPair));
+            }
+        }
     }
 
     static void refreshSms() {
@@ -276,9 +297,12 @@ public final class OperationalWatchService extends Service implements Operationa
         OperationalWatchService service = active;
         var epoch = readyEpoch();
         if (service == null || epoch == null || !service.supportsModernServices) return;
-        boolean enabled = new NotificationRelaySettings(service).weatherMapsCompass();
-        sendCommand(enabled ? WeatherCompanionCatalog.COMMAND : WeatherCompanionCatalog.DISABLE,
-                java.util.UUID.randomUUID(), epoch);
+        boolean weather = new NotificationRelaySettings(service).weatherMapsCompass();
+        boolean calendar = AndroidCalendarSync.isEnabled(service);
+        String cmd = weather
+                ? WeatherCompanionCatalog.COMMAND
+                : calendar ? WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND : WeatherCompanionCatalog.DISABLE;
+        sendCommand(cmd, java.util.UUID.randomUUID(), epoch);
     }
 
     static boolean shouldAutoSyncInitialWifi(boolean rootTransport, boolean hasSavedCredentials) {
@@ -504,6 +528,11 @@ public final class OperationalWatchService extends Service implements Operationa
     static boolean sendCommand(String command, java.util.UUID requestId, java.util.UUID expectedEpoch) {
         OperationalWatchService service = active;
         return expectedEpoch != null && service != null && service.enqueueCommand(command, requestId, expectedEpoch);
+    }
+    static boolean sendCommand(String command, java.util.UUID requestId, java.util.UUID expectedEpoch, long deadline) {
+        OperationalWatchService service = active;
+        return expectedEpoch != null && service != null
+                && service.enqueueCommand(command, requestId, expectedEpoch, deadline);
     }
 
     /**
@@ -1001,6 +1030,7 @@ public final class OperationalWatchService extends Service implements Operationa
         smsSender = new AndroidSmsSender(this);
         callHistory = new AndroidCallHistorySync(this);
         contacts = new AndroidContactsSync(this);
+        calendar = new AndroidCalendarSync(this);
         clocks = new OperationalClockSync(this);
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,
@@ -2020,6 +2050,7 @@ public final class OperationalWatchService extends Service implements Operationa
         smsSender.close();
         callHistory.close();
         contacts.close();
+        calendar.close();
         clocks.close();
         if (phone != null) phone.close();
         sessionExecutor.shutdown();

@@ -872,6 +872,7 @@ final class BridgeSetupEngine implements AutoCloseable {
         AppleWatchNotificationListenerService.onUnpaired();
         new NotificationRelaySettings(context).clearWatchNotificationSettings();
         WatchSettingsStore.clearAll(context);
+        AndroidCalendarSync.clearAll(context);
         File filesDir = context.getFilesDir();
         if (filesDir != null) {
             WatchAppCatalogStore.clearAll(filesDir.toPath());

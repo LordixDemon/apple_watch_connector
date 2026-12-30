@@ -55,7 +55,9 @@ final class OperationalCommandPolicy {
             } catch (IllegalArgumentException invalid) { return false; }
         }
         if (SoftwareUpdateSession.allows(line)) return true;
-        if (WeatherCompanionCatalog.COMMAND.equals(line) || WeatherCompanionCatalog.DISABLE.equals(line)) return true;
+        if (WeatherCompanionCatalog.COMMAND.equals(line)
+                || WeatherCompanionCatalog.CALENDAR_ONLY_COMMAND.equals(line)
+                || WeatherCompanionCatalog.DISABLE.equals(line)) return true;
         if (WatchAppCatalogCodec.isCommand(line)) return true;
         if (WatchStorageCodec.isCommand(line)) return true;
         if (WatchAccountsInfoCodec.isCommand(line)) return true;
@@ -63,6 +65,14 @@ final class OperationalCommandPolicy {
         if (WatchAppInstallCodec.isCommand(line)) return true;
         if (WatchWalletSyncCodec.isCommand(line)) return true;
         if (line.equals("PING_WATCH")) return true;
+        if (EventKitCalendarCommand.isCommand(line)) {
+            try {
+                EventKitCalendarCommand.parse(line);
+                return true;
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
         if (line.equals("REQUEST_REGISTRY")) return true;
         if (line.equals("REQUEST_DEVICE_ABOUT")) return true;
         if (line.equals(WifiNetworkSyncCodec.COMMAND)) return true;

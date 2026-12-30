@@ -922,6 +922,8 @@
   "notificationDiagReplied": "시계에서 답장함",
   "notificationDiagAction": "시계에서 동작 실행",
   "notificationDiagSnoozed": "시계에서 다시 알림",
+  "notificationDiagImageAttached": "이미지 포함됨",
+  "notificationDiagImageDropped": "이미지 포함 안 됨",
   "companionServicesSection": "미디어 및 서비스",
   "companionServicesFooter": "Apple Watch에 미러링되는 미디어 제어 및 보조 서비스를 관리합니다.",
   "watchSettingStoredOfflineNotice": "이 기기에 저장되었습니다. Apple Watch가 연결되면 변경 사항이 동기화됩니다.",

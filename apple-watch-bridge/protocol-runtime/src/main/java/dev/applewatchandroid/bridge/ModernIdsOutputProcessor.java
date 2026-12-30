@@ -114,6 +114,48 @@ final class ModernIdsOutputProcessor {
                 }
                 if (runner.operationalSnapshotPublished
                         && event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
+                        && NativeEventKitSyncCodec.TOPIC.equals(event.topic)) {
+                    byte[] eventKitPayload = event.payload();
+                    try {
+                        log("EVENTKIT SYNC RX: flags=0x" + Integer.toHexString(event.flags)
+                                + " command=" + event.command + " response=" + event.response
+                                + " hasPeerResponseId=" + (event.peerResponseIdentifier != null)
+                                + " bytes=" + eventKitPayload.length
+                                + " active=" + (runner.eventKitSync != null));
+                        if (event.peerResponseIdentifier != null && runner.eventKitSync != null) {
+                            boolean matched;
+                            try {
+                                matched = runner.eventKitSync.response(event.topic, event.flags,
+                                        UUID.fromString(event.peerResponseIdentifier), eventKitPayload,
+                                        BridgeClock.elapsedRealtime());
+                            } catch (IllegalArgumentException malformedIdentifier) {
+                                log("EVENTKIT SYNC response identifier refused.");
+                                matched = false;
+                            }
+                            if (matched) {
+                                log("EVENTKIT SYNC RESPONSE: stage=" + runner.eventKitSync.stage()
+                                        + " bytes=" + eventKitPayload.length);
+                                runner.appServices.finishEventKitSyncIfTerminal();
+                            } else {
+                                try {
+                                    var reply = EventKitSyncProtocol.parseResponse(eventKitPayload);
+                                    log("EVENTKIT SYNC response ignored: stage=" + runner.eventKitSync.stage()
+                                            + " type=0x" + Integer.toHexString(reply.type())
+                                            + " sessionMatch=" + reply.session().equals(runner.eventKitSync.session())
+                                            + " watchPeerMatch=" + reply.header().peer().equals(runner.eventKitSync.watchPeer())
+                                            + " accepted=" + reply.accepted());
+                                } catch (RuntimeException malformedReply) {
+                                    log("EVENTKIT SYNC response ignored: malformed reply bytes="
+                                            + eventKitPayload.length);
+                                }
+                            }
+                        }
+                    } finally {
+                        HalTransportSession.wipe(eventKitPayload);
+                    }
+                }
+                if (runner.operationalSnapshotPublished
+                        && event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
                         && NativeAddressBookSyncCodec.TOPIC.equals(event.topic)
                         && event.command == IdsSocketPairCodec.COMMAND_DATA
                         && event.peerResponseIdentifier != null) {
@@ -301,7 +343,9 @@ final class ModernIdsOutputProcessor {
                         && IdsApplicationRoute.ACCOUNTS_SYNC_SERVICE.equals(event.topic)) {
                     runner.appServices.handleAccountsSyncDataEvent(event, remoteCid);
                 }
-                if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED && runner.counterpartCatalog != null
+                if (event.type == IdsModernSessionCoordinator.EventType.DATA_RECEIVED
+                        && runner.counterpartCatalog != null
+                        && runner.counterpartCatalog.includesWeatherMaps()
                         && event.command == IdsSocketPairCodec.COMMAND_DATA && NativeMapsCompanionCodec.TOPIC.equals(event.topic)
                         && event.peerResponseIdentifier == null && (event.flags & IdsSocketPairCodec.FLAG_EXPECTS_PEER_RESPONSE) != 0) {
                     byte[] request = event.payload(), reply = null;
@@ -1216,6 +1260,9 @@ final class ModernIdsOutputProcessor {
                                             remoteCid, "WEATHER COUNTERPART REPLY");
                                     runner.flushPendingIdsFrames(remoteCid);
                                 }
+                            } catch (RuntimeException invalid) {
+                                log("WEATHER COUNTERPART ignored unsupported catalog request: "
+                                        + safeMessage(invalid));
                             } finally {
                                 HalTransportSession.wipe(reply);
                             }

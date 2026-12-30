@@ -531,6 +531,7 @@ internal object BridgeStateProjection {
                 "callsAvailable",
                 "callPhoneGranted",
                 "contactsEnabled",
+                "calendarEnabled",
                 "callHistoryEnabled",
                 "smsEnabled",
                 "smsSendEnabled",
@@ -557,10 +558,12 @@ internal object BridgeStateProjection {
                 "updatedCount",
                 "alertLevel",
                 "grouping",
+                "calendarCount",
+                "calendarEventCount",
             )) {
                 if (data.containsKey(key)) put(key, data.getInt(key))
             }
-            for (key in listOf("catalogRevision", "lastLightsObservedMs")) {
+            for (key in listOf("catalogRevision", "lastLightsObservedMs", "calendarSyncedAt")) {
                 if (data.containsKey(key)) put(key, data.getLong(key))
             }
             for (key in listOf("byteOffset", "totalBytes")) {

@@ -166,6 +166,11 @@ final class NormalLinkIdsSessionBridge
         return route(ids.sendClockFaceDeltaRequest(payload));
     }
 
+    Output sendEventKitSyncRequest(byte[] payload) {
+        requireUsable();
+        return route(ids.sendEventKitSyncRequest(payload));
+    }
+
     Output sendApplicationDataResponse(
             String topic,
             byte[] payload,
@@ -178,6 +183,11 @@ final class NormalLinkIdsSessionBridge
     Output sendBulletinImageResource(byte[] payload) {
         requireUsable();
         return route(ids.sendBulletinImageResource(payload));
+    }
+
+    Output sendBulletinImageResource(byte[] payload, boolean compressed) {
+        requireUsable();
+        return route(ids.sendBulletinImageResource(payload, compressed));
     }
 
     Output sendCounterpartCatalog(byte[] payload, String responseTo) {

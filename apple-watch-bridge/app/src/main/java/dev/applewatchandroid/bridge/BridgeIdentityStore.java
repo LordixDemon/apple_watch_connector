@@ -122,6 +122,7 @@ final class BridgeIdentityStore {
         NotificationMirrorStore.purgeAll(context);
         new NotificationRelaySettings(context).clearWatchNotificationSettings();
         WatchSettingsStore.clearAll(context);
+        AndroidCalendarSync.clearAll(context);
         File filesDir = context.getFilesDir();
         if (filesDir != null) {
             WatchAppCatalogStore.clearAll(filesDir.toPath());
@@ -557,6 +558,7 @@ final class BridgeIdentityStore {
     static void clearWatchSettingsForNewGeneration(Context context) {
         new NotificationRelaySettings(context).clearWatchNotificationSettings();
         WatchSettingsStore.clearAll(context);
+        AndroidCalendarSync.clearAll(context);
         File filesDir = context.getFilesDir();
         if (filesDir != null) {
             WatchAppCatalogStore.clearAll(filesDir.toPath());

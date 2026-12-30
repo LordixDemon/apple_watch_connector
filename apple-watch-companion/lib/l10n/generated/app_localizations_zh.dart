@@ -2915,6 +2915,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get notificationDiagSnoozed => '已在手表上稍后提醒';
 
   @override
+  String get notificationDiagImageAttached => '已附加图片';
+
+  @override
+  String get notificationDiagImageDropped => '未附加图片';
+
+  @override
   String get companionServicesSection => '媒体与服务';
 
   @override
