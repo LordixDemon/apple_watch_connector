@@ -26,6 +26,14 @@ public final class AndroidCalendarTest {
     }
 
     @Test
+    public void opensCalendarSettingsOnlyWhenPermanentlyDenied() {
+        assertFalse(BridgePermissionActivity.shouldOpenCalendarSettings(true, false));
+        assertFalse(BridgePermissionActivity.shouldOpenCalendarSettings(true, true));
+        assertFalse(BridgePermissionActivity.shouldOpenCalendarSettings(false, true));
+        assertTrue(BridgePermissionActivity.shouldOpenCalendarSettings(false, false));
+    }
+
+    @Test
     public void boundsStringsAtUtf8CodePointBoundaries() {
         String value = "aé日😀";
         assertEquals("aé", AndroidCalendarSource.bounded(value, 3));

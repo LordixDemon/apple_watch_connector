@@ -9,7 +9,12 @@ import android.os.Bundle;
 public final class BridgePermissionActivity extends Activity {
     private static final String ACTION_MANAGE_HEALTH_PERMISSIONS =
             "android.health.connect.action.MANAGE_HEALTH_PERMISSIONS";
+    private static final int REQUEST_CALENDAR_SETTINGS = 355;
     private long healthConnectRequestedAtMs;
+
+    static boolean shouldOpenCalendarSettings(boolean granted, boolean showRationale) {
+        return !granted && !showRationale;
+    }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -86,6 +91,9 @@ public final class BridgePermissionActivity extends Activity {
         } else if (request == 354) {
             HealthConnectExport.permissionsChanged(this);
             finish();
+        } else if (request == REQUEST_CALENDAR_SETTINGS) {
+            OperationalWatchService.refreshCalendar();
+            finish();
         }
     }
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
@@ -96,6 +104,21 @@ public final class BridgePermissionActivity extends Activity {
             OperationalWatchService.refreshContacts();
             OperationalWatchService.refreshCalendar();
             BridgeIpcDispatcher.getInstance().refreshPhoneFindState();
+            if ("calendar".equals(getIntent().getStringExtra("scope"))
+                    && shouldOpenCalendarSettings(
+                            checkSelfPermission(Manifest.permission.READ_CALENDAR)
+                                    == PackageManager.PERMISSION_GRANTED,
+                            shouldShowRequestPermissionRationale(Manifest.permission.READ_CALENDAR))) {
+                var manage = new android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + getPackageName()));
+                try {
+                    startActivityForResult(manage, REQUEST_CALENDAR_SETTINGS);
+                    return;
+                } catch (android.content.ActivityNotFoundException | SecurityException unavailable) {
+                    // Fall through and finish cleanly.
+                }
+            }
             finish();
         }
         if (code == 353) {
