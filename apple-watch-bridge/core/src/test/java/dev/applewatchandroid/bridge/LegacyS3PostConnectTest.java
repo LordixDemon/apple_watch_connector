@@ -13,6 +13,16 @@ import org.junit.Test;
 public final class LegacyS3PostConnectTest {
     @Test
     public void legacyS3PipeSkipsProxyButEmitsLinkDirectorAnnouncements() {
+        checkPostConnect(null, false);
+        checkPostConnect("19U512", false);
+    }
+
+    @Test
+    public void watchOs10StrategyThreeAnnouncesTheInternetRelay() {
+        checkPostConnect("21S71", true);
+    }
+
+    private static void checkPostConnect(String peerBuild, boolean relay) {
         SecureRandom random = new SecureRandom();
         byte[] localUuid = new byte[16];
         Arrays.fill(localUuid, (byte) 0xAA);
@@ -148,9 +158,20 @@ public final class LegacyS3PostConnectTest {
             bridge = new NormalLinkIdsSessionBridge(pipe, ids);
             ids = null;
             assertTrue(bridge.isLegacyS3());
+            bridge.allowLegacyS3InternetRelay(peerBuild);
             bridge.enableInternetRelay(logs::add);
-            assertEquals(1, logs.size());
-            assertTrue(logs.get(0).startsWith("INTERNET RELAY DISABLED"));
+            assertEquals(!relay, bridge.internetRelayTelemetry().legacyS3());
+            if (relay) {
+                assertTrue(logs.stream().noneMatch(line -> line.startsWith("INTERNET RELAY DISABLED")));
+                for (byte[] frame : bridge.pollLinkDirectorAnnouncements(10_000L)) {
+                    Arrays.fill(frame, (byte) 0);
+                }
+                assertTrue("the Watch must actually be told about the relay",
+                        logs.stream().anyMatch(line -> line.startsWith("PROXY NOTIFY TX: authenticated 0xC60D")));
+            } else {
+                assertEquals(1, logs.size());
+                assertTrue(logs.get(0).startsWith("INTERNET RELAY DISABLED"));
+            }
         } finally {
             if (bridge != null) {
                 bridge.close();

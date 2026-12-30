@@ -585,6 +585,9 @@ final class ModernIdsSessionRunner {
             }
             if (session.operationalPairingId == null
                     && isInternetRelayEnabled()) {
+                if (session.activePairingSessionRecord != null) {
+                    bridge.allowLegacyS3InternetRelay(session.activePairingSessionRecord.peerBuildVersion());
+                }
                 bridge.enableInternetRelay(ProtocolHost::log);
             }
             if ("true".equalsIgnoreCase(System.getProperty("watch.airtraffic.enabled"))) {

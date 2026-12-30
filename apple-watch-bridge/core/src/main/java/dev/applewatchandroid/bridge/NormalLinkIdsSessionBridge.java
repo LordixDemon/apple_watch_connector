@@ -518,12 +518,25 @@ final class NormalLinkIdsSessionBridge
         });
     }
 
+    /**
+     * watchOS 9+ (builds 20 and up) Watches on Strategy 3 use the relay for all internet access
+     * while the phone is connected. Unknown and watchOS 6-8 builds keep it off.
+     */
+    void allowLegacyS3InternetRelay(String peerBuildVersion) {
+        requireUsable();
+        if (!isLegacyS3() || peerBuildVersion == null
+                || !peerBuildVersion.matches("[2-9][0-9][A-Z][0-9A-Za-z]*")) {
+            return;
+        }
+        normalLink.allowLegacyS3ProxyAnnouncement();
+    }
+
     void enableInternetRelay(java.util.function.Consumer<String> log) {
         requireUsable();
         if (internetRelay != null) {
             return;
         }
-        if (normalLink.isLegacyS3()) {
+        if (!normalLink.proxyAnnouncementSupported()) {
             log.accept("INTERNET RELAY DISABLED: legacy Strategy 3 pairing; Shoes proxy announcement (0xC60D) skipped.");
             return;
         }
@@ -595,7 +608,7 @@ final class NormalLinkIdsSessionBridge
     WatchInternetRelaySession.TelemetrySnapshot internetRelayTelemetry() {
         WatchInternetRelaySession.SocksProxyConfig socks =
                 WatchInternetRelaySession.SocksProxyConfig.fromSystemProperties();
-        boolean legacyS3 = normalLink.isLegacyS3();
+        boolean legacyS3 = !normalLink.proxyAnnouncementSupported();
         if (poisoned || closed || internetRelay == null) {
             return new WatchInternetRelaySession.TelemetrySnapshot(
                     false,
