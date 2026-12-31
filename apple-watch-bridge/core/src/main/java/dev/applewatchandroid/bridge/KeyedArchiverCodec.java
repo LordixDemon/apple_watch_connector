@@ -722,13 +722,21 @@ final class KeyedArchiverCodec {
         }
     }
 
-    record ErrorInfo(String domain, Long code, List<ErrorInfo> underlying) {
+    record ErrorInfo(
+            String domain,
+            Long code,
+            List<ErrorInfo> underlying,
+            boolean proxiedAuthRequested) {
         ErrorInfo {
             underlying = underlying == null ? List.of() : List.copyOf(underlying);
         }
 
         ErrorInfo(String domain, Long code) {
-            this(domain, code, List.of());
+            this(domain, code, List.of(), false);
+        }
+
+        ErrorInfo(String domain, Long code, List<ErrorInfo> underlying) {
+            this(domain, code, underlying, false);
         }
 
         String formatUnderlyingChain() {
@@ -799,27 +807,33 @@ final class KeyedArchiverCodec {
             if (domain != null && !isSafeErrorDomain(domain)) {
                 throw new IllegalArgumentException("NSError domain is invalid");
             }
-            List<ErrorInfo> underlying = extractUnderlyingErrorsFromRoot(
+            UserInfoErrorMeta meta = extractUnderlyingErrorsFromRoot(
                     objects, uid.value(), errMap.get("NSUserInfo"));
-            return new ErrorInfo(domain, code, underlying);
+            return new ErrorInfo(domain, code, meta.underlying(), meta.proxiedAuthRequested());
         } finally {
             budget.exitUid(uid.value());
         }
     }
 
-    private static List<ErrorInfo> extractUnderlyingErrorsFromRoot(
+    private record UserInfoErrorMeta(List<ErrorInfo> underlying, boolean proxiedAuthRequested) {
+    }
+
+    private static UserInfoErrorMeta extractUnderlyingErrorsFromRoot(
             List<Object> objects,
             int rootErrorUid,
             Object userInfoRef) {
         if (userInfoRef == null || isNullReference(objects, userInfoRef)) {
-            return List.of();
+            return new UserInfoErrorMeta(List.of(), false);
         }
         DecodeBudget localBudget = new DecodeBudget(MAX_UNDERLYING_LOCAL_NODES, MAX_BODY_BYTES);
+        boolean[] proxiedAuthOut = new boolean[1];
         localBudget.enterUid(rootErrorUid);
         try {
-            return extractUnderlyingErrorsBestEffort(objects, userInfoRef, localBudget, 1);
+            List<ErrorInfo> underlying = extractUnderlyingErrorsBestEffort(
+                    objects, userInfoRef, localBudget, 1, proxiedAuthOut);
+            return new UserInfoErrorMeta(underlying, proxiedAuthOut[0]);
         } catch (IllegalArgumentException ignored) {
-            return List.of();
+            return new UserInfoErrorMeta(List.of(), proxiedAuthOut[0]);
         } finally {
             localBudget.exitUid(rootErrorUid);
         }
@@ -829,7 +843,8 @@ final class KeyedArchiverCodec {
             List<Object> objects,
             Object userInfoRef,
             DecodeBudget localBudget,
-            int depth) {
+            int depth,
+            boolean[] proxiedAuthOut) {
         if (depth > MAX_UNDERLYING_ERROR_DEPTH
                 || !(userInfoRef instanceof AppleBinaryPropertyList.Uid uiUid)) {
             return List.of();
@@ -858,15 +873,21 @@ final class KeyedArchiverCodec {
                     return List.of();
                 }
                 List<ErrorInfo> found = new ArrayList<>();
-                for (int i = 0; i < keys.size() && found.size() < MAX_UNDERLYING_ERRORS_PER_NODE; i++) {
-                    localBudget.consumeNode();
+                for (int i = 0; i < keys.size()
+                        && (found.size() < MAX_UNDERLYING_ERRORS_PER_NODE
+                        || (depth == 1 && proxiedAuthOut != null && !proxiedAuthOut[0])); i++) {
+                    try {
+                        localBudget.consumeNode();
+                    } catch (ArchiveBudgetException exhausted) {
+                        break;
+                    }
                     String key;
                     try {
                         key = requireStringObject(objects, keys.get(i), "NSUserInfo key", localBudget);
                     } catch (IllegalArgumentException ignored) {
                         continue;
                     }
-                    if ("NSUnderlyingError".equals(key)) {
+                    if (found.size() < MAX_UNDERLYING_ERRORS_PER_NODE && "NSUnderlyingError".equals(key)) {
                         try {
                             ErrorInfo nested = decodeNestedUnderlyingError(
                                     objects, values.get(i), localBudget, depth);
@@ -876,12 +897,28 @@ final class KeyedArchiverCodec {
                         } catch (IllegalArgumentException ignored) {
                             // Best-effort underlying extraction skips malformed/cyclic nodes.
                         }
-                    } else if ("NSUnderlyingErrors".equals(key)) {
+                    } else if (found.size() < MAX_UNDERLYING_ERRORS_PER_NODE && "NSUnderlyingErrors".equals(key)) {
                         try {
                             extractUnderlyingErrorArray(
                                     objects, values.get(i), localBudget, depth, found);
                         } catch (IllegalArgumentException ignored) {
                             // Best-effort underlying extraction skips malformed/cyclic arrays.
+                        }
+                    } else if (depth == 1
+                            && proxiedAuthOut != null
+                            && !proxiedAuthOut[0]
+                            && "AAErrorDetailsProxiedDeviceData".equals(key)) {
+                        try {
+                            Object valRef = values.get(i);
+                            if (valRef instanceof AppleBinaryPropertyList.Uid valUid
+                                    && !isNullReference(objects, valUid)) {
+                                Object valObj = resolveObject(objects, valUid, "AAErrorDetailsProxiedDeviceData");
+                                if (!isNsNullObject(objects, valObj)) {
+                                    proxiedAuthOut[0] = true;
+                                }
+                            }
+                        } catch (IllegalArgumentException ignored) {
+                            // Best-effort presence check only; never read payload bytes or abort underlying extraction.
                         }
                     }
                 }
@@ -969,7 +1006,7 @@ final class KeyedArchiverCodec {
             Long code = optionalIntegralField(objects, errMap.get("NSCode"), "underlying NSError code");
             List<ErrorInfo> children = depth < MAX_UNDERLYING_ERROR_DEPTH
                     ? extractUnderlyingErrorsBestEffort(
-                            objects, errMap.get("NSUserInfo"), localBudget, depth + 1)
+                            objects, errMap.get("NSUserInfo"), localBudget, depth + 1, null)
                     : List.of();
             return new ErrorInfo(domain, code, children);
         } finally {

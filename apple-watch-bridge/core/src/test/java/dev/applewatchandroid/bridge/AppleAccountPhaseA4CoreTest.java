@@ -405,6 +405,119 @@ public final class AppleAccountPhaseA4CoreTest {
     }
 
     @Test
+    public void finalizeAuthenticatedSessionFetchesIdmsDataTokenDespiteContinuationBlobAndLogsZeroSecretSummary()
+            throws Exception {
+        byte[] leafCert = DurableFileIo.newSha256().digest("a4-idms-summary-cert".getBytes(StandardCharsets.US_ASCII));
+        byte[] sk = new byte[32];
+        Arrays.fill(sk, (byte) 0x67);
+        char[] user = "idms.summary@icloud.test".toCharArray();
+        char[] pass = "IdmsSummary#2026!".toCharArray();
+
+        MockA4Backend backend = new MockA4Backend(user, pass, leafCert, sk, true);
+        backend.omitPetHeader = true;
+        backend.omitGsTokensInPost2fa = true;
+        backend.spdIdmsData = "2fa-continuation-idms-blob";
+        InMemoryVault vault = new InMemoryVault();
+        FakeWatchProvider watch = new FakeWatchProvider(true);
+        CopyOnWriteArrayList<AppleAccountAuthStatusCodec.Snapshot> snapshots = new CopyOnWriteArrayList<>();
+        CopyOnWriteArrayList<String> diagLogs = new CopyOnWriteArrayList<>();
+
+        try (AppleAccountAuthCoordinator coord = new AppleAccountAuthCoordinator(
+                vault,
+                watch,
+                snapshots::add,
+                backend,
+                System::currentTimeMillis,
+                new SecureRandom(),
+                diagLogs::add)) {
+            assertTrue(coord.beginSignIn(
+                    "idms.summary@icloud.test".getBytes(StandardCharsets.UTF_8),
+                    "IdmsSummary#2026!".getBytes(StandardCharsets.UTF_8),
+                    "watch_direct",
+                    null).accepted());
+
+            awaitSnapshot(
+                    snapshots,
+                    s -> s.phase() == AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR
+                            && s.trustedDeviceChallengeSent());
+
+            int beforeSubmit = snapshots.size();
+            assertTrue(coord.submitTwoFactorCode("654321".getBytes(StandardCharsets.UTF_8)).accepted());
+            AppleAccountAuthStatusCodec.Snapshot signedIn = awaitSnapshotAfter(
+                    snapshots,
+                    beforeSubmit,
+                    s -> s.phase() == AppleAccountAuthStatusCodec.AuthPhase.SIGNED_IN);
+
+            assertTrue(signedIn.signedIn());
+            assertTrue(signedIn.hasPet());
+            assertTrue(signedIn.hasPlt());
+            assertTrue(signedIn.hasIdmsData());
+            assertTrue(signedIn.hasPassbookAuth());
+            assertTrue("Coordinator MUST fetch TOKEN_IDMSDATA even when 2FA idmsDataUtf8 is set",
+                    backend.requestedAppTokens.contains(AppleAccountVaultCodec.TOKEN_IDMSDATA));
+            assertTrue(backend.requestedAppTokens.contains(AppleAccountVaultCodec.TOKEN_PLT));
+            assertTrue(backend.requestedAppTokens.contains(AppleAccountVaultCodec.TOKEN_PET));
+            assertTrue(backend.requestedAppTokens.contains(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+
+            try (AppleAccountVaultCodec.VaultRecord saved = vault.load()) {
+                assertNotNull(saved);
+                try (AppleAccountVaultCodec.TokenEntry idmsTok =
+                             saved.copyServiceToken(AppleAccountVaultCodec.TOKEN_IDMSDATA)) {
+                    assertNotNull(idmsTok);
+                    assertEquals("2fa-continuation-idms-blob",
+                            new String(saved.idmsDataUtf8(), StandardCharsets.UTF_8));
+                    assertEquals("minted-" + AppleAccountVaultCodec.TOKEN_IDMSDATA,
+                            new String(idmsTok.valueUtf8(), StandardCharsets.UTF_8));
+                }
+            }
+
+            assertTrue("Expected preAppTokens post2faSummary log",
+                    diagLogs.contains(
+                            "stage=post2faSummary phase=preAppTokens masterUpgraded=true cookieBinary=true"
+                                    + " hasDsid=true hasPet=false hasPlt=false hasIdmsData=false"
+                                    + " hasPassbook=false hasStorefront=false; values logged=false."));
+            assertTrue("Expected postAppTokens post2faSummary log",
+                    diagLogs.contains(
+                            "stage=post2faSummary phase=postAppTokens masterUpgraded=true cookieBinary=true"
+                                    + " hasDsid=true hasPet=true hasPlt=true hasIdmsData=true"
+                                    + " hasPassbook=true hasStorefront=false; values logged=false."));
+            for (String line : diagLogs) {
+                assertTrue(line.endsWith("; values logged=false."));
+                assertFalse(line.contains("idms.summary@icloud.test"));
+                assertFalse(line.contains("IdmsSummary#2026!"));
+                assertFalse(line.contains("2fa-continuation-idms-blob"));
+                assertFalse(line.contains("minted-"));
+            }
+        }
+
+        // Exception-throwing diagnosticLogger must never disrupt auth completion or vault save.
+        MockA4Backend directBackend = new MockA4Backend(user, pass, leafCert, sk, false);
+        InMemoryVault vault2 = new InMemoryVault();
+        CopyOnWriteArrayList<AppleAccountAuthStatusCodec.Snapshot> snapshots2 = new CopyOnWriteArrayList<>();
+        try (AppleAccountAuthCoordinator coord = new AppleAccountAuthCoordinator(
+                vault2,
+                new FakeWatchProvider(true),
+                snapshots2::add,
+                directBackend,
+                System::currentTimeMillis,
+                new SecureRandom(),
+                msg -> {
+                    throw new RuntimeException("simulated logger failure");
+                })) {
+            assertTrue(coord.beginSignIn(
+                    "idms.summary@icloud.test".getBytes(StandardCharsets.UTF_8),
+                    "IdmsSummary#2026!".getBytes(StandardCharsets.UTF_8),
+                    "watch_direct",
+                    null).accepted());
+            AppleAccountAuthStatusCodec.Snapshot signedIn = awaitSnapshot(
+                    snapshots2,
+                    s -> s.phase() == AppleAccountAuthStatusCodec.AuthPhase.SIGNED_IN);
+            assertTrue(signedIn.signedIn());
+            assertNotNull(vault2.stored);
+        }
+    }
+
+    @Test
     public void companionProxiedWorksOfflineSurvivesMid2faWatchDisconnectAndRecoversCorruptVault()
             throws Exception {
         byte[] leafCert = DurableFileIo.newSha256().digest("a4-proxied-cert".getBytes(StandardCharsets.US_ASCII));
@@ -916,7 +1029,10 @@ public final class AppleAccountPhaseA4CoreTest {
         final byte[] sk;
         final boolean require2fa;
         boolean omitPetHeader;
+        boolean omitGsTokensInPost2fa;
         boolean rejectPassbookAppToken;
+        String spdIdmsData;
+        final CopyOnWriteArrayList<String> requestedAppTokens = new CopyOnWriteArrayList<>();
         volatile String lastSmsMethod;
 
         private byte[] salt;
@@ -1044,12 +1160,17 @@ public final class AppleAccountPhaseA4CoreTest {
                     mdM2.update(k);
                     byte[] m2 = mdM2.digest();
 
+                    LinkedHashMap<String, Object> spdMap = new LinkedHashMap<>();
+                    spdMap.put("adsid", "001-A4-ADSID");
+                    spdMap.put("dsid", "1122334455");
+                    spdMap.put("GsIdmsToken", "gs-master-a4");
+                    spdMap.put("sk", sk);
+                    spdMap.put("c", "spd-cookie-a4");
+                    if (spdIdmsData != null) {
+                        spdMap.put("idmsdata", spdIdmsData);
+                    }
                     byte[] spdPlain = BoundedXmlPlistParser.encodeXmlPlist(
-                            Map.of("adsid", "001-A4-ADSID",
-                                    "dsid", "1122334455",
-                                    "GsIdmsToken", "gs-master-a4",
-                                    "sk", sk,
-                                    "c", "spd-cookie-a4"),
+                            spdMap,
                             16 * 1024, 8, 128);
                     byte[] spd = AppleGsaSrpClient.encryptSpdForTest(k, spdPlain);
                     byte[] np = AppleGsaSrpClient.computeNegotiationProofForTest(
@@ -1074,6 +1195,7 @@ public final class AppleAccountPhaseA4CoreTest {
                 @SuppressWarnings("unchecked")
                 List<String> apps = (List<String>) r.get("app");
                 String appId = apps.get(0);
+                requestedAppTokens.add(appId);
                 if (rejectPassbookAppToken && AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH.equals(appId)) {
                     byte[] err = BoundedXmlPlistParser.encodeXmlPlist(
                             Map.of("Response", Map.of("Status", Map.of("ec", -20101L, "hsc", 200L))),
@@ -1109,10 +1231,13 @@ public final class AppleAccountPhaseA4CoreTest {
             LinkedHashMap<String, List<String>> hdrs = new LinkedHashMap<>();
             hdrs.put("X-Apple-Identity-Token", List.of(b64("com.apple.gs.idms:gs-master-upgraded-a4:86400")));
             hdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(sk)));
+            hdrs.put("X-Apple-Encrypted-Session-Key", List.of(b64("enc-sk-a4-bytes")));
             if (!omitPetHeader) {
                 hdrs.put("X-Apple-PE-Token", List.of(b64("com.apple.gs.idms.pet:pet-header-secret:600")));
             }
-            hdrs.put("X-Apple-GS-Token", List.of(plt + "," + idms));
+            if (!omitGsTokensInPost2fa) {
+                hdrs.put("X-Apple-GS-Token", List.of(plt + "," + idms));
+            }
             hdrs.put("X-Apple-AK-Auth-Type", List.of("HSA2"));
             return hdrs;
         }

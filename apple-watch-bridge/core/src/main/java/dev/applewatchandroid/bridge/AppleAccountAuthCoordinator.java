@@ -897,6 +897,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             long gen,
             AppleGsaAuthSession session,
             byte[] companionUrlUtf8) {
+        logPost2faSummary("preAppTokens", session);
         // Best-effort isolated per-token minting when session keys permit apptokens.
         if (session.hasAppTokensSessionKeys()) {
             String[] wanted = new String[]{
@@ -932,6 +933,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         if (!isCurrentGeneration(gen)) {
             return;
         }
+        logPost2faSummary("postAppTokens", session);
 
         String companionUrlStr = companionUrlUtf8 != null && companionUrlUtf8.length > 0
                 ? new String(companionUrlUtf8, StandardCharsets.UTF_8)
@@ -1611,6 +1613,28 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         sb.append("; values logged=false.");
         try {
             diagnosticLogger.accept(sb.toString());
+        } catch (RuntimeException ignored) {
+            // Never allow diagnostic logger failures to affect auth state transitions.
+        }
+    }
+
+    private void logPost2faSummary(String phase, AppleGsaAuthSession session) {
+        if (diagnosticLogger == null) {
+            return;
+        }
+        AppleAccountVaultCodec.SanitizedStatus st = session.sanitizedStatus();
+        String msg = "stage=post2faSummary phase=" + sanitizeDiagToken(phase)
+                + " masterUpgraded=" + session.lastMasterTokenUpgraded()
+                + " cookieBinary=" + session.sessionCookieIsBinary()
+                + " hasDsid=" + session.hasDsid()
+                + " hasPet=" + st.hasPet()
+                + " hasPlt=" + st.hasPlt()
+                + " hasIdmsData=" + st.hasIdmsData()
+                + " hasPassbook=" + st.hasPassbookAuth()
+                + " hasStorefront=" + session.hasStorefront()
+                + "; values logged=false.";
+        try {
+            diagnosticLogger.accept(msg);
         } catch (RuntimeException ignored) {
             // Never allow diagnostic logger failures to affect auth state transitions.
         }

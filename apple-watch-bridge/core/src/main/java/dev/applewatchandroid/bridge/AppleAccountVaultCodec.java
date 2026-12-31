@@ -413,8 +413,7 @@ final class AppleAccountVaultCodec {
                     (petTokenUtf8 != null && petTokenUtf8.length > 0)
                             || serviceTokens.containsKey(TOKEN_PET),
                     serviceTokens.containsKey(TOKEN_PLT),
-                    (idmsDataUtf8 != null && idmsDataUtf8.length > 0)
-                            || serviceTokens.containsKey(TOKEN_IDMSDATA),
+                    serviceTokens.containsKey(TOKEN_IDMSDATA),
                     serviceTokens.containsKey(TOKEN_PASSBOOK_AUTH),
                     new ArrayList<>(sortedNames));
         }

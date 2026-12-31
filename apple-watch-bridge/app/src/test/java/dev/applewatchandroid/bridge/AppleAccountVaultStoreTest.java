@@ -79,6 +79,8 @@ public final class AppleAccountVaultStoreTest {
         Map<String, AppleAccountVaultCodec.TokenEntry> tokens = new LinkedHashMap<>();
         tokens.put(AppleAccountVaultCodec.TOKEN_PLT, new AppleAccountVaultCodec.TokenEntry(
                 "plt-secret".getBytes(StandardCharsets.UTF_8), Long.valueOf(86400L), Long.valueOf(1_760_000_000_000L)));
+        tokens.put(AppleAccountVaultCodec.TOKEN_IDMSDATA, new AppleAccountVaultCodec.TokenEntry(
+                "idmsdata-token-secret".getBytes(StandardCharsets.UTF_8), Long.valueOf(3600L), null));
         tokens.put(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH, new AppleAccountVaultCodec.TokenEntry(
                 "pb-secret".getBytes(StandardCharsets.UTF_8), Long.valueOf(3600L), null));
         try {

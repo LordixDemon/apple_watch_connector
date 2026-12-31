@@ -622,18 +622,21 @@ public final class AppleGsaPhaseA2Test {
             assertTrue(authed.status().hasPet());
             assertTrue(authed.status().hasPlt());
             assertTrue(authed.status().hasIdmsData());
+            assertTrue(session.lastMasterTokenUpgraded());
+            assertTrue(session.sessionCookieIsBinary());
             assertEquals("hsa2", authed.status().authType());
 
-            // Mint com.apple.gs.pb.auth via o="apptokens" preserving String cookie type.
+            // Mint com.apple.gs.pb.auth via o="apptokens" using upgraded binary cookie from X-Apple-Encrypted-Session-Key.
             AppleAccountVaultCodec.SanitizedStatus afterAppTokens =
                     session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
             assertTrue(afterAppTokens.hasPassbookAuth());
-            assertTrue(backend.lastAppTokensCookie instanceof String);
-            assertEquals("spd-string-cookie", backend.lastAppTokensCookie);
+            assertTrue(backend.lastAppTokensCookie instanceof byte[]);
+            assertArrayEquals("enc-sk-bytes".getBytes(StandardCharsets.UTF_8), (byte[]) backend.lastAppTokensCookie);
 
             // Export vault record and verify all harvested secrets + redaction.
             try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
-                assertTrue(rec.sessionCookieIsString());
+                assertFalse(rec.sessionCookieIsString());
+                assertArrayEquals("enc-sk-bytes".getBytes(StandardCharsets.UTF_8), rec.sessionCookieC());
                 assertEquals("gs-master-upgraded", new String(rec.gsIdmsTokenUtf8(), StandardCharsets.UTF_8));
                 assertEquals("pet-secret-val", new String(rec.petTokenUtf8(), StandardCharsets.UTF_8));
                 assertEquals("hb-secret-val", new String(rec.hbTokenUtf8(), StandardCharsets.UTF_8));
@@ -714,11 +717,12 @@ public final class AppleGsaPhaseA2Test {
 
             session.fetchAppTokens(List.of("com.apple.gs.pb.auth"));
             assertTrue(backend.lastAppTokensCookie instanceof byte[]);
-            assertArrayEquals(spdBinaryCookie, (byte[]) backend.lastAppTokensCookie);
+            assertArrayEquals("enc-sk-bytes".getBytes(StandardCharsets.UTF_8),
+                    (byte[]) backend.lastAppTokensCookie);
 
             try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
                 assertFalse(rec.sessionCookieIsString());
-                assertArrayEquals(spdBinaryCookie, rec.sessionCookieC());
+                assertArrayEquals("enc-sk-bytes".getBytes(StandardCharsets.UTF_8), rec.sessionCookieC());
                 // Verify comma-space (", ") X-Apple-GS-Token splitting harvested both tokens.
                 try (AppleAccountVaultCodec.TokenEntry plt = rec.copyServiceToken(AppleAccountVaultCodec.TOKEN_PLT);
                      AppleAccountVaultCodec.TokenEntry idms = rec.copyServiceToken(AppleAccountVaultCodec.TOKEN_IDMSDATA)) {
@@ -732,6 +736,57 @@ public final class AppleGsaPhaseA2Test {
             session.destroy();
             assertEquals(AppleGsaAuthSession.State.CLOSED, session.state());
             assertFalse(session.sanitizedStatus().signedIn());
+        }
+
+        // Direct non-2FA sign-in preserves both binary and String spd["c"] cookie types verbatim.
+        MockGsaBackend directBinaryBackend = new MockGsaBackend(
+                "bob@example.com".toCharArray(),
+                "Pass1234!".toCharArray(),
+                leafCertHash,
+                sk,
+                neg1BinaryCookie,
+                spdBinaryCookie,
+                false,
+                false,
+                null);
+        try (AppleGsaAuthSession directBinarySession = newSession(directBinaryBackend, () -> 1_760_000_000_000L)) {
+            AppleGsaAuthSession.AuthOutcome out =
+                    directBinarySession.beginSignIn("bob@example.com".toCharArray(), "Pass1234!".toCharArray());
+            assertTrue(out instanceof AppleGsaAuthSession.AuthOutcome.Authenticated);
+            assertFalse(directBinarySession.lastMasterTokenUpgraded());
+            assertTrue(directBinarySession.sessionCookieIsBinary());
+            directBinarySession.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+            assertTrue(directBinaryBackend.lastAppTokensCookie instanceof byte[]);
+            assertArrayEquals(spdBinaryCookie, (byte[]) directBinaryBackend.lastAppTokensCookie);
+            try (AppleAccountVaultCodec.VaultRecord rec = directBinarySession.exportVaultRecord(null)) {
+                assertFalse(rec.sessionCookieIsString());
+                assertArrayEquals(spdBinaryCookie, rec.sessionCookieC());
+            }
+        }
+
+        MockGsaBackend directStringBackend = new MockGsaBackend(
+                "bob@example.com".toCharArray(),
+                "Pass1234!".toCharArray(),
+                leafCertHash,
+                sk,
+                "neg1-str-cookie",
+                "spd-string-cookie",
+                false,
+                false,
+                null);
+        try (AppleGsaAuthSession directStringSession = newSession(directStringBackend, () -> 1_760_000_000_000L)) {
+            AppleGsaAuthSession.AuthOutcome out =
+                    directStringSession.beginSignIn("bob@example.com".toCharArray(), "Pass1234!".toCharArray());
+            assertTrue(out instanceof AppleGsaAuthSession.AuthOutcome.Authenticated);
+            assertFalse(directStringSession.lastMasterTokenUpgraded());
+            assertFalse(directStringSession.sessionCookieIsBinary());
+            directStringSession.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+            assertTrue(directStringBackend.lastAppTokensCookie instanceof String);
+            assertEquals("spd-string-cookie", directStringBackend.lastAppTokensCookie);
+            try (AppleAccountVaultCodec.VaultRecord rec = directStringSession.exportVaultRecord(null)) {
+                assertTrue(rec.sessionCookieIsString());
+                assertArrayEquals("spd-string-cookie".getBytes(StandardCharsets.UTF_8), rec.sessionCookieC());
+            }
         }
     }
 
@@ -1320,7 +1375,8 @@ public final class AppleGsaPhaseA2Test {
         LinkedHashMap<String, AppleAccountVaultCodec.TokenEntry> tokens = new LinkedHashMap<>();
         for (int i = 0; i < AppleAccountVaultCodec.MAX_SERVICE_TOKENS; i++) {
             String name = i == 0 ? AppleAccountVaultCodec.TOKEN_PLT
-                    : (i == 1 ? AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH : "com.apple.gs.svc." + i);
+                    : (i == 1 ? AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH
+                    : (i == 2 ? AppleAccountVaultCodec.TOKEN_IDMSDATA : "com.apple.gs.svc." + i));
             tokens.put(name, new AppleAccountVaultCodec.TokenEntry(
                     ("tok-value-" + i).getBytes(StandardCharsets.UTF_8),
                     Long.valueOf(3600L + i),
@@ -1441,9 +1497,318 @@ public final class AppleGsaPhaseA2Test {
             assertNull(original.petTokenUtf8());
             assertNull(original.sessionKeySk());
             assertFalse(original.sanitizedStatus().signedIn());
+
+            // VaultRecord with only idmsDataUtf8 (2FA continuation blob) and no TOKEN_IDMSDATA
+            // MUST report hasIdmsData() == false.
+            try (AppleAccountVaultCodec.VaultRecord contOnly = new AppleAccountVaultCodec.VaultRecord(
+                    AppleAccountVaultCodec.SCHEMA_VERSION,
+                    1_760_000_000_000L,
+                    "WATCH_DIRECT",
+                    "hsa2",
+                    false,
+                    "alice@example.com".getBytes(StandardCharsets.UTF_8),
+                    "001234-ADSID".getBytes(StandardCharsets.UTF_8),
+                    "123456789".getBytes(StandardCharsets.UTF_8),
+                    "master-gs-token".getBytes(StandardCharsets.UTF_8),
+                    sk, null, null, null, null, null, null, null,
+                    "continuation-blob-only".getBytes(StandardCharsets.UTF_8),
+                    "DEV-UUID".getBytes(StandardCharsets.UTF_8),
+                    null,
+                    Map.of())) {
+                assertFalse("2FA continuation idmsDataUtf8 alone must not set hasIdmsData",
+                        contOnly.sanitizedStatus().hasIdmsData());
+            }
         } finally {
             for (AppleAccountVaultCodec.TokenEntry e : tokens.values()) {
                 e.destroy();
+            }
+        }
+    }
+
+    @Test
+    public void post2faAtomicThreeHeaderMasterTokenUpgradeAndPartialHeaderRejection() throws Exception {
+        byte[] leafCertHash = DurableFileIo.newSha256().digest("gsa-atomic-upgrade".getBytes(StandardCharsets.US_ASCII));
+        byte[] pre2faSk = new byte[32];
+        Arrays.fill(pre2faSk, (byte) 0x21);
+        byte[] post2faSk = new byte[32];
+        Arrays.fill(post2faSk, (byte) 0x89);
+        byte[] upgradedCookie = new byte[]{0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F};
+
+        // (a) Full 3-header upgrade atomically replaces (t, sk, encryptedSessionKey, c) with binary c
+        //     and fetchAppTokens authenticates with post2faSk + upgradedCookie.
+        MockGsaBackend fullUpgradeBackend = new MockGsaBackend(
+                "atomic@example.com".toCharArray(), "AtomicPass!1".toCharArray(),
+                leafCertHash, pre2faSk, "neg1-c", "spd-string-cookie", true, true, null);
+        fullUpgradeBackend.appTokensSkOverride = post2faSk;
+        LinkedHashMap<String, List<String>> fullHdrs = new LinkedHashMap<>();
+        fullHdrs.put("X-Apple-Identity-Token", List.of(
+                Base64.getEncoder().encodeToString("com.apple.gs.idms:gs-master-post2fa:86400".getBytes(StandardCharsets.UTF_8))));
+        fullHdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(post2faSk)));
+        fullHdrs.put("X-Apple-Encrypted-Session-Key", List.of(Base64.getEncoder().encodeToString(upgradedCookie)));
+        fullHdrs.put("X-Apple-AK-Auth-Type", List.of("HSA2"));
+        fullUpgradeBackend.overrideValidateResponse =
+                new AppleGsaHttpClient.HttpResponse(200, fullHdrs, new byte[0], leafCertHash);
+
+        try (AppleGsaAuthSession session = newSession(fullUpgradeBackend, () -> 1_760_000_000_000L)) {
+            session.beginSignIn("atomic@example.com".toCharArray(), "AtomicPass!1".toCharArray());
+            session.submitTrustedDeviceCode("654321".toCharArray());
+            assertTrue(session.lastMasterTokenUpgraded());
+            assertTrue(session.sessionCookieIsBinary());
+
+            AppleAccountVaultCodec.SanitizedStatus afterApp =
+                    session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+            assertTrue(afterApp.hasPassbookAuth());
+            assertTrue(fullUpgradeBackend.lastAppTokensCookie instanceof byte[]);
+            assertArrayEquals(upgradedCookie, (byte[]) fullUpgradeBackend.lastAppTokensCookie);
+
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertFalse(rec.sessionCookieIsString());
+                assertEquals("gs-master-post2fa", new String(rec.gsIdmsTokenUtf8(), StandardCharsets.UTF_8));
+                assertArrayEquals(post2faSk, rec.sessionKeySk());
+                assertArrayEquals(upgradedCookie, rec.encryptedSessionKey());
+                assertArrayEquals(upgradedCookie, rec.sessionCookieC());
+            }
+        }
+
+        // (b) Missing X-Apple-Encrypted-Session-Key leaves pre-2FA (t, sk, c) completely untouched.
+        MockGsaBackend missingEncSkBackend = new MockGsaBackend(
+                "atomic@example.com".toCharArray(), "AtomicPass!1".toCharArray(),
+                leafCertHash, pre2faSk, "neg1-c", "spd-string-cookie", true, true, null);
+        LinkedHashMap<String, List<String>> missingEncSkHdrs = new LinkedHashMap<>();
+        missingEncSkHdrs.put("X-Apple-Identity-Token", List.of(
+                Base64.getEncoder().encodeToString("com.apple.gs.idms:gs-master-partial:86400".getBytes(StandardCharsets.UTF_8))));
+        missingEncSkHdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(post2faSk)));
+        missingEncSkBackend.overrideValidateResponse =
+                new AppleGsaHttpClient.HttpResponse(200, missingEncSkHdrs, new byte[0], leafCertHash);
+
+        try (AppleGsaAuthSession session = newSession(missingEncSkBackend, () -> 1_760_000_000_000L)) {
+            session.beginSignIn("atomic@example.com".toCharArray(), "AtomicPass!1".toCharArray());
+            session.submitTrustedDeviceCode("654321".toCharArray());
+            assertFalse(session.lastMasterTokenUpgraded());
+            assertFalse(session.sessionCookieIsBinary());
+
+            session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+            assertTrue(missingEncSkBackend.lastAppTokensCookie instanceof String);
+            assertEquals("spd-string-cookie", missingEncSkBackend.lastAppTokensCookie);
+
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertTrue(rec.sessionCookieIsString());
+                assertEquals("gs-master-initial", new String(rec.gsIdmsTokenUtf8(), StandardCharsets.UTF_8));
+                assertArrayEquals(pre2faSk, rec.sessionKeySk());
+                assertNull(rec.encryptedSessionKey());
+                assertEquals("spd-string-cookie", new String(rec.sessionCookieC(), StandardCharsets.UTF_8));
+            }
+        }
+
+        // (c) Wrong-length X-Apple-Session-Key (16B != 32B) leaves pre-2FA (t, sk, c) untouched.
+        MockGsaBackend badSkLenBackend = new MockGsaBackend(
+                "atomic@example.com".toCharArray(), "AtomicPass!1".toCharArray(),
+                leafCertHash, pre2faSk, "neg1-c", "spd-string-cookie", true, true, null);
+        LinkedHashMap<String, List<String>> badSkHdrs = new LinkedHashMap<>();
+        badSkHdrs.put("X-Apple-Identity-Token", List.of(
+                Base64.getEncoder().encodeToString("com.apple.gs.idms:gs-master-badsk:86400".getBytes(StandardCharsets.UTF_8))));
+        badSkHdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(new byte[16])));
+        badSkHdrs.put("X-Apple-Encrypted-Session-Key", List.of(Base64.getEncoder().encodeToString(upgradedCookie)));
+        badSkLenBackend.overrideValidateResponse =
+                new AppleGsaHttpClient.HttpResponse(200, badSkHdrs, new byte[0], leafCertHash);
+
+        try (AppleGsaAuthSession session = newSession(badSkLenBackend, () -> 1_760_000_000_000L)) {
+            session.beginSignIn("atomic@example.com".toCharArray(), "AtomicPass!1".toCharArray());
+            session.submitTrustedDeviceCode("654321".toCharArray());
+            assertFalse(session.lastMasterTokenUpgraded());
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertTrue(rec.sessionCookieIsString());
+                assertEquals("gs-master-initial", new String(rec.gsIdmsTokenUtf8(), StandardCharsets.UTF_8));
+                assertArrayEquals(pre2faSk, rec.sessionKeySk());
+                assertNull(rec.encryptedSessionKey());
+                assertEquals("spd-string-cookie", new String(rec.sessionCookieC(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    @Test
+    public void validatePlistAndSmsJsonBodyHarvestMetadataAndRejectMalformedControlChars() throws Exception {
+        byte[] leafCertHash = DurableFileIo.newSha256().digest("gsa-body-harvest".getBytes(StandardCharsets.US_ASCII));
+        byte[] sk = new byte[32];
+        Arrays.fill(sk, (byte) 0x45);
+
+        // (a) /validate 2xx plist Response populates DsPrsId/adsid/acname/storefront/PET/t
+        //     without X-Apple-DSID header, while rejecting malformed control-char idmsdata.
+        MockGsaBackend plistBackend = new MockGsaBackend(
+                "body@example.com".toCharArray(), "BodyPass!1".toCharArray(),
+                leafCertHash, sk, "neg1-c", "spd-c", true, true, "spd-idms-clean");
+        plistBackend.omitDsidInSpd = true;
+        LinkedHashMap<String, Object> respDict = new LinkedHashMap<>();
+        respDict.put("Status", Map.of("ec", Long.valueOf(0L), "hsc", Long.valueOf(200L)));
+        respDict.put("DsPrsId", "987654321");
+        respDict.put("adsid", "001234-BODY");
+        respDict.put("acname", "body.harvest@example.com");
+        respDict.put("idmsdata", "bad\r\ninjected");
+        respDict.put("storefront", "143441-1,29");
+        respDict.put("PET", "pet-from-validate-body");
+        respDict.put("t", Map.of(
+                AppleAccountVaultCodec.TOKEN_IDMSDATA,
+                Map.of("token", "idms-tok-from-body", "duration", Long.valueOf(3600L))));
+        byte[] validatePlist = BoundedXmlPlistParser.encodeXmlPlist(
+                Map.of("Response", respDict), 16 * 1024, 8, 128);
+        LinkedHashMap<String, List<String>> minimalUpgradeHdrs = new LinkedHashMap<>();
+        minimalUpgradeHdrs.put("X-Apple-Identity-Token", List.of(
+                Base64.getEncoder().encodeToString("com.apple.gs.idms:gs-master-body:86400".getBytes(StandardCharsets.UTF_8))));
+        minimalUpgradeHdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(sk)));
+        minimalUpgradeHdrs.put("X-Apple-Encrypted-Session-Key", List.of(
+                Base64.getEncoder().encodeToString("enc-body-c".getBytes(StandardCharsets.UTF_8))));
+        plistBackend.overrideValidateResponse =
+                new AppleGsaHttpClient.HttpResponse(200, minimalUpgradeHdrs, validatePlist, leafCertHash);
+
+        try (AppleGsaAuthSession session = newSession(plistBackend, () -> 1_760_000_000_000L)) {
+            session.beginSignIn("body@example.com".toCharArray(), "BodyPass!1".toCharArray());
+            assertFalse(session.hasDsid());
+            assertFalse(session.hasStorefront());
+
+            AppleGsaAuthSession.AuthOutcome.Authenticated authed =
+                    session.submitTrustedDeviceCode("654321".toCharArray());
+            assertTrue(session.hasDsid());
+            assertTrue(session.hasStorefront());
+            assertTrue(authed.status().hasPet());
+            assertTrue(authed.status().hasIdmsData());
+
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertEquals("987654321", new String(rec.dsidUtf8(), StandardCharsets.UTF_8));
+                assertEquals("001234-BODY", new String(rec.altDsidUtf8(), StandardCharsets.UTF_8));
+                assertEquals("body.harvest@example.com", new String(rec.appleIdUtf8(), StandardCharsets.UTF_8));
+                assertEquals("143441-1,29", new String(rec.storefrontUtf8(), StandardCharsets.UTF_8));
+                assertEquals("spd-idms-clean", new String(rec.idmsDataUtf8(), StandardCharsets.UTF_8));
+                assertEquals("pet-from-validate-body", new String(rec.petTokenUtf8(), StandardCharsets.UTF_8));
+                try (AppleAccountVaultCodec.TokenEntry tok = rec.copyServiceToken(AppleAccountVaultCodec.TOKEN_IDMSDATA)) {
+                    assertNotNull(tok);
+                    assertEquals("idms-tok-from-body", new String(tok.valueUtf8(), StandardCharsets.UTF_8));
+                }
+            }
+        }
+
+        // (b) Direct zero-String byte[] validation in harvestSecondaryAuthBodyInto:
+        //     rejects C0/DEL, UTF-8 C1 (0xC2 0x85), invalid UTF-8, and non-ASCII idmsdata;
+        //     accepts valid UTF-8 acname/adsid and printable ASCII idmsdata.
+        try (AppleGsaResponseHarvester.HarvestedData harvested = new AppleGsaResponseHarvester.HarvestedData()) {
+            LinkedHashMap<String, Object> badBytesMap = new LinkedHashMap<>();
+            badBytesMap.put("adsid", new byte[]{'a', 'b', (byte) 0xC2, (byte) 0x85, 'c'}); // UTF-8 C1 U+0085
+            badBytesMap.put("acname", new byte[]{'u', (byte) 0x7F, 's'}); // DEL
+            badBytesMap.put("idmsdata", new byte[]{'o', 'k', (byte) 0xC3, (byte) 0xA9}); // non-ASCII
+            AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(badBytesMap, harvested);
+            assertNull(harvested.altDsidUtf8);
+            assertNull(harvested.appleIdUtf8);
+            assertNull(harvested.idmsDataUtf8);
+
+            LinkedHashMap<String, Object> badUtf8Map = new LinkedHashMap<>();
+            badUtf8Map.put("adsid", new byte[]{(byte) 0xFF, (byte) 0xFE});
+            badUtf8Map.put("acname", new byte[]{'a', 0x0A, 'b'}); // C0 LF
+            AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(badUtf8Map, harvested);
+            assertNull(harvested.altDsidUtf8);
+            assertNull(harvested.appleIdUtf8);
+
+            LinkedHashMap<String, Object> validBytesMap = new LinkedHashMap<>();
+            validBytesMap.put("adsid", "001234-BYTES".getBytes(StandardCharsets.UTF_8));
+            validBytesMap.put("acname", "caf\u00E9@example.com".getBytes(StandardCharsets.UTF_8));
+            validBytesMap.put("idmsdata", "ascii-idms-123".getBytes(StandardCharsets.US_ASCII));
+            AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(validBytesMap, harvested);
+            assertEquals("001234-BYTES", new String(harvested.altDsidUtf8, StandardCharsets.UTF_8));
+            assertEquals("caf\u00E9@example.com", new String(harvested.appleIdUtf8, StandardCharsets.UTF_8));
+            assertEquals("ascii-idms-123", new String(harvested.idmsDataUtf8, StandardCharsets.US_ASCII));
+        }
+
+        // (c) SMS JSON 2xx body harvests DsPrsId & storefront on submitSmsCode (transitionToAuthenticated=true).
+        MockGsaBackend smsBackend = new MockGsaBackend(
+                "smsbody@example.com".toCharArray(), "SmsBody!1".toCharArray(),
+                leafCertHash, sk, "neg1-c", "spd-c", true, true, null);
+        smsBackend.omitDsidInSpd = true;
+        smsBackend.overrideSmsRequestBody = "{\"DsPrsId\":111222333,\"storefront\":\"143441-1,29\"}";
+        smsBackend.overrideSmsSubmitBody = "{\"DsPrsId\":555666777,\"storefront\":\"143444-2,32\"}";
+        try (AppleGsaAuthSession session = newSession(smsBackend, () -> 1_760_000_000_000L)) {
+            session.beginSignIn("smsbody@example.com".toCharArray(), "SmsBody!1".toCharArray());
+            session.requestSmsCode(1);
+            assertFalse("requestSmsCode (transitionToAuthenticated=false) must not harvest DsPrsId",
+                    session.hasDsid());
+            assertFalse("requestSmsCode (transitionToAuthenticated=false) must not harvest storefront",
+                    session.hasStorefront());
+            session.submitSmsCode(1, "654321".toCharArray());
+            assertTrue(session.hasDsid());
+            assertTrue(session.hasStorefront());
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertEquals("555666777", new String(rec.dsidUtf8(), StandardCharsets.UTF_8));
+                assertEquals("143444-2,32", new String(rec.storefrontUtf8(), StandardCharsets.UTF_8));
+            }
+        }
+    }
+
+    @Test
+    public void preSecondFactorServiceTokensClearedOn2faCompletionButPreservedOnDirectSignIn() throws Exception {
+        byte[] leafCertHash = DurableFileIo.newSha256().digest("gsa-pre2fa-clear".getBytes(StandardCharsets.US_ASCII));
+        byte[] sk = new byte[32];
+        Arrays.fill(sk, (byte) 0x52);
+
+        Map<String, Object> staleTokens = new LinkedHashMap<>();
+        staleTokens.put(AppleAccountVaultCodec.TOKEN_PLT, Map.of("token", "stale-pre2fa-plt", "duration", Long.valueOf(3600L)));
+        staleTokens.put(AppleAccountVaultCodec.TOKEN_IDMSDATA, Map.of("token", "stale-pre2fa-idmsdata", "duration", Long.valueOf(3600L)));
+        staleTokens.put(AppleAccountVaultCodec.TOKEN_PET, Map.of("token", "stale-pre2fa-pet", "duration", Long.valueOf(600L)));
+
+        // (a) 2FA completion wipes pre-2FA spd["t"] and direct PET when /validate headers don't carry them.
+        MockGsaBackend twoFaBackend = new MockGsaBackend(
+                "clear2fa@example.com".toCharArray(), "ClearPass!1".toCharArray(),
+                leafCertHash, sk, "neg1-c", "spd-c", true, true, "cont-idms-blob");
+        twoFaBackend.spdTokens = staleTokens;
+        twoFaBackend.spdDirectPet = "stale-direct-pet";
+        LinkedHashMap<String, List<String>> noServiceTokenHdrs = new LinkedHashMap<>();
+        noServiceTokenHdrs.put("X-Apple-Identity-Token", List.of(
+                Base64.getEncoder().encodeToString("com.apple.gs.idms:gs-master-clean:86400".getBytes(StandardCharsets.UTF_8))));
+        noServiceTokenHdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(sk)));
+        noServiceTokenHdrs.put("X-Apple-Encrypted-Session-Key", List.of(
+                Base64.getEncoder().encodeToString("enc-clean-c".getBytes(StandardCharsets.UTF_8))));
+        twoFaBackend.overrideValidateResponse =
+                new AppleGsaHttpClient.HttpResponse(200, noServiceTokenHdrs, new byte[0], leafCertHash);
+
+        try (AppleGsaAuthSession session = newSession(twoFaBackend, () -> 1_760_000_000_000L)) {
+            session.beginSignIn("clear2fa@example.com".toCharArray(), "ClearPass!1".toCharArray());
+            // SMS trigger (transitionToAuthenticated=false) must NOT clear pre-2FA tokens yet.
+            session.requestSmsCode(1);
+            assertTrue(session.sanitizedStatus().hasPlt());
+            assertTrue(session.sanitizedStatus().hasIdmsData());
+
+            AppleGsaAuthSession.AuthOutcome.Authenticated authed =
+                    session.submitTrustedDeviceCode("654321".toCharArray());
+            assertFalse("Stale pre-2FA PLT must be cleared on 2FA completion", authed.status().hasPlt());
+            assertFalse("Stale pre-2FA idmsdata token must be cleared on 2FA completion", authed.status().hasIdmsData());
+            assertFalse("Stale pre-2FA PET must be cleared on 2FA completion", authed.status().hasPet());
+
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertTrue(rec.copyServiceTokens().isEmpty());
+                assertNull(rec.petTokenUtf8());
+                assertEquals("cont-idms-blob", new String(rec.idmsDataUtf8(), StandardCharsets.UTF_8));
+                assertEquals("001234-ABCD", new String(rec.altDsidUtf8(), StandardCharsets.UTF_8));
+                assertEquals("987654321", new String(rec.dsidUtf8(), StandardCharsets.UTF_8));
+                assertEquals("gs-master-clean", new String(rec.gsIdmsTokenUtf8(), StandardCharsets.UTF_8));
+            }
+        }
+
+        // (b) Non-2FA direct sign-in preserves spd["t"] intact.
+        MockGsaBackend directBackend = new MockGsaBackend(
+                "direct@example.com".toCharArray(), "DirectPass!1".toCharArray(),
+                leafCertHash, sk, "neg1-c", "spd-c", false, true, null);
+        directBackend.spdTokens = staleTokens;
+        try (AppleGsaAuthSession session = newSession(directBackend, () -> 1_760_000_000_000L)) {
+            AppleGsaAuthSession.AuthOutcome out =
+                    session.beginSignIn("direct@example.com".toCharArray(), "DirectPass!1".toCharArray());
+            assertTrue(out instanceof AppleGsaAuthSession.AuthOutcome.Authenticated);
+            AppleAccountVaultCodec.SanitizedStatus st = ((AppleGsaAuthSession.AuthOutcome.Authenticated) out).status();
+            assertTrue(st.hasPlt());
+            assertTrue(st.hasIdmsData());
+            assertTrue(st.hasPet());
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null);
+                 AppleAccountVaultCodec.TokenEntry plt = rec.copyServiceToken(AppleAccountVaultCodec.TOKEN_PLT);
+                 AppleAccountVaultCodec.TokenEntry idms = rec.copyServiceToken(AppleAccountVaultCodec.TOKEN_IDMSDATA)) {
+                assertNotNull(plt);
+                assertNotNull(idms);
+                assertEquals("stale-pre2fa-plt", new String(plt.valueUtf8(), StandardCharsets.UTF_8));
+                assertEquals("stale-pre2fa-idmsdata", new String(idms.valueUtf8(), StandardCharsets.UTF_8));
             }
         }
     }
@@ -1977,6 +2342,12 @@ public final class AppleGsaPhaseA2Test {
         AppleGsaHttpClient.HttpResponse overrideValidateResponse;
         AppleGsaHttpClient.HttpResponse overrideAppTokensResponse;
         Map<String, List<String>> overrideAuthHeaders;
+        byte[] appTokensSkOverride;
+        boolean omitDsidInSpd;
+        Map<String, Object> spdTokens;
+        String spdDirectPet;
+        String overrideSmsRequestBody;
+        String overrideSmsSubmitBody;
 
         private SyntheticSrpServer currentSrp;
         private byte[] lastA2k;
@@ -2046,10 +2417,13 @@ public final class AppleGsaPhaseA2Test {
             }
             if ("/auth/verify/phone".equals(path)) {
                 lastSmsRequestMethod = request.method();
+                String smsReqBody = (overrideSmsRequestBody != null && !overrideSmsRequestBody.isEmpty())
+                        ? overrideSmsRequestBody
+                        : "{}";
                 return new AppleGsaHttpClient.HttpResponse(
                         200,
                         Map.of("X-Apple-I-Cont-Sms", List.of("cont-sms-1")),
-                        "{}".getBytes(StandardCharsets.UTF_8),
+                        smsReqBody.getBytes(StandardCharsets.UTF_8),
                         leafCertHash);
             }
             if ("/auth/verify/phone/securitycode".equals(path)) {
@@ -2125,7 +2499,9 @@ public final class AppleGsaPhaseA2Test {
 
                 LinkedHashMap<String, Object> spdMap = new LinkedHashMap<>();
                 spdMap.put("adsid", "001234-ABCD");
-                spdMap.put("dsid", "987654321");
+                if (!omitDsidInSpd) {
+                    spdMap.put("dsid", "987654321");
+                }
                 spdMap.put("GsIdmsToken", "gs-master-initial");
                 spdMap.put("sk", sk);
                 if (spdCookie != null) {
@@ -2133,6 +2509,12 @@ public final class AppleGsaPhaseA2Test {
                 }
                 if (spdIdmsData != null) {
                     spdMap.put("idmsdata", spdIdmsData);
+                }
+                if (spdTokens != null) {
+                    spdMap.put("t", spdTokens);
+                }
+                if (spdDirectPet != null) {
+                    spdMap.put("PET", spdDirectPet);
                 }
                 byte[] spdPlain = BoundedXmlPlistParser.encodeXmlPlist(spdMap, 16 * 1024, 8, 128);
                 try {
@@ -2175,8 +2557,9 @@ public final class AppleGsaPhaseA2Test {
                 try {
                     @SuppressWarnings("unchecked")
                     List<String> apps = (List<String>) req.get("app");
+                    byte[] effectiveSk = appTokensSkOverride != null ? appTokensSkOverride : sk;
                     byte[] expected = AppleGsaSrpClient.computeAppTokensChecksum(
-                            sk, ((String) req.get("u")).getBytes(StandardCharsets.UTF_8), apps);
+                            effectiveSk, ((String) req.get("u")).getBytes(StandardCharsets.UTF_8), apps);
                     if (!MessageDigest.isEqual(expected, (byte[]) req.get("checksum"))) {
                         throw new IOException("Mock apptokens checksum mismatch");
                     }
@@ -2187,7 +2570,7 @@ public final class AppleGsaPhaseA2Test {
                             16 * 1024, 8, 128);
                     byte[] iv16 = new byte[16];
                     Arrays.fill(iv16, (byte) 0x5A);
-                    byte[] et = AppleGsaSrpClient.encryptAppTokensEtForTest(sk, iv16, etPlain);
+                    byte[] et = AppleGsaSrpClient.encryptAppTokensEtForTest(effectiveSk, iv16, etPlain);
                     byte[] resp = BoundedXmlPlistParser.encodeXmlPlist(
                             Map.of("Response", Map.of(
                                     "Status", Map.of("ec", Long.valueOf(0L), "hsc", Long.valueOf(200L)),
@@ -2241,8 +2624,9 @@ public final class AppleGsaPhaseA2Test {
                 return new AppleGsaHttpClient.HttpResponse(
                         400, Map.of(), body.getBytes(StandardCharsets.UTF_8), leafCertHash);
             }
+            String smsBody = overrideSmsSubmitBody != null ? overrideSmsSubmitBody : "{}";
             return new AppleGsaHttpClient.HttpResponse(
-                    200, post2faSuccessHeaders(), "{}".getBytes(StandardCharsets.UTF_8), leafCertHash);
+                    200, post2faSuccessHeaders(), smsBody.getBytes(StandardCharsets.UTF_8), leafCertHash);
         }
 
         private Map<String, List<String>> post2faSuccessHeaders() {

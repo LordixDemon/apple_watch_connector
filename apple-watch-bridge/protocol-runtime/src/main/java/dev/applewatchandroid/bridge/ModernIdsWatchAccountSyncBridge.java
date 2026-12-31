@@ -123,6 +123,9 @@ final class ModernIdsWatchAccountSyncBridge {
                 if (decoded.underlyingErrorChain() != null) {
                     replyLog.append(" underlying=").append(decoded.underlyingErrorChain());
                 }
+                if (decoded.proxiedAuthRequested()) {
+                    replyLog.append(" proxiedAuth=true");
+                }
                 replyLog.append("; values logged=false.");
                 log(replyLog.toString());
                 return;

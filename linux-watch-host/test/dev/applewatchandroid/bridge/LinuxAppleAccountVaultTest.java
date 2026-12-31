@@ -86,6 +86,8 @@ public final class LinuxAppleAccountVaultTest {
             Map<String, AppleAccountVaultCodec.TokenEntry> tokens = new LinkedHashMap<>();
             tokens.put(AppleAccountVaultCodec.TOKEN_PLT, new AppleAccountVaultCodec.TokenEntry(
                     "desktop-plt".getBytes(StandardCharsets.UTF_8), Long.valueOf(86400L), null));
+            tokens.put(AppleAccountVaultCodec.TOKEN_IDMSDATA, new AppleAccountVaultCodec.TokenEntry(
+                    "desktop-idms-token".getBytes(StandardCharsets.UTF_8), Long.valueOf(3600L), null));
             tokens.put(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH, new AppleAccountVaultCodec.TokenEntry(
                     "desktop-pb".getBytes(StandardCharsets.UTF_8), Long.valueOf(3600L), null));
 
@@ -173,6 +175,8 @@ public final class LinuxAppleAccountVaultTest {
             Map<String, AppleAccountVaultCodec.TokenEntry> tokens = new LinkedHashMap<>();
             tokens.put(AppleAccountVaultCodec.TOKEN_PLT, new AppleAccountVaultCodec.TokenEntry(
                     "desktop-sync-plt".getBytes(StandardCharsets.UTF_8), 86400L, null));
+            tokens.put(AppleAccountVaultCodec.TOKEN_IDMSDATA, new AppleAccountVaultCodec.TokenEntry(
+                    "desktop-sync-idms".getBytes(StandardCharsets.UTF_8), 3600L, null));
             try (AppleAccountVaultCodec.VaultRecord record = new AppleAccountVaultCodec.VaultRecord(
                     AppleAccountVaultCodec.SCHEMA_VERSION,
                     1_760_000_000_000L,

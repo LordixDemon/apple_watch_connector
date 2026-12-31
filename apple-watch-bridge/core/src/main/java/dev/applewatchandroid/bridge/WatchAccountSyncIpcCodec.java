@@ -322,15 +322,10 @@ final class WatchAccountSyncIpcCodec {
                     plt = pltEntry.valueUtf8();
                 }
             }
-            idmsData = vault.idmsDataUtf8();
-            if (!hasBytes(idmsData)) {
-                wipe(idmsData);
-                idmsData = null;
-                try (AppleAccountVaultCodec.TokenEntry idmsEntry =
-                             vault.copyServiceToken(AppleAccountVaultCodec.TOKEN_IDMSDATA)) {
-                    if (idmsEntry != null) {
-                        idmsData = idmsEntry.valueUtf8();
-                    }
+            try (AppleAccountVaultCodec.TokenEntry idmsEntry =
+                         vault.copyServiceToken(AppleAccountVaultCodec.TOKEN_IDMSDATA)) {
+                if (idmsEntry != null) {
+                    idmsData = idmsEntry.valueUtf8();
                 }
             }
             // Populate Yorktown PLT + idmsData atomically as a pair ONLY when both are non-empty.

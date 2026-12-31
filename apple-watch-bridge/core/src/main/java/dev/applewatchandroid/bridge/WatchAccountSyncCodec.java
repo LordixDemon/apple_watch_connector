@@ -660,7 +660,8 @@ final class WatchAccountSyncCodec {
             boolean hasResult,
             String command,
             String accountType,
-            boolean hasProxiedDeviceData) {
+            boolean hasProxiedDeviceData,
+            boolean proxiedAuthRequested) {
 
         DecodedMessage {
             if (underlyingErrorChain != null && !KeyedArchiverCodec.isValidErrorChain(underlyingErrorChain)) {
@@ -675,7 +676,7 @@ final class WatchAccountSyncCodec {
                 String errorDomain,
                 Long errorCode,
                 boolean hasResult) {
-            return reply(idn, sentMessageId, success, errorDomain, errorCode, hasResult, null);
+            return reply(idn, sentMessageId, success, errorDomain, errorCode, hasResult, null, false);
         }
 
         static DecodedMessage reply(
@@ -686,6 +687,26 @@ final class WatchAccountSyncCodec {
                 Long errorCode,
                 boolean hasResult,
                 String underlyingErrorChain) {
+            return reply(
+                    idn,
+                    sentMessageId,
+                    success,
+                    errorDomain,
+                    errorCode,
+                    hasResult,
+                    underlyingErrorChain,
+                    false);
+        }
+
+        static DecodedMessage reply(
+                UUID idn,
+                UUID sentMessageId,
+                boolean success,
+                String errorDomain,
+                Long errorCode,
+                boolean hasResult,
+                String underlyingErrorChain,
+                boolean proxiedAuthRequested) {
             Objects.requireNonNull(idn, "Missing reply idn");
             Objects.requireNonNull(sentMessageId, "Missing reply sid");
             return new DecodedMessage(
@@ -700,7 +721,8 @@ final class WatchAccountSyncCodec {
                     hasResult,
                     null,
                     null,
-                    false);
+                    false,
+                    proxiedAuthRequested);
         }
 
         static DecodedMessage command(
@@ -728,7 +750,8 @@ final class WatchAccountSyncCodec {
                     false,
                     command,
                     safeType,
-                    hasProxiedDeviceData);
+                    hasProxiedDeviceData,
+                    false);
         }
     }
 
@@ -774,7 +797,8 @@ final class WatchAccountSyncCodec {
                         err == null ? null : err.domain(),
                         err == null ? null : err.code(),
                         hasResult,
-                        err == null ? null : err.formatUnderlyingChain());
+                        err == null ? null : err.formatUnderlyingChain(),
+                        err != null && err.proxiedAuthRequested());
             }
 
             Object cmdRef = pld.get("cmd");

@@ -287,6 +287,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
     private String authType;
     private long updatedAtEpochMs;
     private boolean sessionCookieIsString;
+    private volatile boolean lastMasterTokenUpgraded;
 
     private byte[] appleIdUtf8;
     private byte[] altDsidUtf8;
@@ -1025,6 +1026,14 @@ final class AppleGsaAuthSession implements AutoCloseable {
                                 commitContinuationAndCheckClosed(contHarvested);
                                 throw serviceErr;
                             }
+                            if (transitionToAuthenticated && status >= 200 && status < 300) {
+                                try {
+                                    AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(map, fullHarvested);
+                                } catch (AuthException harvestErr) {
+                                    commitContinuationAndCheckClosed(contHarvested);
+                                    throw harvestErr;
+                                }
+                            }
                         }
                     }
                     if (status < 200 || status >= 300) {
@@ -1041,8 +1050,12 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 AppleGsaResponseHarvester.harvestResponseHeadersInto(resp, fullHarvested);
                 synchronized (stateLock) {
                     requireNotClosedLocked();
+                    if (transitionToAuthenticated) {
+                        clearPreSecondFactorTokensLocked();
+                    }
                     commitHarvestedLocked(fullHarvested);
                     if (transitionToAuthenticated) {
+                        lastMasterTokenUpgraded = fullHarvested.masterTokenUpgraded;
                         updatedAtEpochMs = wallClockMs.getAsLong();
                         state = State.AUTHENTICATED;
                         return new AuthOutcome.Authenticated(sanitizedStatusLocked());
@@ -1555,6 +1568,14 @@ final class AppleGsaAuthSession implements AutoCloseable {
                             commitContinuationAndCheckClosed(contHarvested);
                             throw statusErr;
                         }
+                        if (status >= 200 && status < 300) {
+                            try {
+                                AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(respMap, fullHarvested);
+                            } catch (AuthException harvestErr) {
+                                commitContinuationAndCheckClosed(contHarvested);
+                                throw harvestErr;
+                            }
+                        }
                     } finally {
                         BoundedXmlPlistParser.wipeDecodedGraph(parsed);
                     }
@@ -1570,7 +1591,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 AppleGsaResponseHarvester.harvestResponseHeadersInto(resp, fullHarvested);
                 synchronized (stateLock) {
                     requireNotClosedLocked();
+                    clearPreSecondFactorTokensLocked();
                     commitHarvestedLocked(fullHarvested);
+                    lastMasterTokenUpgraded = fullHarvested.masterTokenUpgraded;
                     updatedAtEpochMs = wallClockMs.getAsLong();
                     state = State.AUTHENTICATED;
                     return new AuthOutcome.Authenticated(sanitizedStatusLocked());
@@ -1872,6 +1895,28 @@ final class AppleGsaAuthSession implements AutoCloseable {
         }
     }
 
+    boolean lastMasterTokenUpgraded() {
+        return lastMasterTokenUpgraded;
+    }
+
+    boolean sessionCookieIsBinary() {
+        synchronized (stateLock) {
+            return sessionCookieC != null && sessionCookieC.length > 0 && !sessionCookieIsString;
+        }
+    }
+
+    boolean hasDsid() {
+        synchronized (stateLock) {
+            return dsidUtf8 != null && dsidUtf8.length > 0;
+        }
+    }
+
+    boolean hasStorefront() {
+        synchronized (stateLock) {
+            return storefrontUtf8 != null && storefrontUtf8.length > 0;
+        }
+    }
+
     AppleAccountVaultCodec.SanitizedStatus sanitizedStatus() {
         synchronized (stateLock) {
             return sanitizedStatusLocked();
@@ -1894,8 +1939,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 (petTokenUtf8 != null && petTokenUtf8.length > 0)
                         || serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_PET),
                 serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_PLT),
-                (idmsDataUtf8 != null && idmsDataUtf8.length > 0)
-                        || serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_IDMSDATA),
+                serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_IDMSDATA),
                 serviceTokens.containsKey(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH),
                 new ArrayList<>(sortedNames));
     }
@@ -2390,12 +2434,21 @@ final class AppleGsaAuthSession implements AutoCloseable {
         return null;
     }
 
+    private void clearPreSecondFactorTokensLocked() {
+        petTokenUtf8 = wipeAndNull(petTokenUtf8);
+        for (AppleAccountVaultCodec.TokenEntry entry : serviceTokens.values()) {
+            entry.destroy();
+        }
+        serviceTokens.clear();
+    }
+
     private void clearSessionTokensOnlyLocked() {
         secondaryActionBagKey = null;
         secondaryActionDiagTag = null;
         authType = null;
         updatedAtEpochMs = 0L;
         sessionCookieIsString = false;
+        lastMasterTokenUpgraded = false;
         appleIdUtf8 = wipeAndNull(appleIdUtf8);
         altDsidUtf8 = wipeAndNull(altDsidUtf8);
         dsidUtf8 = wipeAndNull(dsidUtf8);

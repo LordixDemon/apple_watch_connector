@@ -73,6 +73,7 @@ final class AppleGsaResponseHarvester {
         byte[] encryptedSessionKey;
         byte[] sessionCookieC;
         Boolean sessionCookieIsString;
+        boolean masterTokenUpgraded;
         byte[] petTokenUtf8;
         byte[] hbTokenUtf8;
         byte[] shortLivedTokenUtf8;
@@ -114,6 +115,8 @@ final class AppleGsaResponseHarvester {
             idmsDataUtf8 = null;
             BridgeCodecSupport.wipe(storefrontUtf8);
             storefrontUtf8 = null;
+            sessionCookieIsString = null;
+            masterTokenUpgraded = false;
             for (AppleAccountVaultCodec.TokenEntry entry : serviceTokens.values()) {
                 entry.destroy();
             }
@@ -325,6 +328,50 @@ final class AppleGsaResponseHarvester {
     }
 
     /**
+     * Harvests validated metadata and token fields from a 2xx secondary-authentication body
+     * ({@code /validate} XML plist {@code Response} or SMS verification JSON body), mirroring
+     * iOS 26.2 {@code akd} {@code updateWithSecondaryAuthenticationBody:} /
+     * {@code _harvestCommonFieldsFromBody:}.
+     *
+     * <p>Invalid or empty scalar fields are ignored without polluting session state; token maps
+     * enforce the existing vault cap ({@link AppleAccountVaultCodec#MAX_SERVICE_TOKENS}).</p>
+     */
+    static void harvestSecondaryAuthBodyInto(Map<?, ?> bodyMap, HarvestedData target)
+            throws AppleGsaAuthSession.AuthException {
+        if (bodyMap == null || target == null) {
+            return;
+        }
+        byte[] dsidBytes = extractFirstValidatedDsid(bodyMap, DSID_PLIST_KEYS);
+        if (dsidBytes != null) {
+            replaceBytesField(target.dsidUtf8, dsidBytes, v -> target.dsidUtf8 = v);
+        }
+        byte[] altDsidBytes = extractValidatedBoundedUtf8(bodyMap.get("adsid"));
+        if (altDsidBytes != null) {
+            replaceBytesField(target.altDsidUtf8, altDsidBytes, v -> target.altDsidUtf8 = v);
+        }
+        byte[] appleIdBytes = extractValidatedBoundedUtf8(bodyMap.get("acname"));
+        if (appleIdBytes != null) {
+            replaceBytesField(target.appleIdUtf8, appleIdBytes, v -> target.appleIdUtf8 = v);
+        }
+        byte[] idmsDataBytes = extractValidatedAsciiHeaderBytes(bodyMap.get("idmsdata"));
+        if (idmsDataBytes != null) {
+            replaceBytesField(target.idmsDataUtf8, idmsDataBytes, v -> target.idmsDataUtf8 = v);
+        }
+        byte[] directPet = extractDirectPet(bodyMap);
+        if (directPet != null) {
+            replaceBytesField(target.petTokenUtf8, directPet, v -> target.petTokenUtf8 = v);
+        }
+        byte[] storefrontBytes = extractFirstValidatedStorefront(bodyMap, STOREFRONT_PLIST_KEYS);
+        if (storefrontBytes != null) {
+            replaceBytesField(target.storefrontUtf8, storefrontBytes, v -> target.storefrontUtf8 = v);
+        }
+        Object rawTokens = bodyMap.get("t");
+        if (rawTokens instanceof Map<?, ?> tokensMap) {
+            mergePlistTokenMapInto(tokensMap, target);
+        }
+    }
+
+    /**
      * Harvests all binary-verified iOS 26.2 post-2FA HTTP response headers directly into a wipeable
      * {@link HarvestedData} bundle without re-running SRP {@code complete}.
      */
@@ -333,34 +380,67 @@ final class AppleGsaResponseHarvester {
             throws AppleGsaAuthSession.AuthException {
         harvestContinuationHeadersOnlyInto(resp, target);
 
-        String identityTokenHdr = resp.firstHeader("X-Apple-Identity-Token");
-        if (identityTokenHdr != null && !identityTokenHdr.isEmpty()) {
-            ParsedColonToken parsed = decodeColonToken(identityTokenHdr);
-            if (parsed != null) {
-                replaceBytesField(target.gsIdmsTokenUtf8, parsed.valueUtf8, v -> target.gsIdmsTokenUtf8 = v);
-            }
-        }
-
-        String sessionKeyHdr = resp.firstHeader("X-Apple-Session-Key");
-        if (sessionKeyHdr != null && !sessionKeyHdr.isEmpty()) {
-            byte[] sk = decodeBase64Bounded(sessionKeyHdr, 64);
-            if (sk != null) {
-                if (sk.length == AppleGsaSrpClient.SESSION_KEY_LEN) {
-                    replaceBytesField(target.sessionKeySk, sk, v -> target.sessionKeySk = v);
-                } else {
-                    BridgeCodecSupport.wipe(sk);
+        byte[] nextMasterToken = null;
+        byte[] nextSk = null;
+        byte[] nextEncSk = null;
+        byte[] nextCookieC = null;
+        try {
+            String identityTokenHdr = resp.firstHeader("X-Apple-Identity-Token");
+            if (identityTokenHdr != null && !identityTokenHdr.isEmpty()) {
+                ParsedColonToken parsed = decodeColonToken(identityTokenHdr);
+                if (parsed != null) {
+                    if (parsed.valueUtf8 != null && parsed.valueUtf8.length > 0) {
+                        nextMasterToken = parsed.valueUtf8;
+                    } else {
+                        BridgeCodecSupport.wipe(parsed.valueUtf8);
+                    }
                 }
             }
-        }
 
-        String encSessionKeyHdr = resp.firstHeader("X-Apple-Encrypted-Session-Key");
-        if (encSessionKeyHdr != null && !encSessionKeyHdr.isEmpty()) {
-            byte[] encSk = decodeBase64Bounded(encSessionKeyHdr, AppleAccountVaultCodec.MAX_FIELD_BYTES);
-            if (encSk != null && encSk.length > 0) {
-                replaceBytesField(target.encryptedSessionKey, encSk, v -> target.encryptedSessionKey = v);
-            } else {
-                BridgeCodecSupport.wipe(encSk);
+            String sessionKeyHdr = resp.firstHeader("X-Apple-Session-Key");
+            if (sessionKeyHdr != null && !sessionKeyHdr.isEmpty()) {
+                byte[] sk = decodeBase64Bounded(sessionKeyHdr, 64);
+                if (sk != null) {
+                    if (sk.length == AppleGsaSrpClient.SESSION_KEY_LEN) {
+                        nextSk = sk;
+                    } else {
+                        BridgeCodecSupport.wipe(sk);
+                    }
+                }
             }
+
+            String encSessionKeyHdr = resp.firstHeader("X-Apple-Encrypted-Session-Key");
+            if (encSessionKeyHdr != null && !encSessionKeyHdr.isEmpty()) {
+                byte[] encSk = decodeBase64Bounded(encSessionKeyHdr, AppleAccountVaultCodec.MAX_FIELD_BYTES);
+                if (encSk != null) {
+                    if (encSk.length > 0) {
+                        nextEncSk = encSk;
+                    } else {
+                        BridgeCodecSupport.wipe(encSk);
+                    }
+                }
+            }
+
+            // Mirror iOS 26.2 -[AKMasterToken updateWithHTTPURLResponse:]: require all 3 headers
+            // atomically and store decoded X-Apple-Encrypted-Session-Key into cookie "c" as binary data.
+            if (nextMasterToken != null && nextSk != null && nextEncSk != null) {
+                nextCookieC = nextEncSk.clone();
+                replaceBytesField(target.gsIdmsTokenUtf8, nextMasterToken, v -> target.gsIdmsTokenUtf8 = v);
+                nextMasterToken = null;
+                replaceBytesField(target.sessionKeySk, nextSk, v -> target.sessionKeySk = v);
+                nextSk = null;
+                replaceBytesField(target.encryptedSessionKey, nextEncSk, v -> target.encryptedSessionKey = v);
+                nextEncSk = null;
+                replaceBytesField(target.sessionCookieC, nextCookieC, v -> target.sessionCookieC = v);
+                nextCookieC = null;
+                target.sessionCookieIsString = Boolean.FALSE;
+                target.masterTokenUpgraded = true;
+            }
+        } finally {
+            BridgeCodecSupport.wipe(nextMasterToken);
+            BridgeCodecSupport.wipe(nextSk);
+            BridgeCodecSupport.wipe(nextEncSk);
+            BridgeCodecSupport.wipe(nextCookieC);
         }
 
         String petHdr = resp.firstHeader("X-Apple-PE-Token");
@@ -820,6 +900,53 @@ final class AppleGsaResponseHarvester {
             return b.clone();
         }
         return null;
+    }
+
+    static byte[] extractValidatedBoundedUtf8(Object value) {
+        if (value instanceof String s) {
+            return encodeBoundedResponseHeaderUtf8(s);
+        }
+        if (value instanceof byte[] b) {
+            if (b.length == 0
+                    || b.length > AppleAccountVaultCodec.MAX_FIELD_BYTES
+                    || !AppleBinaryPropertyList.isValidUtf8(b, 0, b.length)
+                    || hasUtf8ControlBytes(b)) {
+                return null;
+            }
+            return b.clone();
+        }
+        return null;
+    }
+
+    static byte[] extractValidatedAsciiHeaderBytes(Object value) {
+        if (value instanceof String s) {
+            return encodeBoundedAsciiHeaderUtf8(s);
+        }
+        if (value instanceof byte[] b) {
+            if (b.length == 0
+                    || b.length > AppleAccountVaultCodec.MAX_FIELD_BYTES
+                    || !isPrintableAsciiHeaderBytes(b)) {
+                return null;
+            }
+            return b.clone();
+        }
+        return null;
+    }
+
+    private static boolean hasUtf8ControlBytes(byte[] bytes) {
+        for (int i = 0; i < bytes.length; i++) {
+            int v = bytes[i] & 0xFF;
+            if (v < 0x20 || v == 0x7F) {
+                return true;
+            }
+            if (v == 0xC2 && i + 1 < bytes.length) {
+                int next = bytes[i + 1] & 0xFF;
+                if (next >= 0x80 && next <= 0x9F) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     static byte[] decodeBase64Bounded(String raw, int maxDecodedBytes) {

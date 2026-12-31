@@ -1367,7 +1367,7 @@ public final class AppleGsaTrustAndDiagnosticsTest {
             assertTrue(afterAppTokens.signedIn());
             assertTrue(afterAppTokens.hasPassbookAuth());
             assertTrue(afterAppTokens.hasPet());
-            assertTrue(afterAppTokens.hasIdmsData());
+            assertFalse(afterAppTokens.hasIdmsData());
 
             try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
                 byte[] adsid = rec.altDsidUtf8();
@@ -1452,7 +1452,8 @@ public final class AppleGsaTrustAndDiagnosticsTest {
                     assertEquals("001-BARE-ADSID", new String(adsid, StandardCharsets.UTF_8));
                     assertEquals("gs-master-diag", new String(gsIdms, StandardCharsets.UTF_8));
                     assertArrayEquals(sk, recSk);
-                    assertEquals("spd-cookie-bare", new String(cookie, StandardCharsets.UTF_8));
+                    assertEquals("enc-sk-diag-bytes", new String(cookie, StandardCharsets.UTF_8));
+                    assertFalse(rec.sessionCookieIsString());
                     AppleAccountVaultCodec.TokenEntry pb = tokens.get(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH);
                     assertNotNull(pb);
                     byte[] pbVal = pb.valueUtf8();
@@ -2869,6 +2870,7 @@ public final class AppleGsaTrustAndDiagnosticsTest {
             LinkedHashMap<String, List<String>> hdrs = new LinkedHashMap<>();
             hdrs.put("X-Apple-Identity-Token", List.of(b64("com.apple.gs.idms:gs-master-diag:86400")));
             hdrs.put("X-Apple-Session-Key", List.of(Base64.getEncoder().encodeToString(sk)));
+            hdrs.put("X-Apple-Encrypted-Session-Key", List.of(b64("enc-sk-diag-bytes")));
             hdrs.put("X-Apple-PE-Token", List.of(b64("com.apple.gs.idms.pet:pet-header-diag:600")));
             hdrs.put("X-Apple-GS-Token", List.of(plt + "," + idms));
             hdrs.put("X-Apple-AK-Auth-Type", List.of("HSA2"));

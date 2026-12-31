@@ -719,7 +719,8 @@ public final class WatchAccountSyncPhaseA3Test {
             }
         }
 
-        // 2. Direct vault.idmsDataUtf8() preferred when present; prompt response & cancel round-trips
+        // 2. fromVaultForAppleAccount uses TOKEN_IDMSDATA ONLY (never vault.idmsDataUtf8() 2FA blob):
+        //    (a) When ONLY vault.idmsDataUtf8() + TOKEN_PLT are present (no TOKEN_IDMSDATA), Yorktown pair is NOT sent.
         Map<String, AppleAccountVaultCodec.TokenEntry> pltOnly = Map.of(
                 AppleAccountVaultCodec.TOKEN_PLT,
                 new AppleAccountVaultCodec.TokenEntry("DIRECT-PLT".getBytes(StandardCharsets.UTF_8), 100L, null));
@@ -730,14 +731,45 @@ public final class WatchAccountSyncPhaseA3Test {
                 "999".getBytes(StandardCharsets.UTF_8),
                 "MASTER".getBytes(StandardCharsets.UTF_8),
                 null, null, null, null, null, null, null, null,
-                "DIRECT-IDMS-DATA".getBytes(StandardCharsets.UTF_8),
+                "CONTINUATION-IDMS-BLOB".getBytes(StandardCharsets.UTF_8),
                 null, null, pltOnly)) {
+            assertThrows(IllegalArgumentException.class, () -> WatchAccountSyncIpcCodec.fromVaultForAppleAccount(
+                    PAIR, EPOCH, UUID.randomUUID(), 50_000L, vault2, null, false));
             try (WatchAccountSyncIpcCodec.Request req = WatchAccountSyncIpcCodec.fromVaultForAppleAccount(
-                    PAIR, EPOCH, UUID.randomUUID(), 50_000L, vault2, null, false)) {
-                assertArrayEquals("DIRECT-IDMS-DATA".getBytes(StandardCharsets.UTF_8), req.idmsDataUtf8());
+                    PAIR, EPOCH, UUID.randomUUID(), 50_000L, vault2,
+                    "FALLBACK-RAW-PWD-2".getBytes(StandardCharsets.UTF_8), false)) {
+                assertNull("Continuation idmsDataUtf8 must NOT pair with PLT", req.pltUtf8());
+                assertNull("Continuation idmsDataUtf8 must NOT be sent as idmsdata token", req.idmsDataUtf8());
+                assertArrayEquals("FALLBACK-RAW-PWD-2".getBytes(StandardCharsets.UTF_8), req.rawPasswordUtf8());
             }
         } finally {
             for (AppleAccountVaultCodec.TokenEntry e : pltOnly.values()) {
+                e.destroy();
+            }
+        }
+
+        //    (b) When BOTH vault.idmsDataUtf8() and TOKEN_IDMSDATA are present, TOKEN_IDMSDATA is used.
+        Map<String, AppleAccountVaultCodec.TokenEntry> yorktownPair = new LinkedHashMap<>();
+        yorktownPair.put(AppleAccountVaultCodec.TOKEN_PLT,
+                new AppleAccountVaultCodec.TokenEntry("YORKTOWN-PLT".getBytes(StandardCharsets.UTF_8), 100L, null));
+        yorktownPair.put(AppleAccountVaultCodec.TOKEN_IDMSDATA,
+                new AppleAccountVaultCodec.TokenEntry("YORKTOWN-IDMS-TOKEN".getBytes(StandardCharsets.UTF_8), 100L, null));
+        try (AppleAccountVaultCodec.VaultRecord vault2b = new AppleAccountVaultCodec.VaultRecord(
+                AppleAccountVaultCodec.SCHEMA_VERSION, 1_760_000_000_000L, "LOCAL", "hsa2", false,
+                "yorktown@icloud.test".getBytes(StandardCharsets.UTF_8),
+                "ALT-2B".getBytes(StandardCharsets.UTF_8),
+                "998".getBytes(StandardCharsets.UTF_8),
+                "MASTER".getBytes(StandardCharsets.UTF_8),
+                null, null, null, null, null, null, null, null,
+                "STALE-2FA-CONTINUATION-BLOB".getBytes(StandardCharsets.UTF_8),
+                null, null, yorktownPair)) {
+            try (WatchAccountSyncIpcCodec.Request req = WatchAccountSyncIpcCodec.fromVaultForAppleAccount(
+                    PAIR, EPOCH, UUID.randomUUID(), 50_000L, vault2b, null, false)) {
+                assertArrayEquals("YORKTOWN-PLT".getBytes(StandardCharsets.UTF_8), req.pltUtf8());
+                assertArrayEquals("YORKTOWN-IDMS-TOKEN".getBytes(StandardCharsets.UTF_8), req.idmsDataUtf8());
+            }
+        } finally {
+            for (AppleAccountVaultCodec.TokenEntry e : yorktownPair.values()) {
                 e.destroy();
             }
         }
@@ -1323,6 +1355,168 @@ public final class WatchAccountSyncPhaseA3Test {
         assertTrue(boundedChain.length() <= KeyedArchiverCodec.MAX_ERROR_CHAIN_LEN);
         assertTrue(KeyedArchiverCodec.isValidErrorChain(boundedChain));
         assertFalse(boundedChain.endsWith(" ") || boundedChain.endsWith(";"));
+    }
+
+    @Test
+    public void decodeErrorAndReplyDetectProxiedDeviceDataWithoutLeakingPayloadBytes() {
+        String secretPayloadMarker = "SECRET-AKDEVICE-PAYLOAD-DO-NOT-LOG";
+
+        // 1. Standalone NSError(com.apple.appleaccount, -7, @{ AAErrorDetailsProxiedDeviceData: <data> })
+        //    wrapped in ACRemoteDeviceMessage reply.
+        UUID replyId = UUID.randomUUID();
+        UUID sentId = UUID.randomUUID();
+        byte[] replyArchive;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            LinkedHashMap<String, Object> userInfo = new LinkedHashMap<>();
+            userInfo.put("AAErrorDetailsProxiedDeviceData",
+                    b.add(secretPayloadMarker.getBytes(StandardCharsets.UTF_8)));
+            AppleBinaryPropertyList.Uid errUid = b.addError("com.apple.appleaccount", -7L, userInfo);
+
+            LinkedHashMap<String, Object> pld = new LinkedHashMap<>();
+            pld.put("sid", b.add(sentId.toString().toUpperCase(Locale.ROOT)));
+            pld.put("suc", b.add(Boolean.FALSE));
+            pld.put("err", errUid);
+            LinkedHashMap<String, Object> root = new LinkedHashMap<>();
+            root.put("idn", b.add(replyId.toString().toUpperCase(Locale.ROOT)));
+            root.put("nrp", b.add(Boolean.FALSE));
+            root.put("irp", b.add(Boolean.TRUE));
+            root.put("pld", b.addObjectDictionary(pld, true));
+            replyArchive = b.finishBounded(b.addObjectDictionary(root, true), WatchAccountSyncCodec.MAX_ARCHIVE_BYTES);
+        }
+
+        WatchAccountSyncCodec.DecodedMessage decodedReply = WatchAccountSyncCodec.decodeMessage(replyArchive);
+        assertTrue(decodedReply.isReply());
+        assertEquals(Boolean.FALSE, decodedReply.success());
+        assertEquals("com.apple.appleaccount", decodedReply.errorDomain());
+        assertEquals(Long.valueOf(-7L), decodedReply.errorCode());
+        assertNull(decodedReply.underlyingErrorChain());
+        assertTrue(decodedReply.proxiedAuthRequested());
+        assertFalse("Proxied device data payload must never appear in DecodedMessage.toString()",
+                decodedReply.toString().contains(secretPayloadMarker));
+
+        // 2. AAErrorDetailsProxiedDeviceData placed AFTER 4 NSUnderlyingErrors is still detected,
+        //    and all 4 underlying errors remain preserved.
+        //    Build NSUserInfo NSDictionary explicitly with unsorted NS.keys so "NSUnderlyingErrors"
+        //    genuinely precedes "AAErrorDetailsProxiedDeviceData" (Builder.addObjectDictionary sorts keys).
+        byte[] fourUnderlyingPlusProxied;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            List<Object> errs = new ArrayList<>();
+            for (int i = 0; i < KeyedArchiverCodec.MAX_UNDERLYING_ERRORS_PER_NODE; i++) {
+                errs.add(b.addError("AKAuthenticationError", -7000L - i, null));
+            }
+            AppleBinaryPropertyList.Uid arrUid = b.addArray(errs, false);
+            AppleBinaryPropertyList.Uid dataUid =
+                    b.add(secretPayloadMarker.getBytes(StandardCharsets.UTF_8));
+
+            AppleBinaryPropertyList.Uid uiUid = b.reserve();
+            AppleBinaryPropertyList.Uid dictClassUid =
+                    b.addClass("NSDictionary", List.of("NSDictionary", "NSObject"));
+            LinkedHashMap<String, Object> uiDict = new LinkedHashMap<>();
+            uiDict.put("NS.keys", List.of(
+                    b.add("NSUnderlyingErrors"),
+                    b.add("AAErrorDetailsProxiedDeviceData")));
+            uiDict.put("NS.objects", List.of(arrUid, dataUid));
+            uiDict.put("$class", dictClassUid);
+            b.set(uiUid, uiDict);
+
+            AppleBinaryPropertyList.Uid topErr = b.reserve();
+            AppleBinaryPropertyList.Uid domainUid = b.add("com.apple.appleaccount");
+            AppleBinaryPropertyList.Uid errClassUid =
+                    b.addClass("NSError", List.of("NSError", "NSObject"));
+            LinkedHashMap<String, Object> errMap = new LinkedHashMap<>();
+            errMap.put("NSCode", Long.valueOf(-7L));
+            errMap.put("NSDomain", domainUid);
+            errMap.put("NSUserInfo", uiUid);
+            errMap.put("$class", errClassUid);
+            b.set(topErr, errMap);
+
+            fourUnderlyingPlusProxied = b.finishBounded(topErr, 16384);
+        }
+        KeyedArchiverCodec.Archive dec4 = KeyedArchiverCodec.decodeArchive(fourUnderlyingPlusProxied);
+        try {
+            Map<String, Object> decodedRootErr = KeyedArchiverCodec.requireObjectDictionary(
+                    dec4.objects(), dec4.topReference(), "top NSError");
+            Map<String, Object> decodedUi = KeyedArchiverCodec.requireObjectDictionary(
+                    dec4.objects(), decodedRootErr.get("NSUserInfo"), "NSUserInfo");
+            List<Object> decodedUiKeys = KeyedArchiverCodec.requireList(
+                    decodedUi.get("NS.keys"), "NSUserInfo NS.keys");
+            assertEquals(2, decodedUiKeys.size());
+            assertEquals("NSUnderlyingErrors",
+                    KeyedArchiverCodec.resolveObject(dec4.objects(), decodedUiKeys.get(0), "NSUserInfo key[0]"));
+            assertEquals("AAErrorDetailsProxiedDeviceData",
+                    KeyedArchiverCodec.resolveObject(dec4.objects(), decodedUiKeys.get(1), "NSUserInfo key[1]"));
+
+            KeyedArchiverCodec.ErrorInfo info = KeyedArchiverCodec.decodeSanitizedError(
+                    dec4.objects(), dec4.topReference(), new KeyedArchiverCodec.DecodeBudget());
+            assertNotNull(info);
+            assertEquals("com.apple.appleaccount", info.domain());
+            assertEquals(Long.valueOf(-7L), info.code());
+            assertEquals(4, info.underlying().size());
+            assertTrue("AAErrorDetailsProxiedDeviceData after 4 NSUnderlyingErrors must still be detected",
+                    info.proxiedAuthRequested());
+            assertFalse(info.toString().contains(secretPayloadMarker));
+        } finally {
+            dec4.wipeByteArrays();
+        }
+
+        // 3. $null and NSNull values for AAErrorDetailsProxiedDeviceData MUST NOT set proxiedAuthRequested.
+        byte[] nullValArchive;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            LinkedHashMap<String, Object> ui = new LinkedHashMap<>();
+            ui.put("AAErrorDetailsProxiedDeviceData", b.nullUid());
+            AppleBinaryPropertyList.Uid topErr = b.addError("com.apple.appleaccount", -7L, ui);
+            nullValArchive = b.finishBounded(topErr, 8192);
+        }
+        KeyedArchiverCodec.Archive decNull = KeyedArchiverCodec.decodeArchive(nullValArchive);
+        try {
+            KeyedArchiverCodec.ErrorInfo info = KeyedArchiverCodec.decodeSanitizedError(
+                    decNull.objects(), decNull.topReference(), new KeyedArchiverCodec.DecodeBudget());
+            assertNotNull(info);
+            assertFalse("$null value must not set proxiedAuthRequested", info.proxiedAuthRequested());
+        } finally {
+            decNull.wipeByteArrays();
+        }
+
+        byte[] nsNullValArchive;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            LinkedHashMap<String, Object> ui = new LinkedHashMap<>();
+            ui.put("AAErrorDetailsProxiedDeviceData", b.addNsNull());
+            AppleBinaryPropertyList.Uid topErr = b.addError("com.apple.appleaccount", -7L, ui);
+            nsNullValArchive = b.finishBounded(topErr, 8192);
+        }
+        KeyedArchiverCodec.Archive decNsNull = KeyedArchiverCodec.decodeArchive(nsNullValArchive);
+        try {
+            KeyedArchiverCodec.ErrorInfo info = KeyedArchiverCodec.decodeSanitizedError(
+                    decNsNull.objects(), decNsNull.topReference(), new KeyedArchiverCodec.DecodeBudget());
+            assertNotNull(info);
+            assertFalse("NSNull value must not set proxiedAuthRequested", info.proxiedAuthRequested());
+        } finally {
+            decNsNull.wipeByteArrays();
+        }
+
+        // 4. AAErrorDetailsProxiedDeviceData inside a nested underlying error (depth == 2)
+        //    must NOT set root proxiedAuthRequested.
+        byte[] nestedOnlyArchive;
+        try (KeyedArchiverCodec.Builder b = new KeyedArchiverCodec.Builder()) {
+            LinkedHashMap<String, Object> childUi = new LinkedHashMap<>();
+            childUi.put("AAErrorDetailsProxiedDeviceData", b.add(new byte[]{1, 2, 3}));
+            AppleBinaryPropertyList.Uid childErr = b.addError("AKAuthenticationError", -7022L, childUi);
+            LinkedHashMap<String, Object> rootUi = new LinkedHashMap<>();
+            rootUi.put("NSUnderlyingError", childErr);
+            AppleBinaryPropertyList.Uid topErr = b.addError("com.apple.appleaccount", -7L, rootUi);
+            nestedOnlyArchive = b.finishBounded(topErr, 8192);
+        }
+        KeyedArchiverCodec.Archive decNested = KeyedArchiverCodec.decodeArchive(nestedOnlyArchive);
+        try {
+            KeyedArchiverCodec.ErrorInfo info = KeyedArchiverCodec.decodeSanitizedError(
+                    decNested.objects(), decNested.topReference(), new KeyedArchiverCodec.DecodeBudget());
+            assertNotNull(info);
+            assertEquals("AKAuthenticationError:-7022", info.formatUnderlyingChain());
+            assertFalse("Depth-2 AAErrorDetailsProxiedDeviceData must not set root proxiedAuthRequested",
+                    info.proxiedAuthRequested());
+        } finally {
+            decNested.wipeByteArrays();
+        }
     }
 
     @Test
