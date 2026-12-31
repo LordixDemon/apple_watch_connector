@@ -117,6 +117,16 @@ public final class WatchAppPreferencesBridgeAndroidTest {
             assertNotNull(WatchAppPreferencesStore.load(tempDir, PAIR));
             assertTrue(Files.exists(tempDir.resolve(WatchAppPreferencesMirror.DIR_NAME)));
 
+            WeatherLocationsMirror weatherMirror = new WeatherLocationsMirror(tempDir, PAIR);
+            try (WeatherLocationsMirror.StagedPublish staged = weatherMirror.stagePublish(
+                    List.of(new NativeWeatherLocationsCodec.City("Chicago", 41.8781, -87.6298, "America/Chicago")),
+                    NOW_MS)) {
+                weatherMirror.commitStagedPublish(staged);
+            } finally {
+                weatherMirror.destroy();
+            }
+            assertTrue(Files.exists(tempDir.resolve(WeatherLocationsMirror.DIR_NAME)));
+
             SharedPreferences mockPrefs = mock(SharedPreferences.class);
             SharedPreferences.Editor mockEditor = mock(SharedPreferences.Editor.class, RETURNS_SELF);
             when(mockPrefs.edit()).thenReturn(mockEditor);
@@ -128,6 +138,7 @@ public final class WatchAppPreferencesBridgeAndroidTest {
             when(nullDirContext.getFilesDir()).thenReturn(null);
             BridgeIdentityStore.clearWatchSettingsForNewGeneration(nullDirContext);
             assertNotNull(WatchAppPreferencesStore.load(tempDir, PAIR));
+            assertTrue(Files.exists(tempDir.resolve(WeatherLocationsMirror.DIR_NAME)));
 
             Context realDirContext = mock(Context.class);
             when(realDirContext.getApplicationContext()).thenReturn(realDirContext);
@@ -136,9 +147,11 @@ public final class WatchAppPreferencesBridgeAndroidTest {
             BridgeIdentityStore.clearWatchSettingsForNewGeneration(realDirContext);
             assertNull(WatchAppPreferencesStore.load(tempDir, PAIR));
             assertFalse(Files.exists(tempDir.resolve(WatchAppPreferencesMirror.DIR_NAME)));
+            assertFalse(Files.exists(tempDir.resolve(WeatherLocationsMirror.DIR_NAME)));
         } finally {
             WatchAppPreferencesStore.clearAll(tempDir);
             WatchAppPreferencesMirror.clearAll(tempDir);
+            WeatherLocationsMirror.clearAll(tempDir);
             Files.deleteIfExists(tempDir);
         }
     }

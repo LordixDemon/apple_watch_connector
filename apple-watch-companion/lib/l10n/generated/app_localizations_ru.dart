@@ -5228,4 +5228,122 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get clockAlarmSnoozeNote =>
       'Нажатие «Повторить» или «Стоп» на Apple Watch передаётся на сработавший будильник телефона. На Apple Watch повтор будильника длится 9 минут.';
+
+  @override
+  String get weatherLocationsTitle => 'Города погоды';
+
+  @override
+  String get weatherLocationsDescription =>
+      'Эти сохранённые города отправляются в приложение «Погода» на Apple Watch. Прогноз часы загружают самостоятельно с серверов Apple.';
+
+  @override
+  String get weatherNoCities =>
+      'Городов пока нет. Добавьте город, чтобы сформировать список для часов.';
+
+  @override
+  String get weatherAddCity => 'Добавить город';
+
+  @override
+  String get weatherEditCity => 'Изменить город';
+
+  @override
+  String get weatherManualEntryHeader => 'Параметры города';
+
+  @override
+  String get weatherCityName => 'Название города';
+
+  @override
+  String get weatherCityTimeZone => 'Часовой пояс';
+
+  @override
+  String get weatherCityTimeZoneHint => 'Например: America/Chicago';
+
+  @override
+  String get weatherCityLatitude => 'Широта';
+
+  @override
+  String get weatherCityLongitude => 'Долгота';
+
+  @override
+  String get weatherCityInvalid =>
+      'Введите название города, широту от -90 до 90, долготу от -180 до 180 и корректный часовой пояс IANA.';
+
+  @override
+  String get weatherCityDuplicate =>
+      'Город с такими же координатами уже есть в списке.';
+
+  @override
+  String get weatherSaveCity => 'Сохранить';
+
+  @override
+  String weatherMoveCityUp(String name) {
+    return 'Поднять «$name» выше';
+  }
+
+  @override
+  String weatherMoveCityDown(String name) {
+    return 'Опустить «$name» ниже';
+  }
+
+  @override
+  String weatherDeleteCityAction(String name) {
+    return 'Удалить «$name»';
+  }
+
+  @override
+  String get weatherDeleteAction => 'Удалить';
+
+  @override
+  String weatherDeleteCityTitle(String name) {
+    return 'Удалить $name?';
+  }
+
+  @override
+  String get weatherDeleteCityMessage =>
+      'Город будет удалён с часов при следующей отправке списка городов.';
+
+  @override
+  String get weatherSendCities => 'Отправить на Apple Watch';
+
+  @override
+  String get weatherPushQueued => 'Отправка списка городов на Apple Watch…';
+
+  @override
+  String get weatherPushConfirmed =>
+      'Список городов доставлен на Apple Watch. Проверьте приложение «Погода» на часах.';
+
+  @override
+  String get weatherPushRejected =>
+      'Список городов отклонён. Проверьте названия, координаты, дубликаты и часовые пояса IANA.';
+
+  @override
+  String get weatherPushUnavailable =>
+      'Подключите Apple Watch и повторите попытку.';
+
+  @override
+  String get weatherPushFailed =>
+      'Не удалось доставить список городов на Apple Watch.';
+
+  @override
+  String get weatherSaveFailed => 'Не удалось сохранить список городов.';
+
+  @override
+  String get weatherClearWatchTitle => 'Очистить список городов на часах?';
+
+  @override
+  String get weatherClearWatchMessage =>
+      'На часы будет отправлен пустой список, и после синхронизации в приложении «Погода» не останется сохранённых городов.';
+
+  @override
+  String get weatherClearWatchAction => 'Очистить список на часах';
+
+  @override
+  String get weatherSearchCity => 'Поиск по офлайн-каталогу городов';
+
+  @override
+  String get weatherSearchNoResults => 'Подходящие города не найдены.';
+
+  @override
+  String get weatherCityDataSource =>
+      'Полностью офлайн-поиск по встроенному каталогу GeoNames (CC BY 4.0). Поисковые запросы не покидают устройство.';
 }

@@ -685,6 +685,10 @@ final class HalCommandReader {
                 BulletinDistributorCodec.parseTestBulletinCommand(command);
                 allowed = true;
             }
+            if (!allowed && NativeWeatherLocationsCodec.matchesCommand(command)) {
+                NativeWeatherLocationsCodec.parseCommandCities(command);
+                allowed = true;
+            }
             if (!allowed) throw new IllegalArgumentException();
             long timeoutMs = ("REQUEST_FACE_COLLECTION".equals(command)
                     || command.startsWith(ClockFaceDeltaCommand.SELECT)

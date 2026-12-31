@@ -333,6 +333,11 @@ class ProtocolHost {
                 topic = IdsApplicationRoute.PREFERENCE_SYNC_SERVICE;
                 type = PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS;
                 payload = new byte[0]; // Merged from private HAL mirror on the owned send thread.
+            } else if (NativeWeatherLocationsCodec.matchesCommand(command)) {
+                NativeWeatherLocationsCodec.parseCommandCities(command);
+                topic = IdsApplicationRoute.PREFERENCE_SYNC_SERVICE;
+                type = PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS;
+                payload = new byte[0]; // Encoded statefully from private HAL mirror on the owned send thread.
             } else if (command.startsWith("SET_ACTIVE_FACE:")) {
                 throw new IllegalArgumentException("Native face collection command is not implemented");
             } else if (command.startsWith(NowPlayingCodec.SNAPSHOT) || command.startsWith(NowPlayingCodec.RESULT)) {

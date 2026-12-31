@@ -16,6 +16,7 @@ import '../models/watch_face.dart';
 import '../models/watch_features.dart';
 import '../models/watch_storage.dart';
 import '../models/watch_wallet.dart';
+import '../models/weather_city.dart';
 import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
@@ -80,6 +81,7 @@ class WatchProvider extends _WatchProviderBase
   String? _cachedHealthPairId;
   HealthDashboard? _cachedHealthDashboard;
   String? _lastSavedHealthDashboardJson;
+  List<WeatherCity> _weatherCities = const [];
 
   static const int desktopFastPathMaxBytes = 4 * 1024 * 1024;
   static const int _uploadChunkBytes = 65536;
@@ -97,6 +99,7 @@ class WatchProvider extends _WatchProviderBase
   }) : _storage = storage,
        _bridge = bridge,
        _observations = WatchObservationController(bridge: bridge) {
+    _weatherCities = storage.loadWeatherCities();
     _faces = FaceLibraryController(
       storage: storage,
       api: apiService ?? WatchFaceApiService(),
@@ -386,6 +389,21 @@ class WatchProvider extends _WatchProviderBase
   NativeFaceCollection? get cachedFaceCollection => _cachedFaceCollection;
   Future<String> setWatchSetting(NativeWatchSetting setting, Object value) =>
       _bridge.setWatchSetting(setting, value);
+  List<WeatherCity> get weatherCities => _weatherCities;
+
+  Future<void> saveWeatherCities(List<WeatherCity> cities) async {
+    final sanitized = WeatherCity.sanitizeList(cities);
+    await _storage.saveWeatherCities(sanitized);
+    _weatherCities = sanitized;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<({String status, String? requestId})> syncWeatherCities(
+    List<WeatherCity> cities,
+  ) async {
+    await saveWeatherCities(cities);
+    return _bridge.setWeatherCities(_weatherCities);
+  }
   Future<bool> stopPhonePing() => _bridge.stopPhonePing();
   Future<bool> requestPhoneFlashPermission() =>
       _bridge.requestPhoneFlashPermission();

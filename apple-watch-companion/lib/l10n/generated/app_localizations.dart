@@ -9466,6 +9466,204 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Tapping Snooze or Stop on Apple Watch mirrors to your phone\'s active alarm. Apple Watch snoozes alarms for 9 minutes.'**
   String get clockAlarmSnoozeNote;
+
+  /// No description provided for @weatherLocationsTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Weather Cities'**
+  String get weatherLocationsTitle;
+
+  /// No description provided for @weatherLocationsDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'These saved cities are pushed to the Apple Watch Weather app. The Watch fetches its own forecasts from Apple.'**
+  String get weatherLocationsDescription;
+
+  /// No description provided for @weatherNoCities.
+  ///
+  /// In en, this message translates to:
+  /// **'No cities yet. Add a city to build the Watch list.'**
+  String get weatherNoCities;
+
+  /// No description provided for @weatherAddCity.
+  ///
+  /// In en, this message translates to:
+  /// **'Add City'**
+  String get weatherAddCity;
+
+  /// No description provided for @weatherEditCity.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit City'**
+  String get weatherEditCity;
+
+  /// No description provided for @weatherManualEntryHeader.
+  ///
+  /// In en, this message translates to:
+  /// **'City Details'**
+  String get weatherManualEntryHeader;
+
+  /// No description provided for @weatherCityName.
+  ///
+  /// In en, this message translates to:
+  /// **'City name'**
+  String get weatherCityName;
+
+  /// No description provided for @weatherCityTimeZone.
+  ///
+  /// In en, this message translates to:
+  /// **'Time zone'**
+  String get weatherCityTimeZone;
+
+  /// No description provided for @weatherCityTimeZoneHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. America/Chicago'**
+  String get weatherCityTimeZoneHint;
+
+  /// No description provided for @weatherCityLatitude.
+  ///
+  /// In en, this message translates to:
+  /// **'Latitude'**
+  String get weatherCityLatitude;
+
+  /// No description provided for @weatherCityLongitude.
+  ///
+  /// In en, this message translates to:
+  /// **'Longitude'**
+  String get weatherCityLongitude;
+
+  /// No description provided for @weatherCityInvalid.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a city name, latitude from -90 to 90, longitude from -180 to 180, and a valid IANA time zone.'**
+  String get weatherCityInvalid;
+
+  /// No description provided for @weatherCityDuplicate.
+  ///
+  /// In en, this message translates to:
+  /// **'A city with these exact coordinates is already in your list.'**
+  String get weatherCityDuplicate;
+
+  /// No description provided for @weatherSaveCity.
+  ///
+  /// In en, this message translates to:
+  /// **'Save'**
+  String get weatherSaveCity;
+
+  /// No description provided for @weatherMoveCityUp.
+  ///
+  /// In en, this message translates to:
+  /// **'Move {name} up'**
+  String weatherMoveCityUp(String name);
+
+  /// No description provided for @weatherMoveCityDown.
+  ///
+  /// In en, this message translates to:
+  /// **'Move {name} down'**
+  String weatherMoveCityDown(String name);
+
+  /// No description provided for @weatherDeleteCityAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {name}'**
+  String weatherDeleteCityAction(String name);
+
+  /// No description provided for @weatherDeleteAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete'**
+  String get weatherDeleteAction;
+
+  /// No description provided for @weatherDeleteCityTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete {name}?'**
+  String weatherDeleteCityTitle(String name);
+
+  /// No description provided for @weatherDeleteCityMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'It will be removed from your Watch the next time you send the city list.'**
+  String get weatherDeleteCityMessage;
+
+  /// No description provided for @weatherSendCities.
+  ///
+  /// In en, this message translates to:
+  /// **'Send to Apple Watch'**
+  String get weatherSendCities;
+
+  /// No description provided for @weatherPushQueued.
+  ///
+  /// In en, this message translates to:
+  /// **'Sending city list to Apple Watch…'**
+  String get weatherPushQueued;
+
+  /// No description provided for @weatherPushConfirmed.
+  ///
+  /// In en, this message translates to:
+  /// **'City list delivered to Apple Watch. Check the Weather app on your Watch.'**
+  String get weatherPushConfirmed;
+
+  /// No description provided for @weatherPushRejected.
+  ///
+  /// In en, this message translates to:
+  /// **'The city list was rejected. Check names, coordinates, duplicates, and IANA time zones.'**
+  String get weatherPushRejected;
+
+  /// No description provided for @weatherPushUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect your Apple Watch and try again.'**
+  String get weatherPushUnavailable;
+
+  /// No description provided for @weatherPushFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The city list could not be delivered to Apple Watch.'**
+  String get weatherPushFailed;
+
+  /// No description provided for @weatherSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'The city list could not be saved.'**
+  String get weatherSaveFailed;
+
+  /// No description provided for @weatherClearWatchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Watch city list?'**
+  String get weatherClearWatchTitle;
+
+  /// No description provided for @weatherClearWatchMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'This sends an empty city list so the Watch Weather app has no saved cities after syncing.'**
+  String get weatherClearWatchMessage;
+
+  /// No description provided for @weatherClearWatchAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Watch List'**
+  String get weatherClearWatchAction;
+
+  /// No description provided for @weatherSearchCity.
+  ///
+  /// In en, this message translates to:
+  /// **'Search offline city catalog'**
+  String get weatherSearchCity;
+
+  /// No description provided for @weatherSearchNoResults.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching cities found.'**
+  String get weatherSearchNoResults;
+
+  /// No description provided for @weatherCityDataSource.
+  ///
+  /// In en, this message translates to:
+  /// **'100% offline city search using bundled GeoNames data (CC BY 4.0). Searches stay on this device.'**
+  String get weatherCityDataSource;
 }
 
 class _AppLocalizationsDelegate

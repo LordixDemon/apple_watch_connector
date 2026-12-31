@@ -2,6 +2,7 @@ import '../l10n/strings.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/watch_device.dart';
+import '../models/weather_city.dart';
 
 /// Storage helper to persist paired watch configuration locally.
 class SettingsStorage {
@@ -14,6 +15,7 @@ class SettingsStorage {
   static const _keyFaceEditIntents = 'aw_native_face_edit_intents_v1';
   static const _keyMonogramIntents = 'aw_native_monogram_intents_v1';
   static const _keyIncludeLegacyStrategies = 'aw_include_legacy_strategies_v1';
+  static const _keyWeatherCities = 'aw_weather_cities_v1';
 
   final SharedPreferences _prefs;
 
@@ -24,6 +26,16 @@ class SettingsStorage {
 
   Future<void> saveIncludeLegacyStrategies(bool value) async {
     await _prefs.setBool(_keyIncludeLegacyStrategies, value);
+  }
+
+  List<WeatherCity> loadWeatherCities() =>
+      WeatherCity.decodeList(_prefs.getString(_keyWeatherCities));
+
+  Future<void> saveWeatherCities(List<WeatherCity> cities) async {
+    final encoded = WeatherCity.encodeList(cities);
+    if (!await _prefs.setString(_keyWeatherCities, encoded)) {
+      throw StateError('Weather cities could not be saved.');
+    }
   }
 
   String? loadCachedHealthDashboard() =>

@@ -239,6 +239,20 @@ extension _RustBridgeTransportCommands on RustBridgeTransport {
           'setting': setting.wireName,
           'value': normalizedValue,
         });
+      case 'setWeatherCities':
+        if ((_connection['features'] as Map?)?['watchSettings'] != true ||
+            _connection['connected'] != true) {
+          return _statusResponse('UNAVAILABLE');
+        }
+        final citiesJson = arguments?['cities'];
+        if (citiesJson is! String ||
+            WeatherCity.decodeStrictList(citiesJson) == null) {
+          return _statusResponse('REJECTED');
+        }
+        return RustBridgeTransport._transportRequest({
+          'method': 'setWeatherCities',
+          'cities': citiesJson,
+        });
       case 'pingWatch':
         if (_connection['connected'] != true) {
           return _statusResponse('UNAVAILABLE');

@@ -129,6 +129,7 @@ final class BridgeIdentityStore {
             WatchStorageStore.clearAll(filesDir.toPath());
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+            WeatherLocationsMirror.clearAll(filesDir.toPath());
             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
             WatchConnectivityAllowlistStore.clearAll(filesDir.toPath());
         }
@@ -565,6 +566,7 @@ final class BridgeIdentityStore {
             WatchStorageStore.clearAll(filesDir.toPath());
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+            WeatherLocationsMirror.clearAll(filesDir.toPath());
             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
             WatchConnectivityAllowlistStore.clearAll(filesDir.toPath());
         }

@@ -62,6 +62,14 @@ final class OperationalCommandPolicy {
         if (WatchStorageCodec.isCommand(line)) return true;
         if (WatchAccountsInfoCodec.isCommand(line)) return true;
         if (WatchAppPreferencesCodec.isCommand(line)) return true;
+        if (NativeWeatherLocationsCodec.matchesCommand(line)) {
+            try {
+                NativeWeatherLocationsCodec.parseCommandCities(line);
+                return true;
+            } catch (IllegalArgumentException invalid) {
+                return false;
+            }
+        }
         if (WatchAppInstallCodec.isCommand(line)) return true;
         if (WatchWalletSyncCodec.isCommand(line)) return true;
         if (line.equals("PING_WATCH")) return true;

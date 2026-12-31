@@ -215,4 +215,46 @@ public final class ProtocolHostOutboundQueueTest {
             ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
         }
     }
+
+    @Test
+    public void weatherLocationsCommandRoutesToPreferencesServiceAndPreservesAnisettePayloads() {
+        UUID epoch = ProtocolHost.OPERATIONAL_REQUESTS.newEpoch();
+        var queue = new ArrayBlockingQueue<ProtocolHost.OutboundAppMessage>(4);
+        try {
+            String weatherCmd = NativeWeatherLocationsCodec.commandForCities(List.of(
+                    new NativeWeatherLocationsCodec.City("Chicago", 41.8781, -87.6298, "America/Chicago")));
+            var weatherReq = new BridgeCommandCodec.Request(
+                    UUID.randomUUID(),
+                    epoch,
+                    BridgeClock.elapsedRealtime() + 60_000,
+                    weatherCmd);
+            ProtocolHost.queueStructuredRequest(weatherReq, queue);
+            var weatherOut = queue.remove();
+            assertEquals(weatherReq, weatherOut.request);
+            assertEquals(IdsApplicationRoute.PREFERENCE_SYNC_SERVICE, weatherOut.topic);
+            assertEquals(PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS, weatherOut.protobufType);
+            assertFalse(weatherOut.dataFrame);
+            assertEquals(0, weatherOut.payload.length);
+
+            // Verify Anisette / auth-material commands keep non-null payload = new byte[0].
+            for (String anisetteCmd : List.of(
+                    WatchAccountsInfoCodec.COMMAND_FETCH_ANISETTE,
+                    WatchAccountsInfoCodec.COMMAND_FETCH_AUTH_MATERIAL)) {
+                var anisetteReq = new BridgeCommandCodec.Request(
+                        UUID.randomUUID(),
+                        epoch,
+                        BridgeClock.elapsedRealtime() + 60_000,
+                        anisetteCmd);
+                ProtocolHost.queueStructuredRequest(anisetteReq, queue);
+                var anisetteOut = queue.remove();
+                assertEquals(anisetteReq, anisetteOut.request);
+                assertEquals(IdsApplicationRoute.ANISETTE_SERVICE, anisetteOut.topic);
+                assertEquals(0, anisetteOut.protobufType);
+                assertTrue(anisetteOut.dataFrame);
+                assertEquals(0, anisetteOut.payload.length);
+            }
+        } finally {
+            ProtocolHost.OPERATIONAL_REQUESTS.disconnect();
+        }
+    }
 }

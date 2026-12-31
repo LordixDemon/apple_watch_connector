@@ -140,21 +140,23 @@ void main() {
           ],
           supportedLocales: Strings.supportedLocales,
           home: CupertinoPageScaffold(
-            child: ListView(
-              children: [
-                MyWatchSettingsGroups(
-                  connection: state,
-                  updateBadge: false,
-                  onPushScreen: (_) {},
-                ),
-                MyWatchSettingsSearchResults(
-                  connection: state,
-                  query: 'unlock',
-                  onOpenConnection: () {},
-                  onOpenFaceLibrary: () {},
-                  onPushScreen: (_) {},
-                ),
-              ],
+            child: SingleChildScrollView(
+              child: Column(
+                children: [
+                  MyWatchSettingsGroups(
+                    connection: state,
+                    updateBadge: false,
+                    onPushScreen: (_) {},
+                  ),
+                  MyWatchSettingsSearchResults(
+                    connection: state,
+                    query: 'unlock',
+                    onOpenConnection: () {},
+                    onOpenFaceLibrary: () {},
+                    onPushScreen: (_) {},
+                  ),
+                ],
+              ),
             ),
           ),
         );

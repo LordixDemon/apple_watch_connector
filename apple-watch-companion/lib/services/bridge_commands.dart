@@ -17,6 +17,7 @@ import '../models/watch_connectivity.dart';
 import '../models/watch_json_helpers.dart';
 import '../models/watch_storage.dart';
 import '../models/watch_wallet.dart';
+import '../models/weather_city.dart';
 import 'native_monogram_text_rules.dart';
 
 part 'bridge_commands_account.dart';
@@ -444,6 +445,34 @@ mixin BridgeCommands {
       'setting': setting.wireName,
       'value': normalized,
     });
+  }
+
+  /// Pushes the ordered Watch Weather saved-city list (`<= 50` cities,
+  /// `<= 32 KiB`). Returns a correlated delivery receipt tracked to `APP_ACK`.
+  Future<({String status, String? requestId})> setWeatherCities(
+    List<WeatherCity> cities,
+  ) {
+    if (cities.length > WeatherCity.maxCities) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final sanitized = WeatherCity.sanitizeList(cities);
+    if (sanitized.length != cities.length) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final encoded = WeatherCity.encodeList(sanitized);
+    if (utf8.encode(encoded).length > WeatherCity.maxJsonBytes) {
+      return Future.value((status: 'REJECTED', requestId: null));
+    }
+    final startPair = sessionPairId;
+    final startEpoch = sessionEpoch;
+    return _invokeNativeRequest(
+      'setWeatherCities',
+      {'cities': encoded},
+      isStaleAfterCall: (status) =>
+          status == 'QUEUED' &&
+          ((startPair != null && sessionPairId != startPair) ||
+              (startEpoch != null && sessionEpoch != startEpoch)),
+    );
   }
 
   Map<String, dynamic> _sessionArgs() {

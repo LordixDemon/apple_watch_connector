@@ -6,6 +6,7 @@
 
 - [Native faces: read, mutate, import, resources](#native-faces-read-mutate-import-resources)
 - [Settings, pigments, and monograms](#settings-pigments-and-monograms)
+- [Weather cities](#weather-cities)
 - [Notifications](#notifications)
 - [Find Watch / Find Phone](#find-watch--find-phone)
 - [Wi-Fi](#wi-fi)
@@ -139,6 +140,15 @@ Automatic and manual sets have different lifecycles. The writer validates both b
 `customMonogram` uses domain `com.apple.NanoTimeKit`, with a separate mirror/revision and writer. The path is Foundation-compatible normalization/rules → current pair/epoch/revision baseline → `setNativeMonogram` → guarded NPS write → paired observation.
 
 The face monogram switch and global text are distinct values. Editor state, delivery receipt, and observed text remain separate. Details: [Foundation normalization](WATCH_APP_FOUNDATION_TEXT_72.md), [Monogram editor](WATCH_APP_MONOGRAM_EDITOR_73.md).
+
+---
+
+## Weather cities
+
+Open **My Watch → Weather Cities** on Android, Linux, or Windows to manage the ordered list of saved cities pushed to the Apple Watch Weather app (`group.com.apple.weather` / `phoneData`).
+
+- **Protocol & state (`NativeWeatherLocationsCodec` + `WeatherLocationsMirror`):** Encodes a pair-scoped stateful Coherence CRDT v5 ordered dictionary (`savedLocations`) over one-way NanoPreferencesSync (`phoneData`), merges inbound Watch `watchData` updates into the per-pair mirror so subsequent edits, reorders, deletions, and clears supersede Watch-side changes cleanly, and tracks delivery through `APP_ACK_RECEIVED` via `setWeatherCities` → `SYNC_WEATHER_LOCATIONS:<base64>`.
+- **100% offline companion search:** City lookup runs completely on-device inside a background Dart isolate (`Isolate.run`) over the bundled deduplicated GeoNames `cities15000` catalog (`apple-watch-companion/assets/weather/cities.json`, 34,298 unique cities, licensed separately under CC BY 4.0 — see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)). No city search queries leave the device; the Watch itself fetches weather forecasts directly from Apple.
 
 ---
 

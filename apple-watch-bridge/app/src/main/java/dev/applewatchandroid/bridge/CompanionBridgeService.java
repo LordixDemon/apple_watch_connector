@@ -366,6 +366,10 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                 String testNotificationSectionId = null;
                 WatchAppsCompanionIpcHandler.OperationalCommandSpec appSpec;
                 if ("pingWatch".equals(method)) command = "PING_WATCH";
+                else if ("setWeatherCities".equals(method)) {
+                    command = NativeWeatherLocationsCodec.commandForCities(
+                            WeatherCitiesJson.parse(text(data, "cities", WeatherCitiesJson.MAX_JSON_BYTES)));
+                }
                 else if ("refreshWatchState".equals(method)) command = "REQUEST_DEVICE_ABOUT";
                 else if ("refreshFaceCollection".equals(method)) command = "REQUEST_FACE_COLLECTION";
                 else if ("syncWifi".equals(method)) {
@@ -1510,6 +1514,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                             WatchStorageStore.clearAll(filesDir.toPath());
                             WatchAppPreferencesStore.clearAll(filesDir.toPath());
                             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+                            WeatherLocationsMirror.clearAll(filesDir.toPath());
                             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
                             WatchWalletPassTransferDispatcher.clearAll(filesDir.toPath());
                             WatchConnectivityAllowlistStore.clearAll(filesDir.toPath());

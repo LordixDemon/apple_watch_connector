@@ -88,6 +88,8 @@ flutter:
     - assets/native_faces/component_previews/
     - assets/native_faces/component_previews_sharded.json
     - assets/native_faces/component_preview_indexes/
+    - assets/weather/cities.json
+    - assets/weather/NOTICE.txt
 
   # The following line ensures that the Material Icons font is
   # included with your application, so that you can use the icons in

@@ -610,6 +610,7 @@ fn control_socket_allowlist_covers_section_info_and_bulletin_settings_only() {
         "stop",
         "unpairWatch",
         "setWatchSetting",
+        "setWeatherCities",
         "sendNotification",
         "installSoftwareUpdate",
         "readSoftwareUpdateTerms",
@@ -4400,4 +4401,164 @@ fn wallet_readiness_probe_interleaves_ipv4_ipv6_and_splits_port_budgets() {
         super::wallet::addr_probe_timeout(Duration::from_secs(2), Duration::ZERO, 2),
         None
     );
+}
+
+#[test]
+fn set_weather_cities_validates_strictly_gates_readiness_emits_wire_and_wipes_on_unpair() {
+    assert!(!is_control_socket_method("setWeatherCities"));
+
+    let dir = std::env::temp_dir().join(format!(
+        "watch-weather-cities-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Offline / unpaired must return UNAVAILABLE for valid payloads, REJECTED for invalid payloads.
+    let mut idle = LinuxBackend::new_for_test(dir.clone(), None);
+    let valid_payload = json!([
+        {
+            "name": "  Chicago  ",
+            "latitude": 41.8781136,
+            "longitude": -87.6297982,
+            "timeZone": "America/Chicago"
+        },
+        {
+            "name": "Null Island",
+            "latitude": -0.0,
+            "longitude": 0.0,
+            "timeZone": "UTC"
+        }
+    ])
+    .to_string();
+    assert_eq!(
+        idle.command(json!({"method": "setWeatherCities", "cities": valid_payload}))["status"],
+        "UNAVAILABLE"
+    );
+    assert_eq!(
+        idle.command(json!({"method": "setWeatherCities", "cities": "[]"}))["status"],
+        "UNAVAILABLE"
+    );
+    assert_eq!(
+        idle.command(json!({"method": "setWeatherCities"}))["status"],
+        "REJECTED"
+    );
+
+    // Online happy path + strict rejection matrix.
+    let out_file = dir.join("weather-stdin.txt");
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    backend.state_dir = dir.clone();
+    let epoch = "22222222-2222-4222-8222-222222222222";
+
+    // Missing epoch fails closed with UNAVAILABLE.
+    assert_eq!(
+        backend.command(json!({"method": "setWeatherCities", "cities": valid_payload}))["status"],
+        "UNAVAILABLE"
+    );
+    backend.state.lock().unwrap().transport_epoch = Some(epoch.into());
+
+    // Invalid payloads must return REJECTED without emitting stdin lines.
+    let too_many: Vec<Value> = (0..51)
+        .map(|i| {
+            json!({
+                "name": format!("City {i}"),
+                "latitude": i as f64 * 0.1,
+                "longitude": i as f64 * 0.1,
+                "timeZone": "UTC"
+            })
+        })
+        .collect();
+    let oversized_json = format!(
+        r#"[{{"name":"{}","latitude":1.0,"longitude":2.0,"timeZone":"UTC"}}]"#,
+        "a".repeat(WEATHER_CITIES_MAX_JSON_BYTES)
+    );
+    let invalid_cases = [
+        json!({"method": "setWeatherCities", "cities": 123}),
+        json!({"method": "setWeatherCities", "cities": ""}),
+        json!({"method": "setWeatherCities", "cities": "not-json"}),
+        json!({"method": "setWeatherCities", "cities": "{}"}),
+        // Unknown key rejected (strict 4-key allowlist).
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"Chicago","latitude":41.8,"longitude":-87.6,"timeZone":"America/Chicago","extra":1}]"#}),
+        // Missing key rejected.
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"Chicago","latitude":41.8,"longitude":-87.6}]"#}),
+        // Duplicate normalized coordinates (-0.0 == 0.0).
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":-0.0,"longitude":10.0,"timeZone":"UTC"},{"name":"B","latitude":0.0,"longitude":10.0,"timeZone":"UTC"}]"#}),
+        // Out-of-range latitude/longitude.
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":90.1,"longitude":0.0,"timeZone":"UTC"}]"#}),
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":0.0,"longitude":-180.1,"timeZone":"UTC"}]"#}),
+        // Control characters in name or timeZone.
+        json!({"method": "setWeatherCities", "cities": "[{\"name\":\"Bad\\nName\",\"latitude\":1.0,\"longitude\":2.0,\"timeZone\":\"UTC\"}]"}),
+        // Invalid IANA timeZone syntax.
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":1.0,"longitude":2.0,"timeZone":"America/New York"}]"#}),
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":1.0,"longitude":2.0,"timeZone":"/UTC"}]"#}),
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":1.0,"longitude":2.0,"timeZone":"America//Chicago"}]"#}),
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"A","latitude":1.0,"longitude":2.0,"timeZone":"../etc/passwd"}]"#}),
+        // Blank name or over-length name.
+        json!({"method": "setWeatherCities", "cities": r#"[{"name":"   ","latitude":1.0,"longitude":2.0,"timeZone":"UTC"}]"#}),
+        json!({"method": "setWeatherCities", "cities": serde_json::to_string(&vec![json!({"name": "x".repeat(129), "latitude": 1.0, "longitude": 2.0, "timeZone": "UTC"})]).unwrap()}),
+        // > 50 cities.
+        json!({"method": "setWeatherCities", "cities": serde_json::to_string(&too_many).unwrap()}),
+        // > 32 KiB JSON.
+        json!({"method": "setWeatherCities", "cities": oversized_json}),
+    ];
+    for case in invalid_cases {
+        assert_eq!(
+            backend.command(case.clone())["status"],
+            "REJECTED",
+            "expected REJECTED for {case}"
+        );
+    }
+
+    // Valid non-empty list queues with UUID requestId and canonical normalized payload.
+    let res = backend.command(json!({"method": "setWeatherCities", "cities": valid_payload}));
+    assert_eq!(res["status"], "QUEUED");
+    let req_id = res["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&req_id));
+
+    // Empty list [] is valid for clearing Watch saved cities.
+    let clear_res = backend.command(json!({"method": "setWeatherCities", "cities": "[]"}));
+    assert_eq!(clear_res["status"], "QUEUED");
+    let clear_req_id = clear_res["requestId"].as_str().unwrap().to_owned();
+    assert!(token(&clear_req_id));
+
+    backend.clear_input();
+    let _ = crate::worker::finish_child(&mut backend.child.take().unwrap(), Duration::from_secs(2));
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    let lines: Vec<&str> = recorded.lines().collect();
+    assert_eq!(lines.len(), 2);
+
+    let expected_prefix = format!("DESKTOP_COMMAND_V1:{epoch}:{req_id}:SYNC_WEATHER_LOCATIONS:");
+    assert!(lines[0].starts_with(&expected_prefix));
+    let decoded_bytes = crate::b64::decode(&lines[0][expected_prefix.len()..]).unwrap();
+    let decoded_json: Value = serde_json::from_slice(&decoded_bytes).unwrap();
+    assert_eq!(decoded_json[0]["name"], "Chicago");
+    assert_eq!(decoded_json[0]["latitude"], 41.8781136);
+    assert_eq!(decoded_json[0]["longitude"], -87.6297982);
+    assert_eq!(decoded_json[0]["timeZone"], "America/Chicago");
+    assert_eq!(decoded_json[1]["name"], "Null Island");
+    assert_eq!(decoded_json[1]["latitude"].as_f64().unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(decoded_json[1]["longitude"].as_f64().unwrap().to_bits(), 0.0_f64.to_bits());
+    assert_eq!(decoded_json[1]["timeZone"], "UTC");
+
+    let clear_prefix = format!("DESKTOP_COMMAND_V1:{epoch}:{clear_req_id}:SYNC_WEATHER_LOCATIONS:");
+    assert_eq!(lines[1], format!("{clear_prefix}{}", crate::b64::encode(b"[]")));
+
+    // Unpair wipes weather-locations-mirror alongside app-prefs-mirror.
+    let mirror_pair_dir = dir
+        .join("weather-locations-mirror")
+        .join("4a8c08cd-7bdb-5718-b9f6-316651d517b5");
+    std::fs::create_dir_all(&mirror_pair_dir).unwrap();
+    let mirror_file = mirror_pair_dir.join("mirror.bin");
+    std::fs::write(&mirror_file, b"WLM1secret").unwrap();
+    assert!(mirror_file.exists());
+
+    let unpair_res = backend.command(json!({"method": "unpairWatch"}));
+    assert_eq!(unpair_res["status"], "APPLIED");
+    assert!(!mirror_file.exists());
+    assert!(!dir.join("weather-locations-mirror").exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

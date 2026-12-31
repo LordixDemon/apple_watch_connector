@@ -231,4 +231,10 @@ class WatchSettingsIpcTest {
         assertEquals("RETURN_TO_CLOCK", resp["setting"])
         assertEquals(-1L, resp["value"])
     }
+
+    @Test
+    fun weatherCitiesBridgeContractAllowsMethodAndCitiesArgument() {
+        assertTrue("setWeatherCities" in CompanionBridgeContract.allowedBridgeMethods)
+        assertTrue("cities" in CompanionBridgeContract.stringArgKeys)
+    }
 }

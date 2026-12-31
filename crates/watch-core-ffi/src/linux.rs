@@ -162,6 +162,7 @@ mod tests {
             "{\"method\":\"stopLiveHeartRate\"}",
             "{\"method\":\"triggerHeartRateMeasurement\"}",
             "{\"method\":\"setWatchSetting\",\"setting\":\"COVER_TO_MUTE\",\"value\":false}",
+            "{\"method\":\"setWeatherCities\",\"cities\":\"[]\"}",
             "{\"method\":\"sendNotification\",\"title\":\"x\"}",
             "{\"method\":\"getWatchAppPreferences\"}",
             "{\"method\":\"updateWatchAppPreferences\",\"payloadJson\":\"{}\"}",
@@ -244,12 +245,14 @@ mod tests {
         use crate::command_request::{
             MAX_ADD_FACE_REQUEST_BYTES, MAX_APP_PREFS_REQUEST_BYTES,
             MAX_INSTALL_PROFILE_REQUEST_BYTES, MAX_STANDARD_REQUEST_BYTES,
-            MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES, json_with_exact_len,
+            MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES, MAX_WEATHER_CITIES_REQUEST_BYTES,
+            json_with_exact_len,
         };
         let oversized_cases = [
             json_with_exact_len("snapshot", MAX_STANDARD_REQUEST_BYTES + 1),
             json_with_exact_len("setActiveFace", MAX_STANDARD_REQUEST_BYTES + 1),
             json_with_exact_len("updateWatchAppPreferences", MAX_APP_PREFS_REQUEST_BYTES + 1),
+            json_with_exact_len("setWeatherCities", MAX_WEATHER_CITIES_REQUEST_BYTES + 1),
             json_with_exact_len(
                 "appendWatchAppUpload",
                 MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES + 1,

@@ -77,7 +77,7 @@ final class WatchFeatures {
     'refreshFaceCollection' ||
     'setNativePigmentVisibility' ||
     'setNativeMonogram' => 'nativeFaces',
-    'setWatchSetting' => 'watchSettings',
+    'setWatchSetting' || 'setWeatherCities' => 'watchSettings',
     'refreshWatchState' => 'telemetry',
     'pullHealth' ||
     'backfillHealthHistory' ||

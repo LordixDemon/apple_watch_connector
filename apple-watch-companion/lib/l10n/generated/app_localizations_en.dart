@@ -5214,4 +5214,122 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get clockAlarmSnoozeNote =>
       'Tapping Snooze or Stop on Apple Watch mirrors to your phone\'s active alarm. Apple Watch snoozes alarms for 9 minutes.';
+
+  @override
+  String get weatherLocationsTitle => 'Weather Cities';
+
+  @override
+  String get weatherLocationsDescription =>
+      'These saved cities are pushed to the Apple Watch Weather app. The Watch fetches its own forecasts from Apple.';
+
+  @override
+  String get weatherNoCities =>
+      'No cities yet. Add a city to build the Watch list.';
+
+  @override
+  String get weatherAddCity => 'Add City';
+
+  @override
+  String get weatherEditCity => 'Edit City';
+
+  @override
+  String get weatherManualEntryHeader => 'City Details';
+
+  @override
+  String get weatherCityName => 'City name';
+
+  @override
+  String get weatherCityTimeZone => 'Time zone';
+
+  @override
+  String get weatherCityTimeZoneHint => 'e.g. America/Chicago';
+
+  @override
+  String get weatherCityLatitude => 'Latitude';
+
+  @override
+  String get weatherCityLongitude => 'Longitude';
+
+  @override
+  String get weatherCityInvalid =>
+      'Enter a city name, latitude from -90 to 90, longitude from -180 to 180, and a valid IANA time zone.';
+
+  @override
+  String get weatherCityDuplicate =>
+      'A city with these exact coordinates is already in your list.';
+
+  @override
+  String get weatherSaveCity => 'Save';
+
+  @override
+  String weatherMoveCityUp(String name) {
+    return 'Move $name up';
+  }
+
+  @override
+  String weatherMoveCityDown(String name) {
+    return 'Move $name down';
+  }
+
+  @override
+  String weatherDeleteCityAction(String name) {
+    return 'Delete $name';
+  }
+
+  @override
+  String get weatherDeleteAction => 'Delete';
+
+  @override
+  String weatherDeleteCityTitle(String name) {
+    return 'Delete $name?';
+  }
+
+  @override
+  String get weatherDeleteCityMessage =>
+      'It will be removed from your Watch the next time you send the city list.';
+
+  @override
+  String get weatherSendCities => 'Send to Apple Watch';
+
+  @override
+  String get weatherPushQueued => 'Sending city list to Apple Watch…';
+
+  @override
+  String get weatherPushConfirmed =>
+      'City list delivered to Apple Watch. Check the Weather app on your Watch.';
+
+  @override
+  String get weatherPushRejected =>
+      'The city list was rejected. Check names, coordinates, duplicates, and IANA time zones.';
+
+  @override
+  String get weatherPushUnavailable =>
+      'Connect your Apple Watch and try again.';
+
+  @override
+  String get weatherPushFailed =>
+      'The city list could not be delivered to Apple Watch.';
+
+  @override
+  String get weatherSaveFailed => 'The city list could not be saved.';
+
+  @override
+  String get weatherClearWatchTitle => 'Clear Watch city list?';
+
+  @override
+  String get weatherClearWatchMessage =>
+      'This sends an empty city list so the Watch Weather app has no saved cities after syncing.';
+
+  @override
+  String get weatherClearWatchAction => 'Clear Watch List';
+
+  @override
+  String get weatherSearchCity => 'Search offline city catalog';
+
+  @override
+  String get weatherSearchNoResults => 'No matching cities found.';
+
+  @override
+  String get weatherCityDataSource =>
+      '100% offline city search using bundled GeoNames data (CC BY 4.0). Searches stay on this device.';
 }

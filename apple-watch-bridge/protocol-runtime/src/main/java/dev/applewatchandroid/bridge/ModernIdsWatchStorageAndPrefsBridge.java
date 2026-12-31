@@ -4,6 +4,7 @@ import static dev.applewatchandroid.bridge.ProtocolHost.*;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -206,6 +207,82 @@ final class ModernIdsWatchStorageAndPrefsBridge {
             runner.appPreferencesMirrorPair = pair;
         }
         return runner.appPreferencesMirror;
+    }
+
+    void handleWeatherLocationsCommand(OutboundAppMessage msg, int remoteCid) throws Exception {
+        if (!runner.operationalSnapshotPublished
+                || session.activePairingSessionRecord == null
+                || session.operationalPairingId == null
+                || runner.clockFaceObservationEpoch == null
+                || !msg.request.epoch().equals(runner.clockFaceObservationEpoch)) {
+            throw new IllegalArgumentException("Watch weather locations command outside active transport");
+        }
+        OperationalSessionPolicy.requireMatchingActivatedPair(
+                session.activePairingSessionRecord, session.operationalPairingId);
+        UUID pair = UUID.fromString(session.operationalPairingId);
+        List<NativeWeatherLocationsCodec.City> cities =
+                NativeWeatherLocationsCodec.parseCommandCities(msg.request.command());
+        WeatherLocationsMirror mirror = weatherLocationsMirror(pair);
+        boolean processed = false;
+        try (WeatherLocationsMirror.StagedPublish staged =
+                     mirror.stagePublish(cities, System.currentTimeMillis())) {
+            byte[] preparedWeather = staged.npsProtobufPayload();
+            NormalLinkIdsSessionBridge.Output out;
+            try {
+                out = runner.activeIdsBridge.sendApplicationProtobuf(
+                        msg.topic,
+                        msg.protobufType,
+                        preparedWeather);
+            } finally {
+                HalTransportSession.wipe(preparedWeather);
+            }
+            String messageUuid;
+            try {
+                messageUuid = ModernIdsAppServiceBridge.extractProtobufSentUuid(
+                        out,
+                        IdsApplicationRoute.PREFERENCE_SYNC_SERVICE,
+                        PairedSyncCodec.PROTOBUF_TYPE_USER_DEFAULTS);
+                if (messageUuid == null) {
+                    throw new IllegalStateException("Watch weather locations protobuf had no IDS message UUID");
+                }
+            } catch (RuntimeException earlyFailure) {
+                out.close();
+                throw earlyFailure;
+            }
+            runner.outputProcessor.processModernIdsOutput(out, remoteCid, "NORMAL OUTBOUND APP TX");
+            processed = true;
+            OPERATIONAL_REQUESTS.idsQueued(
+                    msg.request,
+                    msg.topic,
+                    messageUuid,
+                    OperationalRequestTracker.TERMINAL_AT_APP_ACK);
+            try {
+                mirror.commitStagedPublish(staged);
+            } catch (IOException localPersistFailure) {
+                log("WEATHER LOCATIONS mirror commit warning; IDS request remains queued; names/coords logged=false.");
+            }
+            log("WEATHER LOCATIONS TX: count=" + cities.size() + "; names/coords logged=false.");
+        } finally {
+            if (processed) {
+                runner.flushPendingIdsFrames(remoteCid);
+            }
+        }
+    }
+
+    WeatherLocationsMirror weatherLocationsMirror(UUID pair) throws IOException {
+        if (runner.weatherLocationsMirror == null
+                || !runner.weatherLocationsMirror.available()
+                || !pair.equals(runner.weatherLocationsMirrorPair)) {
+            if (runner.weatherLocationsMirror != null) {
+                runner.weatherLocationsMirror.destroy();
+                runner.weatherLocationsMirror = null;
+                runner.weatherLocationsMirrorPair = null;
+            }
+            WeatherLocationsMirror next = new WeatherLocationsMirror(BridgePaths.files(), pair);
+            runner.weatherLocationsMirror = next;
+            runner.weatherLocationsMirrorPair = pair;
+        }
+        return runner.weatherLocationsMirror;
     }
 
     void publishAppPreferencesMirror() throws IOException {

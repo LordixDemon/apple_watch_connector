@@ -2,6 +2,7 @@
 
 pub(crate) const MAX_STANDARD_REQUEST_BYTES: usize = 16384;
 pub(crate) const MAX_APP_PREFS_REQUEST_BYTES: usize = 32 * 1024;
+pub(crate) const MAX_WEATHER_CITIES_REQUEST_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES: usize = 128 * 1024;
 pub(crate) const MAX_ADD_FACE_REQUEST_BYTES: usize = 178 * 1024;
 pub(crate) const MAX_INSTALL_PROFILE_REQUEST_BYTES: usize = 192 * 1024;
@@ -19,6 +20,7 @@ pub(crate) fn parse_command_request(bytes: &[u8]) -> Option<serde_json::Value> {
             MAX_WATCH_APP_UPLOAD_CHUNK_REQUEST_BYTES
         }
         Some("updateWatchAppPreferences") => MAX_APP_PREFS_REQUEST_BYTES,
+        Some("setWeatherCities") => MAX_WEATHER_CITIES_REQUEST_BYTES,
         _ => MAX_STANDARD_REQUEST_BYTES,
     };
     if bytes.len() > limit {
@@ -58,6 +60,14 @@ mod tests {
         let prefs_over =
             json_with_exact_len("updateWatchAppPreferences", MAX_APP_PREFS_REQUEST_BYTES + 1);
         let std_at_prefs_max = json_with_exact_len("snapshot", MAX_APP_PREFS_REQUEST_BYTES);
+        let weather_mid =
+            json_with_exact_len("setWeatherCities", MAX_STANDARD_REQUEST_BYTES + 1);
+        let weather_max =
+            json_with_exact_len("setWeatherCities", MAX_WEATHER_CITIES_REQUEST_BYTES);
+        let weather_over =
+            json_with_exact_len("setWeatherCities", MAX_WEATHER_CITIES_REQUEST_BYTES + 1);
+        let std_at_weather_max =
+            json_with_exact_len("snapshot", MAX_WEATHER_CITIES_REQUEST_BYTES);
         let chunk_mid =
             json_with_exact_len("appendWatchAppUpload", MAX_APP_PREFS_REQUEST_BYTES + 1);
         let chunk_max =
@@ -120,12 +130,16 @@ mod tests {
         assert!(parse_command_request(&std_over).is_none());
         assert!(parse_command_request(&set_face_over).is_none());
         assert!(parse_command_request(&std_at_prefs_max).is_none());
+        assert!(parse_command_request(&std_at_weather_max).is_none());
         assert!(parse_command_request(&std_at_chunk_max).is_none());
         assert!(parse_command_request(&std_at_add_max).is_none());
         assert!(parse_command_request(&std_at_profile_max).is_none());
         assert!(parse_command_request(&prefs_mid).is_some());
         assert!(parse_command_request(&prefs_max).is_some());
         assert!(parse_command_request(&prefs_over).is_none());
+        assert!(parse_command_request(&weather_mid).is_some());
+        assert!(parse_command_request(&weather_max).is_some());
+        assert!(parse_command_request(&weather_over).is_none());
         assert!(parse_command_request(&chunk_mid).is_some());
         assert!(parse_command_request(&chunk_max).is_some());
         assert!(parse_command_request(&chunk_over).is_none());

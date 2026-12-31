@@ -13,6 +13,7 @@ import '../../models/watch_connectivity.dart';
 import '../../models/watch_json_helpers.dart';
 import '../../models/watch_storage.dart';
 import '../../models/watch_wallet.dart';
+import '../../models/weather_city.dart';
 import 'rust_core_api.dart';
 
 part 'rust_bridge_transport_account.dart';

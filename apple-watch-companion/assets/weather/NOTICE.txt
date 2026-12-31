@@ -1,0 +1,18 @@
+Third-party city search data in `cities.json` is derived from the GeoNames
+database (https://www.geonames.org/), specifically the `cities15000` dump,
+country information, and `admin1` code tables downloaded on 2026-12-24.
+
+Modifications made from the upstream GeoNames dumps:
+- Filtered to retained fields: place name, ASCII name, administrative region,
+  country, latitude, longitude, IANA time zone, and alternate names.
+- Reformatted as compact JSON arrays.
+- Deterministically deduplicated by `(latitude, longitude)` coordinates
+  (removing 6 duplicate coordinate entries; 34,298 unique cities retained).
+
+License:
+This dataset (`cities.json`) is third-party data licensed separately under the
+Creative Commons Attribution 4.0 International License (CC BY 4.0):
+https://creativecommons.org/licenses/by/4.0/
+
+No additional terms or restrictions from this repository's PolyForm
+Noncommercial License 1.0.0 apply to this GeoNames dataset.

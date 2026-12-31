@@ -245,6 +245,12 @@ final class ModernIdsAppServiceBridge {
                     storageAndPrefs.handleAppPrefsCommand(msg, remoteCid);
                     continue;
                 }
+                if (msg.request != null
+                        && IdsApplicationRoute.PREFERENCE_SYNC_SERVICE.equals(msg.topic)
+                        && NativeWeatherLocationsCodec.matchesCommand(msg.request.command())) {
+                    storageAndPrefs.handleWeatherLocationsCommand(msg, remoteCid);
+                    continue;
+                }
                 if (msg.request != null && CallRelayCodec.TOPIC.equals(msg.topic)) {
                     runner.callRelay.snapshot(msg.request, msg.payload, remoteCid);
                     continue;
@@ -1061,6 +1067,10 @@ final class ModernIdsAppServiceBridge {
         storageAndPrefs.publishAppPreferencesMirror();
     }
 
+    WeatherLocationsMirror weatherLocationsMirror(UUID pair) throws IOException {
+        return storageAndPrefs.weatherLocationsMirror(pair);
+    }
+
     void publishApplicationEvent(String topic, int type, boolean response, byte[] payload) {
         byte[] frame = null;
         try (var application = new BridgeApplicationEventCodec.Event(topic, type, response, payload)) {
@@ -1101,6 +1111,13 @@ final class ModernIdsAppServiceBridge {
                 catch (IOException invalid) { log("MONOGRAM MIRROR update unavailable; values logged=false."); }
                 try { if (appPreferencesMirror(pigmentOwner).observe(envelope.message, false, now)) publishAppPreferencesMirror(); }
                 catch (IOException invalid) { log("APP PREFERENCES MIRROR update unavailable; values logged=false."); }
+                try {
+                    if (weatherLocationsMirror(pigmentOwner).observe(envelope.message, false, now)) {
+                        log("WEATHER LOCATIONS WATCH DATA RX: observed=true; names/coords logged=false.");
+                    }
+                } catch (IOException invalid) {
+                    log("WEATHER LOCATIONS MIRROR update unavailable; names/coords logged=false.");
+                }
             } catch (IllegalArgumentException invalid) {
                 log("NATIVE PREFERENCE MIRROR receipt refused; values logged=false.");
             }
@@ -1117,6 +1134,13 @@ final class ModernIdsAppServiceBridge {
                     }
                 } catch (IOException invalid) {
                     log("APP PREFERENCES MIRROR backup update unavailable; values logged=false.");
+                }
+                try {
+                    if (weatherLocationsMirror(prefOwner).observe(backup, true, now)) {
+                        log("WEATHER LOCATIONS WATCH DATA RX: observed=true; names/coords logged=false.");
+                    }
+                } catch (IOException invalid) {
+                    log("WEATHER LOCATIONS MIRROR backup update unavailable; names/coords logged=false.");
                 }
                 if (runner.operationalSnapshotPublished) {
                     List<WatchAlarmChangeHint.Action> alarmActions = WatchAlarmChangeHint.events(backup, now);

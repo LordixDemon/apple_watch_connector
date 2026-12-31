@@ -879,6 +879,7 @@ final class BridgeSetupEngine implements AutoCloseable {
             WatchStorageStore.clearAll(filesDir.toPath());
             WatchAppPreferencesStore.clearAll(filesDir.toPath());
             WatchAppPreferencesMirror.clearAll(filesDir.toPath());
+            WeatherLocationsMirror.clearAll(filesDir.toPath());
             WatchAppTransferDispatcher.clearAll(filesDir.toPath());
             WatchConnectivityAllowlistStore.clearForPair(filesDir.toPath(), java.util.UUID.fromString(expected));
         }

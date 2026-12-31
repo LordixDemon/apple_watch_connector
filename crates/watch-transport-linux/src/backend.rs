@@ -49,6 +49,10 @@ const SET_SECTION_INFO_MAX_B64: usize = SET_SECTION_INFO_MAX_BYTES.div_ceil(3) *
 const BULLETIN_SETTINGS_MAX_BYTES: usize = 4_096;
 const BULLETIN_SETTINGS_MAX_B64: usize = 8_192;
 const SOFTWARE_UPDATE_TERMS_MAX_BYTES: usize = 262_144;
+const WEATHER_CITIES_MAX_COUNT: usize = 50;
+const WEATHER_CITIES_MAX_JSON_BYTES: usize = 32 * 1024;
+const WEATHER_CITY_MAX_NAME_UTF16_UNITS: usize = 128;
+const WEATHER_CITY_MAX_TIME_ZONE_BYTES: usize = 64;
 const DEFAULT_TEST_SECTION_ID: &str = "dev.applewatchandroid.companion.apple_watch_companion";
 const DEFAULT_TEST_SECTION_NAME: &str = "Watch Companion";
 const DEFAULT_TEST_TITLE: &str = "Test Notification";
@@ -1302,6 +1306,35 @@ impl LinuxBackend {
                 }
                 receipt
             }
+            Some("setWeatherCities") => {
+                let Some(raw_cities) = request.get("cities").and_then(Value::as_str) else {
+                    return json!({"status":"REJECTED"});
+                };
+                let Ok(canonical_json) = parse_canonical_weather_cities_json(raw_cities) else {
+                    return json!({"status":"REJECTED"});
+                };
+                let epoch = {
+                    let state = self.state.lock().unwrap();
+                    if self.child.is_none() || !state.ready || !self.has_input() {
+                        return json!({"status":"UNAVAILABLE"});
+                    }
+                    let Some(epoch) = state.transport_epoch.as_deref().filter(|e| token(e)) else {
+                        return json!({"status":"UNAVAILABLE"});
+                    };
+                    epoch.to_owned()
+                };
+                let request_id = generate_uuid_v4();
+                let b64 = crate::b64::encode(canonical_json.as_bytes());
+                let line = format!(
+                    "DESKTOP_COMMAND_V1:{epoch}:{request_id}:SYNC_WEATHER_LOCATIONS:{b64}"
+                );
+                let result = self.send(&line);
+                if result["status"] == "QUEUED" {
+                    json!({"status":"QUEUED","requestId":request_id})
+                } else {
+                    result
+                }
+            }
             Some("sendNotification") => {
                 let Ok(section_id) =
                     optional_notification_text(request.get("sectionId"), DEFAULT_TEST_SECTION_ID, 256, 256, false)
@@ -1480,6 +1513,9 @@ impl LinuxBackend {
                     }
                 }
                 apps::secure_remove_app_prefs_mirror(&self.state_dir.join("app-prefs-mirror"));
+                apps::secure_remove_app_prefs_mirror(
+                    &self.state_dir.join("weather-locations-mirror"),
+                );
                 self.app_install_staging.clear_all(&self.state_dir);
                 self.wallet_staging.clear_all(&self.state_dir);
                 let storage_path = self.state_dir.join("storage/usage.json");
@@ -1650,6 +1686,81 @@ fn validated_base64_payload(payload: &str, max_b64_len: usize, max_decoded_bytes
     let valid = !decoded.is_empty() && decoded.len() <= max_decoded_bytes;
     decoded.fill(0);
     valid
+}
+
+fn is_valid_iana_time_zone_syntax(tz: &str) -> bool {
+    if tz == "UTC" {
+        return true;
+    }
+    if tz.is_empty() || tz.len() > WEATHER_CITY_MAX_TIME_ZONE_BYTES {
+        return false;
+    }
+    tz.split('/').all(|segment| {
+        !segment.is_empty()
+            && segment
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-'))
+    })
+}
+
+fn parse_canonical_weather_cities_json(raw: &str) -> Result<String, ()> {
+    if raw.len() > WEATHER_CITIES_MAX_JSON_BYTES || raw.trim().is_empty() {
+        return Err(());
+    }
+    let parsed: Value = serde_json::from_str(raw).map_err(|_| ())?;
+    let items = parsed.as_array().ok_or(())?;
+    if items.len() > WEATHER_CITIES_MAX_COUNT {
+        return Err(());
+    }
+    let mut seen_coords = std::collections::HashSet::with_capacity(items.len());
+    let mut canonical = Vec::with_capacity(items.len());
+    for item in items {
+        let map = item.as_object().ok_or(())?;
+        if map.len() != 4 {
+            return Err(());
+        }
+        let raw_name = map.get("name").and_then(Value::as_str).ok_or(())?;
+        let raw_tz = map.get("timeZone").and_then(Value::as_str).ok_or(())?;
+        let raw_lat = map.get("latitude").and_then(Value::as_f64).ok_or(())?;
+        let raw_lon = map.get("longitude").and_then(Value::as_f64).ok_or(())?;
+
+        if raw_name.chars().any(char::is_control) || raw_tz.chars().any(char::is_control) {
+            return Err(());
+        }
+        let name = raw_name.trim();
+        let tz = raw_tz.trim();
+        if name.is_empty()
+            || name.encode_utf16().count() > WEATHER_CITY_MAX_NAME_UTF16_UNITS
+            || tz.is_empty()
+            || tz.len() > WEATHER_CITY_MAX_TIME_ZONE_BYTES
+            || !is_valid_iana_time_zone_syntax(tz)
+        {
+            return Err(());
+        }
+        if !raw_lat.is_finite()
+            || !raw_lon.is_finite()
+            || !(-90.0..=90.0).contains(&raw_lat)
+            || !(-180.0..=180.0).contains(&raw_lon)
+        {
+            return Err(());
+        }
+        let lat = if raw_lat == 0.0 { 0.0 } else { raw_lat };
+        let lon = if raw_lon == 0.0 { 0.0 } else { raw_lon };
+        if !seen_coords.insert((lat.to_bits(), lon.to_bits())) {
+            return Err(());
+        }
+        canonical.push(json!({
+            "name": name,
+            "latitude": lat,
+            "longitude": lon,
+            "timeZone": tz,
+        }));
+    }
+    let encoded = serde_json::to_string(&canonical).map_err(|_| ())?;
+    if encoded.len() > WEATHER_CITIES_MAX_JSON_BYTES {
+        return Err(());
+    }
+    Ok(encoded)
 }
 
 fn optional_notification_text(

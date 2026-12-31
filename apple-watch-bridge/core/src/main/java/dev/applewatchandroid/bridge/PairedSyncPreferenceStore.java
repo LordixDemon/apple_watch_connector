@@ -80,10 +80,11 @@ final class PairedSyncPreferenceStore {
             for (Map.Entry<String, Entry> key : domain.getValue().entrySet()) {
                 Entry entry = key.getValue();
                 // This old store has no pairing identity. Replaying colors,
-                // monograms or world cities could overwrite a different pair.
+                // monograms, world cities or weather locations could overwrite a different pair.
                 if (PigmentPreferenceCodec.isPairedPreference(domain.getKey(), key.getKey())
                         || MonogramPreferenceCodec.isPairedPreference(domain.getKey(), key.getKey())
-                        || NativeWorldClockCodec.isPairedPreference(domain.getKey(), key.getKey())) continue;
+                        || NativeWorldClockCodec.isPairedPreference(domain.getKey(), key.getKey())
+                        || NativeWeatherLocationsCodec.isPairedPreference(domain.getKey(), key.getKey())) continue;
                 if (!Boolean.TRUE.equals(entry.twoWaySync) || entry.value == null) {
                     continue;
                 }

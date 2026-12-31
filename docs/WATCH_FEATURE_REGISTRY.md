@@ -207,7 +207,7 @@ account permissions и выбранные data providers; онлайн/offline �
 | G10.reminders | Напоминания | R | Create/complete/edit/delete/recurrence/conflict |
 | G10.notes | Заметки | R | Текст/изменение/deletion/поиск/конфликт |
 | G10.mail | Почта | R | Авторизованный inbox/body/actions/read/delete |
-| G10.weather | Погода | R | Location/time/unit/native provider и реальное обновление |
+| G10.weather | Погода | I | Stateful Coherence CRDT v5 (`group.com.apple.weather` / `phoneData` + merge `watchData`, `WeatherLocationsMirror`, `setWeatherCities`, `SYNC_WEATHER_LOCATIONS`) и 100% офлайн-каталог GeoNames (CC BY 4.0) на Android/Linux/Windows; реальное обновление/прогноз на Watch подтвердить на железе |
 | G10.stocks | Акции | R | Символ/время/quotes/native отображение |
 | G10.tides | Приливы | R | Координаты/время/units/native отображение |
 | G10.alarms | Будильники и расписания | R | Create/enable/recurrence/sound/delete/readback |

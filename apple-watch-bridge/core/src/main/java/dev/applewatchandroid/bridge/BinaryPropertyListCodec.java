@@ -57,6 +57,25 @@ final class BinaryPropertyListCodec {
         return encodeObjectTable(List.of(encodeString(value)), 1);
     }
 
+    /** A native data preference is a data root, without a dictionary wrapper. */
+    static byte[] encodeDataRoot(byte[] value) {
+        if (value == null) {
+            throw new IllegalArgumentException("Binary plist data is absent");
+        }
+        if (value.length > MAX_LENGTH) {
+            throw new IllegalArgumentException("Binary plist data is too large");
+        }
+        return encodeObjectTable(List.of(encodeData(value)), 1);
+    }
+
+    static byte[] decodeDataRoot(byte[] encoded) {
+        Object root = new Parser(encoded).parseRoot();
+        if (!(root instanceof byte[] value)) {
+            throw new IllegalArgumentException("Binary plist root is not data");
+        }
+        return value.clone();
+    }
+
     static String decodeStringRoot(byte[] encoded) {
         Object root = new Parser(encoded).parseRoot();
         if (!(root instanceof String value)) {
@@ -419,6 +438,13 @@ final class BinaryPropertyListCodec {
                 output,
                 Double.doubleToRawLongBits(value),
                 8);
+        return output.toByteArray();
+    }
+
+    private static byte[] encodeData(byte[] value) {
+        ByteArrayOutputStream output = new ByteArrayOutputStream(value.length + 10);
+        writeCountMarker(output, 0x40, value.length);
+        output.writeBytes(value);
         return output.toByteArray();
     }
 

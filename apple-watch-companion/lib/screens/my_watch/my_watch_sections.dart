@@ -32,6 +32,7 @@ import 'watch_app_installer_screen.dart';
 import 'watch_connectivity_screen.dart';
 import 'wallet_and_apple_pay_screen.dart';
 import 'watch_unlock_screen.dart';
+import 'weather_locations_screen.dart';
 
 class MyWatchSettingsGroups extends StatelessWidget {
   final WatchConnectionState connection;
@@ -116,6 +117,15 @@ class MyWatchSettingsGroups extends StatelessWidget {
                   iconBackgroundColor: IosColors.systemOrange,
                   title: s.watchClockTitle,
                   onTap: () => onPushScreen(const ClockSyncScreen()),
+                ),
+              if (connection.features.watchSettings ||
+                  defaultTargetPlatform == TargetPlatform.android)
+                IosListTile(
+                  key: const ValueKey('my_watch_weather_locations_row'),
+                  icon: CupertinoIcons.cloud_sun_fill,
+                  iconBackgroundColor: IosColors.systemBlue,
+                  title: s.weatherLocationsTitle,
+                  onTap: () => onPushScreen(const WeatherLocationsScreen()),
                 ),
               if (connection.features.watchSettings ||
                   connection.features.appLayout)
@@ -391,6 +401,19 @@ class MyWatchSettingsSearchResults extends StatelessWidget {
           icon: CupertinoIcons.clock_fill,
           color: IosColors.systemOrange,
           onTap: () => onPushScreen(const ClockSyncScreen()),
+        ),
+      if (connection.features.watchSettings ||
+          defaultTargetPlatform == TargetPlatform.android)
+        (
+          title: s.weatherLocationsTitle,
+          keywords:
+              'weather cities locations forecast timezone coordinates '
+              'погода города прогноз локации часовой пояс '
+              '날씨 도시 위치 예보 시간대 '
+              '天气 城市 位置 预报 时区',
+          icon: CupertinoIcons.cloud_sun_fill,
+          color: IosColors.systemBlue,
+          onTap: () => onPushScreen(const WeatherLocationsScreen()),
         ),
       if (connection.features.watchSettings || connection.features.appLayout)
         (

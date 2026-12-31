@@ -5073,4 +5073,117 @@ class AppLocalizationsKo extends AppLocalizations {
   @override
   String get clockAlarmSnoozeNote =>
       'Apple Watch에서 다시 알림 또는 중단을 탭하면 휴대전화에서 울리는 알람에도 반영됩니다. Apple Watch의 기본 다시 알림 간격은 9분입니다.';
+
+  @override
+  String get weatherLocationsTitle => '날씨 도시';
+
+  @override
+  String get weatherLocationsDescription =>
+      '이 저장된 도시 목록은 Apple Watch 날씨 앱으로 전송됩니다. 일기예보는 워치가 Apple에서 직접 가져옵니다.';
+
+  @override
+  String get weatherNoCities => '아직 도시가 없습니다. 도시를 추가해 워치 목록을 만드세요.';
+
+  @override
+  String get weatherAddCity => '도시 추가';
+
+  @override
+  String get weatherEditCity => '도시 편집';
+
+  @override
+  String get weatherManualEntryHeader => '도시 정보';
+
+  @override
+  String get weatherCityName => '도시 이름';
+
+  @override
+  String get weatherCityTimeZone => '시간대';
+
+  @override
+  String get weatherCityTimeZoneHint => '예: America/Chicago';
+
+  @override
+  String get weatherCityLatitude => '위도';
+
+  @override
+  String get weatherCityLongitude => '경도';
+
+  @override
+  String get weatherCityInvalid =>
+      '도시 이름, -90~90 사이의 위도, -180~180 사이의 경도, 올바른 IANA 시간대를 입력하세요.';
+
+  @override
+  String get weatherCityDuplicate => '동일한 좌표의 도시가 이미 목록에 있습니다.';
+
+  @override
+  String get weatherSaveCity => '저장';
+
+  @override
+  String weatherMoveCityUp(String name) {
+    return '$name 위로 이동';
+  }
+
+  @override
+  String weatherMoveCityDown(String name) {
+    return '$name 아래로 이동';
+  }
+
+  @override
+  String weatherDeleteCityAction(String name) {
+    return '$name 삭제';
+  }
+
+  @override
+  String get weatherDeleteAction => '삭제';
+
+  @override
+  String weatherDeleteCityTitle(String name) {
+    return '$name을(를) 삭제할까요?';
+  }
+
+  @override
+  String get weatherDeleteCityMessage => '다음에 도시 목록을 워치로 보내면 워치에서 제거됩니다.';
+
+  @override
+  String get weatherSendCities => 'Apple Watch로 보내기';
+
+  @override
+  String get weatherPushQueued => '도시 목록을 Apple Watch로 보내는 중…';
+
+  @override
+  String get weatherPushConfirmed =>
+      '도시 목록이 Apple Watch에 전달되었습니다. 워치의 날씨 앱을 확인하세요.';
+
+  @override
+  String get weatherPushRejected =>
+      '도시 목록이 거부되었습니다. 이름, 좌표, 중복 여부 및 IANA 시간대를 확인하세요.';
+
+  @override
+  String get weatherPushUnavailable => 'Apple Watch를 연결한 후 다시 시도하세요.';
+
+  @override
+  String get weatherPushFailed => '도시 목록을 Apple Watch로 전달하지 못했습니다.';
+
+  @override
+  String get weatherSaveFailed => '도시 목록을 저장하지 못했습니다.';
+
+  @override
+  String get weatherClearWatchTitle => '워치 도시 목록을 비울까요?';
+
+  @override
+  String get weatherClearWatchMessage =>
+      '빈 도시 목록을 전송하며, 다음 동기화 후 워치 날씨 앱에 저장된 도시가 남지 않습니다.';
+
+  @override
+  String get weatherClearWatchAction => '워치 목록 비우기';
+
+  @override
+  String get weatherSearchCity => '오프라인 도시 카탈로그 검색';
+
+  @override
+  String get weatherSearchNoResults => '일치하는 도시가 없습니다.';
+
+  @override
+  String get weatherCityDataSource =>
+      '100% 오프라인 도시 검색은 내장된 GeoNames 데이터(CC BY 4.0)를 사용하며 검색 기록은 기기 밖으로 전송되지 않습니다.';
 }

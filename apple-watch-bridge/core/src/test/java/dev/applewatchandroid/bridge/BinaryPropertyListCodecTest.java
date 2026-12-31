@@ -264,4 +264,36 @@ public final class BinaryPropertyListCodecTest {
         assertThrows(IllegalArgumentException.class,
                 () -> BinaryPropertyListCodec.decodeRealRoot(BinaryPropertyListCodec.encodeStringRoot("0.5")));
     }
+
+    @Test
+    public void dataRootRoundTripsClonesAndEnforcesBoundsAndType() {
+        byte[] empty = new byte[0];
+        byte[] emptyEncoded = BinaryPropertyListCodec.encodeDataRoot(empty);
+        assertArrayEquals(empty, BinaryPropertyListCodec.decodeDataRoot(emptyEncoded));
+
+        byte[] sample = new byte[] {0x63, 0x72, 0x64, 0x74, 0x05, 0x00, 0x00, 0x00, 0x0a, 0x02, 0x22, 0x00};
+        byte[] encoded = BinaryPropertyListCodec.encodeDataRoot(sample);
+        assertEquals(0x4c, encoded[8] & 0xff); // 0x40 | 12
+        byte[] decoded = BinaryPropertyListCodec.decodeDataRoot(encoded);
+        assertArrayEquals(sample, decoded);
+        decoded[0] = 0;
+        assertArrayEquals(sample, BinaryPropertyListCodec.decodeDataRoot(encoded));
+
+        byte[] large = new byte[300];
+        for (int i = 0; i < large.length; i++) {
+            large[i] = (byte) (i & 0xff);
+        }
+        assertArrayEquals(large, BinaryPropertyListCodec.decodeDataRoot(
+                BinaryPropertyListCodec.encodeDataRoot(large)));
+
+        assertThrows(IllegalArgumentException.class, () -> BinaryPropertyListCodec.encodeDataRoot(null));
+        assertThrows(IllegalArgumentException.class,
+                () -> BinaryPropertyListCodec.encodeDataRoot(new byte[1024 * 1024]));
+        assertThrows(IllegalArgumentException.class,
+                () -> BinaryPropertyListCodec.decodeDataRoot(BinaryPropertyListCodec.encodeStringRoot("not-data")));
+        assertThrows(IllegalArgumentException.class,
+                () -> BinaryPropertyListCodec.decodeDataRoot(BinaryPropertyListCodec.encodeBoolean(true)));
+        assertThrows(IllegalArgumentException.class,
+                () -> BinaryPropertyListCodec.decodeDataRoot(BinaryPropertyListCodec.encodeDictionary(Map.of("k", "v"))));
+    }
 }

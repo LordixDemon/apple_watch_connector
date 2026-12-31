@@ -4969,4 +4969,114 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get clockAlarmSnoozeNote =>
       '在 Apple Watch 上轻点“稍后提醒”或“停止”会同步到手机上正在响铃的闹钟。Apple Watch 的标准稍后提醒时长为 9 分钟。';
+
+  @override
+  String get weatherLocationsTitle => '天气城市';
+
+  @override
+  String get weatherLocationsDescription =>
+      '这些已保存的城市会推送到 Apple Watch 天气应用。手表会自行从 Apple 获取天气预报。';
+
+  @override
+  String get weatherNoCities => '还没有城市。添加城市以建立手表列表。';
+
+  @override
+  String get weatherAddCity => '添加城市';
+
+  @override
+  String get weatherEditCity => '编辑城市';
+
+  @override
+  String get weatherManualEntryHeader => '城市详情';
+
+  @override
+  String get weatherCityName => '城市名称';
+
+  @override
+  String get weatherCityTimeZone => '时区';
+
+  @override
+  String get weatherCityTimeZoneHint => '例如 America/Chicago';
+
+  @override
+  String get weatherCityLatitude => '纬度';
+
+  @override
+  String get weatherCityLongitude => '经度';
+
+  @override
+  String get weatherCityInvalid =>
+      '请输入城市名称、-90 到 90 的纬度、-180 到 180 的经度以及有效的 IANA 时区。';
+
+  @override
+  String get weatherCityDuplicate => '列表中已存在相同坐标的城市。';
+
+  @override
+  String get weatherSaveCity => '保存';
+
+  @override
+  String weatherMoveCityUp(String name) {
+    return '将 $name 上移';
+  }
+
+  @override
+  String weatherMoveCityDown(String name) {
+    return '将 $name 下移';
+  }
+
+  @override
+  String weatherDeleteCityAction(String name) {
+    return '删除 $name';
+  }
+
+  @override
+  String get weatherDeleteAction => '删除';
+
+  @override
+  String weatherDeleteCityTitle(String name) {
+    return '删除 $name？';
+  }
+
+  @override
+  String get weatherDeleteCityMessage => '下次将城市列表发送到手表时，该城市会从手表移除。';
+
+  @override
+  String get weatherSendCities => '发送到 Apple Watch';
+
+  @override
+  String get weatherPushQueued => '正在将城市列表发送到 Apple Watch…';
+
+  @override
+  String get weatherPushConfirmed => '城市列表已送达 Apple Watch。请查看手表上的天气应用。';
+
+  @override
+  String get weatherPushRejected => '城市列表已被拒绝。请检查名称、坐标、重复项和 IANA 时区。';
+
+  @override
+  String get weatherPushUnavailable => '请连接 Apple Watch 后重试。';
+
+  @override
+  String get weatherPushFailed => '无法将城市列表送达 Apple Watch。';
+
+  @override
+  String get weatherSaveFailed => '无法保存城市列表。';
+
+  @override
+  String get weatherClearWatchTitle => '清空手表城市列表？';
+
+  @override
+  String get weatherClearWatchMessage => '这将发送一个空列表，同步后手表天气应用中将没有已保存的城市。';
+
+  @override
+  String get weatherClearWatchAction => '清空手表列表';
+
+  @override
+  String get weatherSearchCity => '搜索离线城市目录';
+
+  @override
+  String get weatherSearchNoResults => '未找到匹配的城市。';
+
+  @override
+  String get weatherCityDataSource =>
+      '100% 离线城市搜索，使用内置 GeoNames 数据（CC BY 4.0）。搜索仅在本机执行。';
 }

@@ -16,7 +16,7 @@ internal object CompanionBridgeContract {
         "beginNativeFaceImport", "appendNativeFaceImport", "finishNativeFaceImport", "cancelNativeFaceImport", "sendNotification",
         "refreshWatchState", "refreshFaceCollection", "pullHealth", "backfillHealthHistory", "setHealthConnectExport", "retryHealthConnectExport", "startLiveHeartRate", "stopLiveHeartRate", "triggerHeartRateMeasurement", "stopPhonePing",
         "setNotificationRelay", "listNotificationApps", "getNotificationAppIcons", "notificationDiagnostics", "retryPendingNotifications",
-        "setWatchSetting", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
+        "setWatchSetting", "setWeatherCities", "setNativePigmentVisibility", "setNativeMonogram", "syncWifi", "saveWifiCredentials",
         "getCallsStatus", "setCallsEnabled", "getContactsStatus", "setContactsEnabled", "syncContacts",
         "getCalendarStatus", "setCalendarEnabled", "syncCalendar",
         "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
@@ -55,7 +55,7 @@ internal object CompanionBridgeContract {
         "baselineHash", "pin", "action", "discoveryToken", "revision", "text", "ssid",
         "password", "security", "number", "timerId", "alarmId", "label", "bundleId", "payloadJson",
         "profileUuid", "androidPackage", "certSha256", "watchAppBundleId", "bindingId", "displayName",
-        "anisetteMode", "companionAnisetteUrl", "accountType", "promptIdn", "uniqueId",
+        "anisetteMode", "companionAnisetteUrl", "accountType", "promptIdn", "uniqueId", "cities",
     )
 
     val booleanArgKeys: List<String> = listOf(
