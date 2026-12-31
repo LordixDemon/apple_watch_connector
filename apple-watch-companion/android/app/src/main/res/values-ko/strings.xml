@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">Watch</string>
+    <string name="activity_widget_title">활동 링</string>
+    <string name="activity_widget_description">오늘의 움직이기, 운동하기, 일어서기 링</string>
+    <string name="activity_widget_move">움직이기</string>
+    <string name="activity_widget_exercise">운동하기</string>
+    <string name="activity_widget_stand">일어서기</string>
+    <string name="activity_widget_unit_kcal">KCAL</string>
+    <string name="activity_widget_unit_min">분</string>
+    <string name="activity_widget_unit_hr">시간</string>
+    <string name="activity_widget_paused">일시 정지됨</string>
+    <string name="activity_widget_not_synced_today">오늘 동기화되지 않음</string>
+    <string name="activity_widget_status_separator">" · "</string>
+    <string name="activity_widget_empty_title">아직 활동 데이터 없음</string>
+    <string name="activity_widget_empty_body">앱을 열어 시계를 동기화하세요</string>
 </resources>

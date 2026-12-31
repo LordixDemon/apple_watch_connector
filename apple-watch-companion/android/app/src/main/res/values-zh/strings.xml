@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">Apple Watch 伴侣</string>
+    <string name="activity_widget_title">活动圆环</string>
+    <string name="activity_widget_description">今天的活动、锻炼和站立圆环</string>
+    <string name="activity_widget_move">活动</string>
+    <string name="activity_widget_exercise">锻炼</string>
+    <string name="activity_widget_stand">站立</string>
+    <string name="activity_widget_unit_kcal">千卡</string>
+    <string name="activity_widget_unit_min">分钟</string>
+    <string name="activity_widget_unit_hr">小时</string>
+    <string name="activity_widget_paused">已暂停</string>
+    <string name="activity_widget_not_synced_today">今天尚未同步</string>
+    <string name="activity_widget_status_separator">" · "</string>
+    <string name="activity_widget_empty_title">暂无活动数据</string>
+    <string name="activity_widget_empty_body">打开应用以同步手表</string>
 </resources>

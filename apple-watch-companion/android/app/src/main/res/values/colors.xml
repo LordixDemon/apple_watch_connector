@@ -1,0 +1,9 @@
+<resources>
+    <color name="activity_widget_background">#FF1C1C1E</color>
+    <color name="activity_widget_border">#1AFFFFFF</color>
+    <color name="activity_widget_move">#FFFA114F</color>
+    <color name="activity_widget_exercise">#FFA6FF00</color>
+    <color name="activity_widget_stand">#FF00D1FF</color>
+    <color name="activity_widget_label">#FFFFFFFF</color>
+    <color name="activity_widget_secondary">#FFA1A1A6</color>
+</resources>

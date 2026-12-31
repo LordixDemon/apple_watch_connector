@@ -1,9 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../l10n/strings.dart';
 import '../providers/watch_connection_provider.dart';
+import '../services/app_launch_navigation.dart';
 import '../theme/companion_spacing.dart';
 import '../theme/ios_colors.dart';
 import '../widgets/apple_watch_tab_icons.dart';
@@ -38,9 +41,33 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   };
   final Set<String> _builtTabs = {'myWatch'};
   String _activeTabKey = 'myWatch';
+  StreamSubscription<String>? _tabRequestSubscription;
+  String? _pendingRequestedTab;
+
+  @override
+  void initState() {
+    super.initState();
+    _pendingRequestedTab = AppLaunchNavigation.takePendingTab();
+    _tabRequestSubscription = AppLaunchNavigation.requests.listen(
+      _handleRequestedTab,
+    );
+    unawaited(_consumeInitialLaunchTab());
+  }
+
+  Future<void> _consumeInitialLaunchTab() async {
+    await AppLaunchNavigation.consumeInitialTab();
+  }
+
+  void _handleRequestedTab(String tab) {
+    if (!mounted) return;
+    setState(() {
+      _pendingRequestedTab = tab;
+    });
+  }
 
   @override
   void dispose() {
+    unawaited(_tabRequestSubscription?.cancel());
     _transitionTracker.dispose();
     super.dispose();
   }
@@ -98,6 +125,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   Future<void> _handleBackPop(
     List<({String key, Widget screen, LiquidGlassTabItem item})> tabEntries,
   ) async {
+    _pendingRequestedTab = null;
     final activeNav = _navigatorKeys[_activeTabKey]?.currentState;
     if (activeNav != null && await activeNav.maybePop()) {
       return;
@@ -114,13 +142,34 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
   Widget build(BuildContext context) {
     final s = Strings.of(context);
     final caps = context
-        .select<WatchConnectionProvider, ({bool faces, bool health})>(
+        .select<
+          WatchConnectionProvider,
+          ({bool known, bool faces, bool health})
+        >(
           (c) => (
+            known: c.state.features.known,
             faces: c.state.features.nativeFaces,
             health: c.state.features.health,
           ),
         );
     final tabEntries = _entries(s, faces: caps.faces, health: caps.health);
+    final pendingTab = _pendingRequestedTab;
+    if (pendingTab != null && caps.known) {
+      _pendingRequestedTab = null;
+      if (pendingTab == AppLaunchNavigation.healthTab && caps.health) {
+        if (_activeTabKey != pendingTab) {
+          _activeTabKey = pendingTab;
+          _builtTabs.add(pendingTab);
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            _navigatorKeys[pendingTab]?.currentState?.popUntil(
+              (route) => route.isFirst,
+            );
+          });
+        }
+      }
+    }
     var activeIndex = tabEntries.indexWhere((e) => e.key == _activeTabKey);
     if (activeIndex < 0) {
       activeIndex = 0;
@@ -173,6 +222,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                   currentIndex: activeIndex,
                   suppressBlur: _transitionTracker.suppressBlur,
                   onTap: (index) {
+                    _pendingRequestedTab = null;
                     final target = tabEntries[index];
                     if (target.key == _activeTabKey) {
                       _navigatorKeys[target.key]?.currentState?.popUntil(

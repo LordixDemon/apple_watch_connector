@@ -1,3 +1,18 @@
 <resources>
     <string name="app_name">Apple Watch Companion</string>
+    <string name="activity_widget_title">Activity Rings</string>
+    <string name="activity_widget_description">Today\'s Move, Exercise and Stand rings</string>
+    <string name="activity_widget_move">Move</string>
+    <string name="activity_widget_exercise">Exercise</string>
+    <string name="activity_widget_stand">Stand</string>
+    <string name="activity_widget_unit_kcal">KCAL</string>
+    <string name="activity_widget_unit_min">MIN</string>
+    <string name="activity_widget_unit_hr">HRS</string>
+    <string name="activity_widget_paused">Paused</string>
+    <string name="activity_widget_not_synced_today">Not synced today</string>
+    <string name="activity_widget_status_separator">" · "</string>
+    <string name="activity_widget_slash" translatable="false">/</string>
+    <string name="activity_widget_empty_title">No activity yet</string>
+    <string name="activity_widget_empty_body">Open the app to sync your Watch</string>
+    <string name="activity_widget_value_missing" translatable="false">—</string>
 </resources>

@@ -203,6 +203,25 @@ Phase 2 Health codecs decode Quantity, Category, Workout (field 5), Activity Cac
 
 `HealthSyncStateStore` enforces exact verified firmware profiles (`23S303` / `23S620`); unknown firmware does not automatically inherit the Health sync contract. See [Health defaults evidence](live-20261005-sync/HEALTH-375-DEFAULTS-MIRROR-EVIDENCE.md) and [feature coverage plan](WATCH_FEATURE_COVERAGE_PLAN.md).
 
+### Android Activity Rings home-screen widget
+
+The Android Companion registers a resizable 4×2 `AppWidgetProvider` ([ActivityRingsWidgetProvider](../apple-watch-companion/android/app/src/main/kotlin/dev/applewatchandroid/companion/apple_watch_companion/ActivityRingsWidgetProvider.kt)) for Move, Exercise, and Stand rings across 2D `COMPACT` / `MEDIUM` / `STANDARD` size buckets. It renders uninterrupted concentric tracks with a Canvas bitmap and native text metrics; completed rings keep their full loop and continue into a brighter second-lap arc with a clockwise forward-tangent clipped drop shadow.
+
+```text
+Health dashboard update → WatchProvider → ActivityWidgetService (MethodChannel)
+  → ActivityRingsWidgetAdapter (background task queue)
+  → ActivityRingsWidgetStore (app-private totals only)
+  → ActivityRingsWidgetExecutor → RemoteViews + Canvas ring bitmap
+
+launcher update (≥ 30 min) → ActivityRingsWidgetProvider
+  → ActivityRingsBridgeRefresher (signature-checked one-shot GET_STATE, 3.5 s timeout, 2 s cooldown)
+  → ActivityRingsWidgetStore → ActivityRingsWidgetExecutor → refresh widgets
+```
+
+The persisted snapshot stores only `dateIso`, active energy/goal, exercise minutes/goal, stand hours/goal, `ringsPaused`, and `generatedAtMs`, validated fail-closed by [ActivityRingsSnapshot.kt](../apple-watch-companion/android/app/src/main/kotlin/dev/applewatchandroid/companion/apple_watch_companion/ActivityRingsSnapshot.kt) without pairing IDs, sample UUIDs, or health history. Background refreshes use a dedicated one-shot `GET_STATE` (`what = 2`) read rather than subscribing to Bridge so they never consume `CompanionBridgeService`'s 4-client subscription limit, and never trigger a Watch sync. The snapshot clears on unpair, paired-watch switch, or removal of the last widget. No new Android permissions are added.
+
+Tapping the widget sends an allowlisted one-shot `health` tab launch request through [AppNavigationAdapter.kt](../apple-watch-companion/android/app/src/main/kotlin/dev/applewatchandroid/companion/apple_watch_companion/AppNavigationAdapter.kt) and [app_launch_navigation.dart](../apple-watch-companion/lib/services/app_launch_navigation.dart) (rejecting `FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`). Cold starts wait for known feature capabilities before selecting Health; warm taps switch to Health or pop nested Health routes back to root.
+
 ---
 
 ## Watch Software Updates (OTA)

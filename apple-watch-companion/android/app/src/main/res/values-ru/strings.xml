@@ -1,3 +1,16 @@
 <resources>
     <string name="app_name">Watch</string>
+    <string name="activity_widget_title">Кольца активности</string>
+    <string name="activity_widget_description">Кольца активности за сегодня</string>
+    <string name="activity_widget_move">Подвижность</string>
+    <string name="activity_widget_exercise">Упражнения</string>
+    <string name="activity_widget_stand">С разминкой</string>
+    <string name="activity_widget_unit_kcal">ККАЛ</string>
+    <string name="activity_widget_unit_min">МИН</string>
+    <string name="activity_widget_unit_hr">Ч</string>
+    <string name="activity_widget_paused">На паузе</string>
+    <string name="activity_widget_not_synced_today">Нет синхронизации сегодня</string>
+    <string name="activity_widget_status_separator">" · "</string>
+    <string name="activity_widget_empty_title">Пока нет активности</string>
+    <string name="activity_widget_empty_body">Откройте приложение для синхронизации часов</string>
 </resources>

@@ -19,6 +19,7 @@ import '../models/watch_wallet.dart';
 import '../controllers/face_library_controller.dart';
 import '../controllers/native_face_controller.dart';
 import '../controllers/native_face_autosave_controller.dart';
+import '../services/activity_widget_service.dart';
 import '../services/bridge_observation.dart';
 import '../services/companion_platform.dart';
 import '../services/settings_storage.dart';
@@ -142,6 +143,15 @@ class WatchProvider extends _WatchProviderBase
     }
     _syncCachedFaceCollection();
     _syncCachedHealthDashboard();
+    if (_cachedHealthDashboard != null &&
+        _observations.healthDashboard == null) {
+      unawaited(
+        ActivityWidgetService.update(
+          _cachedHealthDashboard!,
+          allowOlder: false,
+        ),
+      );
+    }
     _syncNotificationCatalog();
     _syncWatchAppsState();
     _syncWatchStorageState();
@@ -195,6 +205,7 @@ class WatchProvider extends _WatchProviderBase
       _cachedHealthDashboard = null;
       _lastSavedHealthDashboardJson = null;
       unawaited(_storage.clearCachedHealthDashboard());
+      unawaited(ActivityWidgetService.clear());
     }
     final raw = _observations.rawHealthDashboardJson;
     final live = _observations.healthDashboard;
@@ -202,21 +213,28 @@ class WatchProvider extends _WatchProviderBase
         live != null &&
         currentPair.isNotEmpty &&
         raw != _lastSavedHealthDashboardJson) {
+      _lastSavedHealthDashboardJson = raw;
       final envelope = HealthDashboard.encodeCacheEnvelope(
         pairId: currentPair,
         rawDashboardJson: raw,
         observedAtMs: live.generatedAtMs,
         productType: live.product,
       );
+      ({String pairId, HealthDashboard dashboard})? decoded;
       if (envelope != null) {
-        _lastSavedHealthDashboardJson = raw;
-        final decoded = HealthDashboard.decodeCacheEnvelope(envelope);
+        decoded = HealthDashboard.decodeCacheEnvelope(envelope);
         if (decoded != null) {
           _cachedHealthPairId = decoded.pairId;
           _cachedHealthDashboard = decoded.dashboard;
         }
         unawaited(_storage.saveCachedHealthDashboard(envelope));
       }
+      unawaited(
+        ActivityWidgetService.update(
+          decoded?.dashboard ?? live,
+          allowOlder: true,
+        ),
+      );
     }
   }
 
@@ -421,6 +439,7 @@ class WatchProvider extends _WatchProviderBase
     _watchReadinessCache.downgradeToOffline();
     await _storage.clearCachedFaceCollection();
     await _storage.clearCachedHealthDashboard();
+    unawaited(ActivityWidgetService.clear());
     _observations.disconnectLocally();
     await _storage.saveDevice(_device);
     if (!_disposed) _changed();
@@ -451,6 +470,7 @@ class WatchProvider extends _WatchProviderBase
         _watchReadinessCache.downgradeToOffline();
         await _storage.clearCachedFaceCollection();
         await _storage.clearCachedHealthDashboard();
+        unawaited(ActivityWidgetService.clear());
         _observations.disconnectLocally();
       }
       await _storage.saveDevice(_device);
