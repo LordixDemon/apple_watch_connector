@@ -5,7 +5,9 @@ import java.nio.CharBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -205,6 +207,10 @@ final class AppleGsaProtocolSupport {
                 (k, v) -> headers.put(k, List.of(v.booleanValue() ? "true" : "false")));
 
         if (includeIdentityAndContinuation) {
+            headers.put("X-Apple-I-TimeZone-Offset",
+                    List.of(formatTimeZoneOffsetSeconds(timeZone, adjustedClientTimeMs)));
+            headers.put("X-Apple-I-PRK-Gen", List.of("true"));
+            headers.put("X-Apple-I-ICSCREC", List.of("true"));
             headers.put("X-Apple-Identity-Token",
                     List.of(buildIdentityTokenHeaderValue(altDsidUtf8, gsIdmsTokenUtf8)));
             for (AppleGsaResponseHarvester.ContinuationHeader cont : continuationHeaders.values()) {
@@ -278,6 +284,40 @@ final class AppleGsaProtocolSupport {
 
     static String formatClientTime(long adjustedMs) {
         return APPLE_CLIENT_TIME_FORMAT.format(Instant.ofEpochMilli(adjustedMs));
+    }
+
+    static String formatTimeZoneOffsetSeconds(String timeZone, long epochMs) {
+        if (timeZone == null) {
+            return "0";
+        }
+        String trimmed = timeZone.trim();
+        if (trimmed.isEmpty()) {
+            return "0";
+        }
+        try {
+            ZoneId zone = ZoneId.of(trimmed, ZoneId.SHORT_IDS);
+            return String.valueOf(zone.getRules().getOffset(Instant.ofEpochMilli(epochMs)).getTotalSeconds());
+        } catch (DateTimeException ignored) {
+            return "0";
+        }
+    }
+
+    static String normalizeAkAction(String raw) {
+        if (raw == null) {
+            return "none";
+        }
+        String normalized = raw.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "complete",
+                    "continue",
+                    "cancel",
+                    "teardown",
+                    "read",
+                    "delete",
+                    "start-icsc",
+                    "mk-validation" -> normalized;
+            default -> "none";
+        };
     }
 
     // -------------------------------------------------------------------------

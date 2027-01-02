@@ -1627,8 +1627,11 @@ public final class AppleGsaTrustAndDiagnosticsTest {
                 assertEquals("GET", transport.lastTrustedChallengeMethod);
                 assertEquals(URI.create("https://gsas.apple.com/auth/verify/trusteddevice"),
                         transport.lastTrustedChallengeUri);
-                assertEquals(List.of("text/x-xml-plist"), transport.lastTrustedChallengeHeaders.get("Accept"));
-                assertEquals(List.of("text/x-xml-plist"), transport.lastTrustedChallengeHeaders.get("Content-Type"));
+                assertEquals(List.of("application/x-buddyml"), transport.lastTrustedChallengeHeaders.get("Accept"));
+                assertNull(transport.lastTrustedChallengeHeaders.get("Content-Type"));
+                assertEquals(List.of("0"), transport.lastTrustedChallengeHeaders.get("X-Apple-I-TimeZone-Offset"));
+                assertEquals(List.of("true"), transport.lastTrustedChallengeHeaders.get("X-Apple-I-PRK-Gen"));
+                assertEquals(List.of("true"), transport.lastTrustedChallengeHeaders.get("X-Apple-I-ICSCREC"));
                 assertEquals(List.of("en-us"), transport.lastTrustedChallengeHeaders.get("Accept-Language"));
                 assertEquals(List.of(AppleGsaHttpClient.APPLE_AUTHKIT_USER_AGENT),
                         transport.lastTrustedChallengeHeaders.get("User-Agent"));
@@ -2082,6 +2085,31 @@ public final class AppleGsaTrustAndDiagnosticsTest {
                 assertPrimaryAnisetteAndIdentity(
                         smsSubmitCall.headers, watchOtp, watchMid, Long.toString(watchRinfo));
                 assertOmitsAllProxiedHeaders(smsSubmitCall.headers);
+
+                // Separate sign-in round on WATCH_DIRECT verifying BuddyML POST /auth/verify/trusteddevice/securitycode
+                // omits all proxied headers.
+                int callsBeforeBuddyMlFlow = wdTransport.recordedRequests.size();
+                wdTransport.nextTrustedChallengeResponse.set(new AppleGsaHttpClient.HttpResponse(
+                        200,
+                        Map.of("X-Apple-I-Cont-Token", List.of("cont-wd-bml")),
+                        ("<xmlui><page><pinView id=\"securityCode\" "
+                                + "url=\"/auth/verify/trusteddevice/securitycode\" httpMethod=\"POST\"/>"
+                                + "</page><serverInfo s=\"1\"/></xmlui>").getBytes(StandardCharsets.UTF_8),
+                        leafCert));
+                assertTrue(session.beginSignIn(user, pass) instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired);
+                assertEquals(List.of(), session.triggerTrustedDeviceChallenge());
+                assertTrue(session.hasBuddyMlChallenge());
+                assertNotNull(session.submitTrustedDeviceCode(validCode));
+                List<RecordedCall> bmlFlowCalls = wdTransport.recordedRequests.subList(
+                        callsBeforeBuddyMlFlow, wdTransport.recordedRequests.size());
+                RecordedCall bmlSubmitCall = singleCallForPath(
+                        bmlFlowCalls, "/auth/verify/trusteddevice/securitycode");
+                assertEquals("POST", bmlSubmitCall.method);
+                assertPrimaryAnisetteAndIdentity(
+                        bmlSubmitCall.headers, watchOtp, watchMid, Long.toString(watchRinfo));
+                assertOmitsAllProxiedHeaders(bmlSubmitCall.headers);
+                assertEquals(List.of("application/x-buddyml"), bmlSubmitCall.headers.get("Accept"));
+                assertNull(bmlSubmitCall.headers.get("Content-Type"));
             }
 
             // (b) COMPANION_PROXIED with non-null WatchAkDevice and watchAnisetteCalls counter:
@@ -2170,7 +2198,60 @@ public final class AppleGsaTrustAndDiagnosticsTest {
                 assertHasAllProxiedHeaders(
                         allGsCalls.get(2).headers,
                         watchOtp, watchMid, Long.toString(watchRinfo), watchClientInfo, watchUdid);
+
+                // Separate sign-in round on COMPANION_PROXIED verifying BuddyML postback sends
+                // Companion primary ONLY, ZERO proxied headers, and does NOT invoke watchAnisetteSource!
+                int callsBeforeCpBml = cpTransport.recordedRequests.size();
+                cpTransport.nextTrustedChallengeResponse.set(new AppleGsaHttpClient.HttpResponse(
+                        200,
+                        Map.of("X-Apple-I-Cont-Token", List.of("cont-cp-bml")),
+                        ("<xmlui><page><pinView id=\"securityCode\" "
+                                + "url=\"/auth/verify/trusteddevice/securitycode\" httpMethod=\"POST\"/>"
+                                + "</page><serverInfo s=\"2\"/></xmlui>").getBytes(StandardCharsets.UTF_8),
+                        leafCert));
+                assertTrue(session.beginSignIn(user, pass) instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired);
+                assertEquals(5, watchAnisetteCalls.get());
+                assertEquals(List.of(), session.triggerTrustedDeviceChallenge());
+                assertEquals("BuddyML trigger must not fetch Watch Anisette", 5, watchAnisetteCalls.get());
+                assertNotNull(session.submitTrustedDeviceCode(validCode));
+                assertEquals("BuddyML submit must not fetch Watch Anisette", 5, watchAnisetteCalls.get());
+                List<RecordedCall> cpBmlFlow = cpTransport.recordedRequests.subList(
+                        callsBeforeCpBml, cpTransport.recordedRequests.size());
+                RecordedCall cpBmlSubmit = singleCallForPath(
+                        cpBmlFlow, "/auth/verify/trusteddevice/securitycode");
+                assertEquals("POST", cpBmlSubmit.method);
+                assertPrimaryAnisetteAndIdentity(
+                        cpBmlSubmit.headers, compOtp, compMid, Long.toString(compRinfo));
+                assertOmitsAllProxiedHeaders(cpBmlSubmit.headers);
             }
+
+            // (c) Verify formatTimeZoneOffsetSeconds & normalizeAkAction allowlist helpers.
+            long winterEpochMs = 1_736_899_200_000L; // 2025-01-15T00:00:00Z
+            long summerEpochMs = 1_752_537_600_000L; // 2025-07-15T00:00:00Z
+            assertEquals("0", AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("UTC", winterEpochMs));
+            assertEquals("-18000",
+                    AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("America/New_York", winterEpochMs));
+            assertEquals("-14400",
+                    AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("America/New_York", summerEpochMs));
+            assertEquals("-28800",
+                    AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("PST", winterEpochMs));
+            assertEquals("-25200",
+                    AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("PST", summerEpochMs));
+            assertEquals("0", AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("Invalid/Zone", winterEpochMs));
+            assertEquals("0", AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds("   ", winterEpochMs));
+            assertEquals("0", AppleGsaProtocolSupport.formatTimeZoneOffsetSeconds(null, winterEpochMs));
+
+            assertEquals("complete", AppleGsaProtocolSupport.normalizeAkAction(" COMPLETE "));
+            assertEquals("continue", AppleGsaProtocolSupport.normalizeAkAction("continue"));
+            assertEquals("cancel", AppleGsaProtocolSupport.normalizeAkAction("Cancel"));
+            assertEquals("teardown", AppleGsaProtocolSupport.normalizeAkAction("teardown"));
+            assertEquals("read", AppleGsaProtocolSupport.normalizeAkAction("read"));
+            assertEquals("delete", AppleGsaProtocolSupport.normalizeAkAction("delete"));
+            assertEquals("start-icsc", AppleGsaProtocolSupport.normalizeAkAction("start-icsc"));
+            assertEquals("mk-validation", AppleGsaProtocolSupport.normalizeAkAction("mk-validation"));
+            assertEquals("none", AppleGsaProtocolSupport.normalizeAkAction("unknown-secret-action"));
+            assertEquals("none", AppleGsaProtocolSupport.normalizeAkAction(""));
+            assertEquals("none", AppleGsaProtocolSupport.normalizeAkAction(null));
         } finally {
             watchDevice.destroy();
             BridgeCodecSupport.wipe(watchUdidBytes);
@@ -2679,6 +2760,11 @@ public final class AppleGsaTrustAndDiagnosticsTest {
                         + "\"pushMode\":\"sms\"}]}").getBytes(StandardCharsets.UTF_8);
                 return new AppleGsaHttpClient.HttpResponse(
                         200, Map.of("X-Apple-I-Cont-Token", List.of("cont-diag")), json, leafCert);
+            }
+            if ("/auth/verify/trusteddevice/securitycode".equals(path)) {
+                LinkedHashMap<String, List<String>> hdrs = new LinkedHashMap<>(post2faHeaders());
+                hdrs.put("X-Apple-AK-Action", List.of("complete"));
+                return new AppleGsaHttpClient.HttpResponse(200, hdrs, new byte[0], leafCert);
             }
             if ("/grandslam/GsService2/validate".equals(path)) {
                 lastValidateMethod = req.method();

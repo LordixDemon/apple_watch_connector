@@ -589,6 +589,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                     session.triggerTrustedDeviceChallenge();
             challengeSent = true;
             mappedPhones = mapTrustedPhones(rawPhones);
+            logTrustedDeviceChallenge(session, mappedPhones.size());
         } catch (AppleGsaAuthSession.AuthException authError) {
             logDiagnostic("autoTriggerTwoFactor", authError.errorCode().name(), authError,
                     authError.httpStatusCode(), authError.appleErrorCode(), null,
@@ -695,6 +696,7 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
             List<AppleGsaAuthSession.TrustedPhoneNumber> raw = session.triggerTrustedDeviceChallenge();
             sent = true;
             phones = mapTrustedPhones(raw);
+            logTrustedDeviceChallenge(session, phones.size());
         } catch (AppleGsaAuthSession.AuthException authError) {
             errorCode = authError.errorCode().name();
             serverErrorCode = authError.appleErrorCode();
@@ -1618,6 +1620,23 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
         }
     }
 
+    private void logTrustedDeviceChallenge(AppleGsaAuthSession session, int phoneCount) {
+        if (diagnosticLogger == null) {
+            return;
+        }
+        String msg = "stage=trustedDeviceChallenge"
+                + " bodyKind=" + allowlistedTrustedChallengeKind(session.lastTrustedChallengeKind())
+                + " buddyMlActive=" + session.hasBuddyMlChallenge()
+                + " hasServerInfo=" + session.hasBuddyMlServerInfo()
+                + " phones=" + Math.max(0, phoneCount)
+                + "; values logged=false.";
+        try {
+            diagnosticLogger.accept(msg);
+        } catch (RuntimeException ignored) {
+            // Never allow diagnostic logger failures to affect auth state transitions.
+        }
+    }
+
     private void logPost2faSummary(String phase, AppleGsaAuthSession session) {
         if (diagnosticLogger == null) {
             return;
@@ -1632,12 +1651,34 @@ final class AppleAccountAuthCoordinator implements AutoCloseable {
                 + " hasIdmsData=" + st.hasIdmsData()
                 + " hasPassbook=" + st.hasPassbookAuth()
                 + " hasStorefront=" + session.hasStorefront()
+                + " submitMode=" + allowlistedSubmitMode(session.lastSubmitMode())
+                + " akAction=" + AppleGsaProtocolSupport.normalizeAkAction(session.lastAkAction())
                 + "; values logged=false.";
         try {
             diagnosticLogger.accept(msg);
         } catch (RuntimeException ignored) {
             // Never allow diagnostic logger failures to affect auth state transitions.
         }
+    }
+
+    private static String allowlistedTrustedChallengeKind(String kind) {
+        if (kind == null) {
+            return "none";
+        }
+        return switch (kind) {
+            case "buddyMlPinView", "xmluiNoPinView", "json", "plist", "empty", "other", "none" -> kind;
+            default -> "other";
+        };
+    }
+
+    private static String allowlistedSubmitMode(String mode) {
+        if (mode == null) {
+            return "direct";
+        }
+        return switch (mode) {
+            case "direct", "buddyMl", "validateCode", "smsJson" -> mode;
+            default -> "direct";
+        };
     }
 
     /**

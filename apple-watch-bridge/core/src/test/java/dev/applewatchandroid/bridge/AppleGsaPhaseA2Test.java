@@ -2113,6 +2113,354 @@ public final class AppleGsaPhaseA2Test {
         }
     }
 
+    @Test
+    public void buddyMlTrustedDevice2faRetryUpgradeAppTokensFailClosedAndFallbacks() throws Exception {
+        byte[] leafCertHash = DurableFileIo.newSha256().digest("buddyml-e2e-cert".getBytes(StandardCharsets.US_ASCII));
+        byte[] initialSk = new byte[32];
+        Arrays.fill(initialSk, (byte) 0x31);
+        byte[] upgradedSk = new byte[32];
+        Arrays.fill(upgradedSk, (byte) 0x89);
+        byte[] upgradedEncSk = "upgraded-binary-enc-sk".getBytes(StandardCharsets.UTF_8);
+        byte[] localDeviceUuid = "AABBCCDD-1111-4222-8333-444455556666".getBytes(StandardCharsets.UTF_8);
+
+        WatchAccountsInfoCodec.WatchAkDevice watchDevice = new WatchAccountsInfoCodec.WatchAkDevice(
+                "WATCH-UDID-BML".getBytes(StandardCharsets.UTF_8),
+                null,
+                "<Watch7,5> <watchOS;26.2;23S620> <com.apple.AuthKit/1>".getBytes(StandardCharsets.UTF_8),
+                null, null, null, null, null, "en_US", null, null, null, Long.valueOf(1L));
+
+        AtomicReference<AppleGsaHttpClient.HttpResponse> nextBuddyMlTriggerResp = new AtomicReference<>();
+        AtomicReference<AppleGsaHttpClient.HttpResponse> nextBuddyMlSubmitResp = new AtomicReference<>();
+        AtomicReference<AppleGsaHttpClient.HttpRequest> lastTriggerReq = new AtomicReference<>();
+        AtomicReference<AppleGsaHttpClient.HttpRequest> lastBuddyMlSubmitReq = new AtomicReference<>();
+        AtomicReference<byte[]> lastBuddyMlSubmitBody = new AtomicReference<>();
+
+        MockGsaBackend baseBackend = new MockGsaBackend(
+                "buddyml.user@icloud.test".toCharArray(),
+                "BuddyMlE2E!2026".toCharArray(),
+                leafCertHash,
+                initialSk,
+                "neg1-bml-cookie",
+                "spd-bml-cookie",
+                true,
+                true,
+                "idms-from-spd");
+        baseBackend.appTokensSkOverride = upgradedSk;
+
+        AppleGsaHttpClient.HttpTransport transport = req -> {
+            String path = req.uri().getPath();
+            if ("/auth/verify/trusteddevice".equals(path)) {
+                lastTriggerReq.set(new AppleGsaHttpClient.HttpRequest(
+                        req.method(), req.uri(), req.policy(), req.headers(),
+                        req.contentType(), req.body(), req.maxResponseBytes()));
+                AppleGsaHttpClient.HttpResponse custom = nextBuddyMlTriggerResp.getAndSet(null);
+                if (custom != null) {
+                    return custom;
+                }
+                return baseBackend.execute(req);
+            }
+            if (path.startsWith("/auth/verify/trusteddevice/")) {
+                byte[] bodyCopy = req.body();
+                lastBuddyMlSubmitBody.set(bodyCopy);
+                lastBuddyMlSubmitReq.set(new AppleGsaHttpClient.HttpRequest(
+                        req.method(), req.uri(), req.policy(), req.headers(),
+                        req.contentType(), bodyCopy, req.maxResponseBytes()));
+                AppleGsaHttpClient.HttpResponse custom = nextBuddyMlSubmitResp.getAndSet(null);
+                if (custom != null) {
+                    return custom;
+                }
+                throw new IOException("No scripted BuddyML submit response for " + req.uri());
+            }
+            return baseBackend.execute(req);
+        };
+
+        // (a) Trigger -> (b) wrong-code retries (continue + refreshed pinView, none + alert-only,
+        //     409 + read without header harvest) -> (c) valid code + 3-header upgrade -> fetchAppTokens
+        try (AppleGsaAuthSession.Config cfg = new AppleGsaAuthSession.Config(
+                     AppleGsaAuthSession.AnisetteMode.WATCH_DIRECT,
+                     () -> new WatchAnisetteCodec.AnisetteData(
+                             "MID-BML".getBytes(StandardCharsets.UTF_8),
+                             "OTP-BML".getBytes(StandardCharsets.UTF_8),
+                             17106176L),
+                     null,
+                     watchDevice,
+                     localDeviceUuid,
+                     null, "en_US", "America/New_York", false,
+                     () -> 1_736_899_200_000L, // 2025-01-15T00:00:00Z -> EST (-18000)
+                     new SecureRandom(),
+                     transport);
+             AppleGsaAuthSession session = new AppleGsaAuthSession(cfg)) {
+            assertTrue(session.beginSignIn(
+                    "buddyml.user@icloud.test".toCharArray(),
+                    "BuddyMlE2E!2026".toCharArray()) instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired);
+
+            // Step (a): GET /auth/verify/trusteddevice returning BuddyML <pinView> + <serverInfo> + <updateInfo>
+            byte[] initialBuddyMl = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<xmlui>"
+                    + "<page><pinView id=\"securityCode\" "
+                    + "url=\"/auth/verify/trusteddevice/step1\" httpMethod=\"POST\" numberOfFields=\"6\"/></page>"
+                    + "<serverInfo session=\"srv-tok-1\"/>"
+                    + "<updateInfo step=\"1\"/>"
+                    + "</xmlui>").getBytes(StandardCharsets.UTF_8);
+            nextBuddyMlTriggerResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of("X-Apple-I-Cont-1", List.of("cont-val-1")), initialBuddyMl, leafCertHash));
+
+            assertEquals(List.of(), session.triggerTrustedDeviceChallenge());
+            assertEquals("buddyMlPinView", session.lastTrustedChallengeKind());
+            assertTrue(session.hasBuddyMlChallenge());
+            assertTrue(session.hasBuddyMlServerInfo());
+
+            AppleGsaHttpClient.HttpRequest trig = lastTriggerReq.get();
+            assertEquals("GET", trig.method());
+            assertEquals(List.of("application/x-buddyml"), trig.headers().get("Accept"));
+            assertNull(trig.headers().get("Content-Type"));
+            assertNull(trig.contentType());
+            assertEquals(List.of("-18000"), trig.headers().get("X-Apple-I-TimeZone-Offset"));
+            assertEquals(List.of("true"), trig.headers().get("X-Apple-I-PRK-Gen"));
+            assertEquals(List.of("true"), trig.headers().get("X-Apple-I-ICSCREC"));
+
+            // Step (b1): Wrong code -> HTTP 200 + X-Apple-AK-Action: continue + retry <xmlui> with
+            //            <alert> + refreshed <pinView>/<serverInfo>/<updateInfo> + X-Apple-I-Cont-2.
+            byte[] retryRefreshedXml = ("<xmlui>"
+                    + "<alert message=\"Incorrect Verification Code\"/>"
+                    + "<page><pinView id=\"code\" url=\"/auth/verify/trusteddevice/step2\" httpMethod=\"POST\"/></page>"
+                    + "<serverInfo session=\"srv-tok-2\"/>"
+                    + "<updateInfo step=\"2\"/>"
+                    + "</xmlui>").getBytes(StandardCharsets.UTF_8);
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200,
+                    Map.of(
+                            "X-Apple-AK-Action", List.of("continue"),
+                            "X-Apple-I-Cont-2", List.of("cont-val-2")),
+                    retryRefreshedXml,
+                    leafCertHash));
+
+            AppleGsaAuthSession.AuthException retry1 = assertThrows(
+                    AppleGsaAuthSession.AuthException.class,
+                    () -> session.submitTrustedDeviceCode("000000".toCharArray()));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.INVALID_SECOND_FACTOR_CODE, retry1.errorCode());
+            assertEquals(AppleGsaAuthSession.State.AWAITING_SECOND_FACTOR, session.state());
+            assertEquals("buddyMl", session.lastSubmitMode());
+            assertEquals("continue", session.lastAkAction());
+            assertTrue(session.hasBuddyMlChallenge());
+
+            // Verify first postback carried step=1, securityCode=000000, serverInfo={session=srv-tok-1}, cont-1.
+            AppleGsaHttpClient.HttpRequest sub1 = lastBuddyMlSubmitReq.get();
+            assertEquals(URI.create("https://gsa.apple.com/auth/verify/trusteddevice/step1"), sub1.uri());
+            assertEquals(List.of("cont-val-1"), sub1.headers().get("X-Apple-I-Cont-1"));
+            Map<?, ?> postback1 = (Map<?, ?>) BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                    lastBuddyMlSubmitBody.get(), 16 * 1024, 8, 128);
+            assertEquals("1", postback1.get("step"));
+            assertEquals("000000", postback1.get("securityCode"));
+            assertEquals(Map.of("session", "srv-tok-1"), postback1.get("serverInfo"));
+
+            // Step (b2): Wrong code -> HTTP 200 with ABSENT X-Apple-AK-Action ("none") + alert-only <xmlui>.
+            //            MUST stay AWAITING_SECOND_FACTOR and KEEP previous activeBuddyMlChallenge (step2 / srv-tok-2)!
+            byte[] alertOnlyXml = "<xmlui><alert message=\"Try again\"/></xmlui>"
+                    .getBytes(StandardCharsets.UTF_8);
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of(), alertOnlyXml, leafCertHash));
+            AppleGsaAuthSession.AuthException retry2 = assertThrows(
+                    AppleGsaAuthSession.AuthException.class,
+                    () -> session.submitTrustedDeviceCode("111111".toCharArray()));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.INVALID_SECOND_FACTOR_CODE, retry2.errorCode());
+            assertEquals(AppleGsaAuthSession.State.AWAITING_SECOND_FACTOR, session.state());
+            assertEquals("none", session.lastAkAction());
+            assertTrue(session.hasBuddyMlChallenge());
+
+            // Step (b3): HTTP 409 + X-Apple-AK-Action: read + alert-only <xmlui> + forged 3 master headers
+            //            on non-2xx -> MUST NOT harvest token headers and MUST stay AWAITING_SECOND_FACTOR!
+            LinkedHashMap<String, List<String>> non2xxWithForgedUpgrade = new LinkedHashMap<>();
+            non2xxWithForgedUpgrade.put("X-Apple-AK-Action", List.of("read"));
+            non2xxWithForgedUpgrade.put("X-Apple-Identity-Token",
+                    List.of(Base64.getEncoder().encodeToString(
+                            "com.apple.gs.idms:forged-non2xx-token:86400".getBytes(StandardCharsets.UTF_8))));
+            non2xxWithForgedUpgrade.put("X-Apple-Session-Key",
+                    List.of(Base64.getEncoder().encodeToString(upgradedSk)));
+            non2xxWithForgedUpgrade.put("X-Apple-Encrypted-Session-Key",
+                    List.of(Base64.getEncoder().encodeToString(upgradedEncSk)));
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    409, non2xxWithForgedUpgrade, alertOnlyXml, leafCertHash));
+            AppleGsaAuthSession.AuthException retry409 = assertThrows(
+                    AppleGsaAuthSession.AuthException.class,
+                    () -> session.submitTrustedDeviceCode("222222".toCharArray()));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.INVALID_SECOND_FACTOR_CODE, retry409.errorCode());
+            assertEquals(AppleGsaAuthSession.State.AWAITING_SECOND_FACTOR, session.state());
+            assertEquals("read", session.lastAkAction());
+            assertFalse(session.lastMasterTokenUpgraded());
+
+            // Step (c): Valid code -> POST /step2 with refreshed serverInfo/updateInfo + X-Apple-I-Cont-2
+            //           + no proxied headers -> HTTP 200 + X-Apple-AK-Action: complete + all 3 master headers!
+            LinkedHashMap<String, List<String>> upgradeHeaders = new LinkedHashMap<>();
+            upgradeHeaders.put("X-Apple-AK-Action", List.of("complete"));
+            upgradeHeaders.put("X-Apple-Identity-Token",
+                    List.of(Base64.getEncoder().encodeToString(
+                            "com.apple.gs.idms:gs-master-buddyml-upgraded:86400".getBytes(StandardCharsets.UTF_8))));
+            upgradeHeaders.put("X-Apple-Session-Key",
+                    List.of(Base64.getEncoder().encodeToString(upgradedSk)));
+            upgradeHeaders.put("X-Apple-Encrypted-Session-Key",
+                    List.of(Base64.getEncoder().encodeToString(upgradedEncSk)));
+            upgradeHeaders.put("X-Apple-AK-Auth-Type", List.of("HSA2"));
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, upgradeHeaders, new byte[0], leafCertHash));
+
+            int srpCompleteBefore = baseBackend.completeCalls.get();
+            AppleGsaAuthSession.AuthOutcome.Authenticated authed =
+                    session.submitTrustedDeviceCode("654321".toCharArray());
+            assertEquals("Must NOT re-run SRP complete", srpCompleteBefore, baseBackend.completeCalls.get());
+            assertTrue(authed.status().signedIn());
+            assertEquals(AppleGsaAuthSession.State.AUTHENTICATED, session.state());
+            assertTrue(session.lastMasterTokenUpgraded());
+            assertTrue(session.sessionCookieIsBinary());
+            assertFalse("Active BuddyML challenge must be wiped on AUTHENTICATED",
+                    session.hasBuddyMlChallenge());
+            assertEquals("buddyMl", session.lastSubmitMode());
+            assertEquals("complete", session.lastAkAction());
+
+            // Inspect wire request sent for valid BuddyML postback.
+            AppleGsaHttpClient.HttpRequest subFinal = lastBuddyMlSubmitReq.get();
+            assertEquals("POST", subFinal.method());
+            assertEquals(URI.create("https://gsa.apple.com/auth/verify/trusteddevice/step2"), subFinal.uri());
+            assertEquals(List.of("application/x-buddyml"), subFinal.headers().get("Accept"));
+            assertEquals("application/x-plist", subFinal.contentType());
+            assertNull("Content-Type must not be duplicated in headers map",
+                    subFinal.headers().get("Content-Type"));
+            assertEquals(List.of("cont-val-2"), subFinal.headers().get("X-Apple-I-Cont-2"));
+            for (String hKey : subFinal.headers().keySet()) {
+                assertFalse("BuddyML submit must omit proxied headers: " + hKey,
+                        hKey.toLowerCase(java.util.Locale.ROOT).contains("proxied"));
+            }
+            Map<?, ?> postbackFinal = (Map<?, ?>) BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                    lastBuddyMlSubmitBody.get(), 16 * 1024, 8, 128);
+            assertEquals("2", postbackFinal.get("step"));
+            assertEquals("654321", postbackFinal.get("code"));
+            assertEquals(Map.of("session", "srv-tok-2"), postbackFinal.get("serverInfo"));
+
+            // Step (c2): fetchAppTokens succeeds using upgraded (t, upgradedSk, binary upgradedEncSk)!
+            AppleAccountVaultCodec.SanitizedStatus afterAppTokens =
+                    session.fetchAppTokens(List.of(AppleAccountVaultCodec.TOKEN_PASSBOOK_AUTH));
+            assertTrue(afterAppTokens.hasPassbookAuth());
+            assertTrue(baseBackend.lastAppTokensCookie instanceof byte[]);
+            assertArrayEquals(upgradedEncSk, (byte[]) baseBackend.lastAppTokensCookie);
+            try (AppleAccountVaultCodec.VaultRecord rec = session.exportVaultRecord(null)) {
+                assertEquals("gs-master-buddyml-upgraded",
+                        new String(rec.gsIdmsTokenUtf8(), StandardCharsets.UTF_8));
+                assertArrayEquals(upgradedSk, rec.sessionKeySk());
+                assertArrayEquals(upgradedEncSk, rec.sessionCookieC());
+            }
+
+            // Step (d): Fail-closed checks for cancel, teardown, delete, start-icsc, mk-validation,
+            //           non-final intermediate <xmlui>, 200 HTML, 200 EMPTY+continue, and unsafe <pinView>.
+            for (String termAction : List.of("cancel", "teardown", "delete")) {
+                assertTrue(session.beginSignIn(
+                        "buddyml.user@icloud.test".toCharArray(),
+                        "BuddyMlE2E!2026".toCharArray()) instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired);
+                nextBuddyMlTriggerResp.set(new AppleGsaHttpClient.HttpResponse(
+                        200, Map.of(), initialBuddyMl, leafCertHash));
+                session.triggerTrustedDeviceChallenge();
+                assertTrue(session.hasBuddyMlChallenge());
+
+                LinkedHashMap<String, List<String>> termHdrs = new LinkedHashMap<>(upgradeHeaders);
+                termHdrs.put("X-Apple-AK-Action", List.of(termAction));
+                nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                        200, termHdrs, new byte[0], leafCertHash));
+                AppleGsaAuthSession.AuthException termErr = assertThrows(
+                        AppleGsaAuthSession.AuthException.class,
+                        () -> session.submitTrustedDeviceCode("654321".toCharArray()));
+                assertEquals(AppleGsaAuthSession.AuthErrorCode.SERVER_ERROR, termErr.errorCode());
+                assertEquals(AppleGsaAuthSession.State.AWAITING_SECOND_FACTOR, session.state());
+                assertFalse("Terminated action " + termAction + " must clear BuddyML challenge",
+                        session.hasBuddyMlChallenge());
+                assertEquals(termAction, session.lastAkAction());
+            }
+
+            assertTrue(session.beginSignIn(
+                    "buddyml.user@icloud.test".toCharArray(),
+                    "BuddyMlE2E!2026".toCharArray()) instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired);
+            // Unsafe <pinView> on trigger fails closed with PROTOCOL_ERROR.
+            nextBuddyMlTriggerResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of(),
+                    "<xmlui><page><pinView id=\"code\" url=\"https://evil.example/steal\"/></page></xmlui>"
+                            .getBytes(StandardCharsets.UTF_8),
+                    leafCertHash));
+            AppleGsaAuthSession.AuthException unsafeTrig = assertThrows(
+                    AppleGsaAuthSession.AuthException.class,
+                    session::triggerTrustedDeviceChallenge);
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.PROTOCOL_ERROR, unsafeTrig.errorCode());
+
+            // Valid BuddyML challenge for remaining fail-closed submit checks.
+            nextBuddyMlTriggerResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of(), initialBuddyMl, leafCertHash));
+            session.triggerTrustedDeviceChallenge();
+
+            for (String followUpAction : List.of("start-icsc", "mk-validation")) {
+                nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                        200, Map.of("X-Apple-AK-Action", List.of(followUpAction)),
+                        "<xmlui><page><label>ICSC</label></page></xmlui>".getBytes(StandardCharsets.UTF_8),
+                        leafCertHash));
+                AppleGsaAuthSession.AuthException err = assertThrows(
+                        AppleGsaAuthSession.AuthException.class,
+                        () -> session.submitTrustedDeviceCode("654321".toCharArray()));
+                assertEquals(AppleGsaAuthSession.AuthErrorCode.SERVER_ERROR, err.errorCode());
+                assertEquals(AppleGsaAuthSession.State.AWAITING_SECOND_FACTOR, session.state());
+            }
+
+            // Non-final intermediate <xmlui> (no alert, no pinView, no upgrade) -> fail closed.
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of("X-Apple-AK-Action", List.of("continue")),
+                    "<xmlui><page><label>Wait</label></page></xmlui>".getBytes(StandardCharsets.UTF_8),
+                    leafCertHash));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.SERVER_ERROR,
+                    assertThrows(AppleGsaAuthSession.AuthException.class,
+                            () -> session.submitTrustedDeviceCode("654321".toCharArray())).errorCode());
+
+            // 200 HTML (OTHER, non-xmlui) without upgrade -> fail closed.
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of(),
+                    "<html><body>Unexpected login page</body></html>".getBytes(StandardCharsets.UTF_8),
+                    leafCertHash));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.SERVER_ERROR,
+                    assertThrows(AppleGsaAuthSession.AuthException.class,
+                            () -> session.submitTrustedDeviceCode("654321".toCharArray())).errorCode());
+
+            // 200 EMPTY with explicit X-Apple-AK-Action: continue and no upgrade -> fail closed.
+            nextBuddyMlSubmitResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of("X-Apple-AK-Action", List.of("continue")),
+                    new byte[0], leafCertHash));
+            assertEquals(AppleGsaAuthSession.AuthErrorCode.SERVER_ERROR,
+                    assertThrows(AppleGsaAuthSession.AuthException.class,
+                            () -> session.submitTrustedDeviceCode("654321".toCharArray())).errorCode());
+
+            // Step (e1): Fallback to SMS clears activeBuddyMlChallenge & resets/updates lastAkAction.
+            assertTrue(session.hasBuddyMlChallenge());
+            assertNotNull(session.submitSmsCode(1, "654321".toCharArray()));
+            assertFalse("SMS fallback must wipe activeBuddyMlChallenge", session.hasBuddyMlChallenge());
+            assertEquals("smsJson", session.lastSubmitMode());
+            assertEquals("none", session.lastAkAction());
+
+            // Step (e2): When trigger returns JSON/empty (no pinView), submitTrustedDeviceCode uses /validate!
+            assertTrue(session.beginSignIn(
+                    "buddyml.user@icloud.test".toCharArray(),
+                    "BuddyMlE2E!2026".toCharArray()) instanceof AppleGsaAuthSession.AuthOutcome.TwoFactorRequired);
+            nextBuddyMlTriggerResp.set(new AppleGsaHttpClient.HttpResponse(
+                    200, Map.of(), new byte[0], leafCertHash));
+            assertEquals(List.of(), session.triggerTrustedDeviceChallenge());
+            assertEquals("empty", session.lastTrustedChallengeKind());
+            assertFalse(session.hasBuddyMlChallenge());
+            assertNotNull(session.submitTrustedDeviceCode("654321".toCharArray()));
+            assertEquals("validateCode", session.lastSubmitMode());
+            assertEquals("none", session.lastAkAction());
+            assertEquals("POST", baseBackend.lastValidateMethod);
+        } finally {
+            watchDevice.destroy();
+            BridgeCodecSupport.wipe(localDeviceUuid);
+            BridgeCodecSupport.wipe(initialSk);
+            BridgeCodecSupport.wipe(upgradedSk);
+            BridgeCodecSupport.wipe(upgradedEncSk);
+            BridgeCodecSupport.wipe(leafCertHash);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Test Helpers & Synthetic SRP/GSA Backend
     // -------------------------------------------------------------------------

@@ -475,12 +475,14 @@ public final class AppleAccountPhaseA4CoreTest {
                     diagLogs.contains(
                             "stage=post2faSummary phase=preAppTokens masterUpgraded=true cookieBinary=true"
                                     + " hasDsid=true hasPet=false hasPlt=false hasIdmsData=false"
-                                    + " hasPassbook=false hasStorefront=false; values logged=false."));
+                                    + " hasPassbook=false hasStorefront=false"
+                                    + " submitMode=validateCode akAction=none; values logged=false."));
             assertTrue("Expected postAppTokens post2faSummary log",
                     diagLogs.contains(
                             "stage=post2faSummary phase=postAppTokens masterUpgraded=true cookieBinary=true"
                                     + " hasDsid=true hasPet=true hasPlt=true hasIdmsData=true"
-                                    + " hasPassbook=true hasStorefront=false; values logged=false."));
+                                    + " hasPassbook=true hasStorefront=false"
+                                    + " submitMode=validateCode akAction=none; values logged=false."));
             for (String line : diagLogs) {
                 assertTrue(line.endsWith("; values logged=false."));
                 assertFalse(line.contains("idms.summary@icloud.test"));
@@ -514,6 +516,85 @@ public final class AppleAccountPhaseA4CoreTest {
                     s -> s.phase() == AppleAccountAuthStatusCodec.AuthPhase.SIGNED_IN);
             assertTrue(signedIn.signedIn());
             assertNotNull(vault2.stored);
+        }
+    }
+
+    @Test
+    public void buddyMlTrustedDevice2faEmitsSafeChallengeAndPost2faDiagnostics() throws Exception {
+        byte[] leafCert = DurableFileIo.newSha256().digest("a4-buddyml-cert".getBytes(StandardCharsets.US_ASCII));
+        byte[] sk = new byte[32];
+        Arrays.fill(sk, (byte) 0x6B);
+        char[] user = "buddyml.diag@icloud.test".toCharArray();
+        char[] pass = "BuddyMlPass#2026!".toCharArray();
+
+        MockA4Backend backend = new MockA4Backend(user, pass, leafCert, sk, true);
+        backend.buddyMlTrustedChallenge = true;
+        backend.omitPetHeader = true;
+        backend.omitGsTokensInPost2fa = true;
+
+        InMemoryVault vault = new InMemoryVault();
+        FakeWatchProvider watch = new FakeWatchProvider(true);
+        CopyOnWriteArrayList<AppleAccountAuthStatusCodec.Snapshot> snapshots = new CopyOnWriteArrayList<>();
+        CopyOnWriteArrayList<String> diagLogs = new CopyOnWriteArrayList<>();
+
+        try (AppleAccountAuthCoordinator coord = new AppleAccountAuthCoordinator(
+                vault,
+                watch,
+                snapshots::add,
+                backend,
+                System::currentTimeMillis,
+                new SecureRandom(),
+                diagLogs::add)) {
+            assertTrue(coord.beginSignIn(
+                    "buddyml.diag@icloud.test".getBytes(StandardCharsets.UTF_8),
+                    "BuddyMlPass#2026!".getBytes(StandardCharsets.UTF_8),
+                    "watch_direct",
+                    null).accepted());
+
+            awaitSnapshot(
+                    snapshots,
+                    s -> s.phase() == AppleAccountAuthStatusCodec.AuthPhase.AWAITING_TWO_FACTOR
+                            && s.trustedDeviceChallengeSent());
+
+            assertTrue("Expected trustedDeviceChallenge diagnostic log: " + diagLogs,
+                    diagLogs.contains(
+                            "stage=trustedDeviceChallenge bodyKind=buddyMlPinView"
+                                    + " buddyMlActive=true hasServerInfo=true phones=0; values logged=false."));
+
+            int beforeSubmit = snapshots.size();
+            assertTrue(coord.submitTwoFactorCode("654321".getBytes(StandardCharsets.UTF_8)).accepted());
+            AppleAccountAuthStatusCodec.Snapshot signedIn = awaitSnapshotAfter(
+                    snapshots,
+                    beforeSubmit,
+                    s -> s.phase() == AppleAccountAuthStatusCodec.AuthPhase.SIGNED_IN);
+
+            assertTrue(signedIn.signedIn());
+            assertTrue(signedIn.hasPet());
+            assertTrue(signedIn.hasPlt());
+            assertTrue(signedIn.hasIdmsData());
+            assertTrue(signedIn.hasPassbookAuth());
+
+            assertTrue("Expected BuddyML preAppTokens summary log: " + diagLogs,
+                    diagLogs.contains(
+                            "stage=post2faSummary phase=preAppTokens masterUpgraded=true cookieBinary=true"
+                                    + " hasDsid=true hasPet=false hasPlt=false hasIdmsData=false"
+                                    + " hasPassbook=false hasStorefront=false"
+                                    + " submitMode=buddyMl akAction=complete; values logged=false."));
+            assertTrue("Expected BuddyML postAppTokens summary log: " + diagLogs,
+                    diagLogs.contains(
+                            "stage=post2faSummary phase=postAppTokens masterUpgraded=true cookieBinary=true"
+                                    + " hasDsid=true hasPet=true hasPlt=true hasIdmsData=true"
+                                    + " hasPassbook=true hasStorefront=false"
+                                    + " submitMode=buddyMl akAction=complete; values logged=false."));
+
+            for (String line : diagLogs) {
+                assertTrue(line.endsWith("; values logged=false."));
+                assertFalse(line.contains("buddyml.diag@icloud.test"));
+                assertFalse(line.contains("BuddyMlPass#2026!"));
+                assertFalse(line.contains("654321"));
+                assertFalse(line.contains("secret-server-info-tok"));
+                assertFalse(line.contains("/auth/verify/trusteddevice/securitycode"));
+            }
         }
     }
 
@@ -1031,6 +1112,7 @@ public final class AppleAccountPhaseA4CoreTest {
         boolean omitPetHeader;
         boolean omitGsTokensInPost2fa;
         boolean rejectPassbookAppToken;
+        boolean buddyMlTrustedChallenge;
         String spdIdmsData;
         final CopyOnWriteArrayList<String> requestedAppTokens = new CopyOnWriteArrayList<>();
         volatile String lastSmsMethod;
@@ -1072,12 +1154,35 @@ public final class AppleAccountPhaseA4CoreTest {
                 return handleGsService(req);
             }
             if ("/auth".equals(path) || "/auth/verify/trusteddevice".equals(path)) {
+                if (buddyMlTrustedChallenge) {
+                    byte[] xmlui = ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                            + "<xmlui><page><pinView id=\"securityCode\" "
+                            + "url=\"/auth/verify/trusteddevice/securitycode\" httpMethod=\"POST\"/>"
+                            + "</page><serverInfo session=\"secret-server-info-tok\"/></xmlui>")
+                            .getBytes(StandardCharsets.UTF_8);
+                    return new AppleGsaHttpClient.HttpResponse(
+                            200, Map.of("X-Apple-I-Cont-Token", List.of("cont-a4-buddyml")), xmlui, leafCert);
+                }
                 byte[] json = ("{\"trustedPhoneNumbers\":["
                         + "{\"id\":1,\"numberWithDialCode\":\"••• ••• 1234\",\"pushMode\":\"sms\"},"
                         + "{\"id\":2,\"obfuscatedNumber\":\"••• ••• 5678\",\"pushMode\":\"sms\"}"
                         + "]}").getBytes(StandardCharsets.UTF_8);
                 return new AppleGsaHttpClient.HttpResponse(
                         200, Map.of("X-Apple-I-Cont-Token", List.of("cont-a4")), json, leafCert);
+            }
+            if ("/auth/verify/trusteddevice/securitycode".equals(path)) {
+                Map<?, ?> body = (Map<?, ?>) BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                        req.body(), 16 * 1024, 8, 128);
+                String code = (String) body.get("securityCode");
+                if (!"654321".equals(code)) {
+                    byte[] retry = "<xmlui><alert message=\"Wrong code\"/></xmlui>"
+                            .getBytes(StandardCharsets.UTF_8);
+                    return new AppleGsaHttpClient.HttpResponse(
+                            200, Map.of("X-Apple-AK-Action", List.of("continue")), retry, leafCert);
+                }
+                LinkedHashMap<String, List<String>> hdrs = new LinkedHashMap<>(post2faHeaders());
+                hdrs.put("X-Apple-AK-Action", List.of("complete"));
+                return new AppleGsaHttpClient.HttpResponse(200, hdrs, new byte[0], leafCert);
             }
             if ("/grandslam/GsService2/validate".equals(path)) {
                 String code = req.headers().get("security-code").get(0);

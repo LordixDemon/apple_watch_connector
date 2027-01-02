@@ -288,6 +288,10 @@ final class AppleGsaAuthSession implements AutoCloseable {
     private long updatedAtEpochMs;
     private boolean sessionCookieIsString;
     private volatile boolean lastMasterTokenUpgraded;
+    private AppleGsaBuddyMlParser.PinViewChallenge activeBuddyMlChallenge;
+    private volatile String lastTrustedChallengeKind = "none";
+    private volatile String lastSubmitMode = "direct";
+    private volatile String lastAkAction = "none";
 
     private byte[] appleIdUtf8;
     private byte[] altDsidUtf8;
@@ -324,6 +328,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
         final byte[] idmsDataUtf8;
         final Map<String, AppleGsaResponseHarvester.ContinuationHeader> continuationHeaders;
         final String secondaryActionBagKey;
+        final AppleGsaBuddyMlParser.PinViewChallenge buddyMlChallenge;
         AppleGsaHttpClient.UrlBag urlBag;
         boolean urlBagUpdated;
         long serverClockOffsetMs;
@@ -341,6 +346,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 byte[] idmsDataUtf8,
                 Map<String, AppleGsaResponseHarvester.ContinuationHeader> continuationHeaders,
                 String secondaryActionBagKey,
+                AppleGsaBuddyMlParser.PinViewChallenge buddyMlChallenge,
                 AppleGsaHttpClient.UrlBag urlBag,
                 long serverClockOffsetMs) {
             this.localDeviceUuidUtf8 = localDeviceUuidUtf8;
@@ -354,6 +360,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
             this.idmsDataUtf8 = idmsDataUtf8;
             this.continuationHeaders = continuationHeaders;
             this.secondaryActionBagKey = secondaryActionBagKey;
+            this.buddyMlChallenge = buddyMlChallenge;
             this.urlBag = urlBag;
             this.serverClockOffsetMs = serverClockOffsetMs;
         }
@@ -374,6 +381,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 cont.wipeValue();
             }
             continuationHeaders.clear();
+            if (buddyMlChallenge != null) {
+                buddyMlChallenge.close();
+            }
         }
     }
 
@@ -503,6 +513,30 @@ final class AppleGsaAuthSession implements AutoCloseable {
         synchronized (stateLock) {
             return secondaryActionDiagTag;
         }
+    }
+
+    String lastTrustedChallengeKind() {
+        return lastTrustedChallengeKind;
+    }
+
+    boolean hasBuddyMlChallenge() {
+        synchronized (stateLock) {
+            return activeBuddyMlChallenge != null;
+        }
+    }
+
+    boolean hasBuddyMlServerInfo() {
+        synchronized (stateLock) {
+            return activeBuddyMlChallenge != null && activeBuddyMlChallenge.hasServerInfo();
+        }
+    }
+
+    String lastSubmitMode() {
+        return lastSubmitMode;
+    }
+
+    String lastAkAction() {
+        return lastAkAction;
     }
 
     // -------------------------------------------------------------------------
@@ -986,6 +1020,10 @@ final class AppleGsaAuthSession implements AutoCloseable {
             String httpErrorPrefix) throws IOException {
         try (AnisettePair anisette = fetchAnisettePair(snap, false)) {
             lastPhase = phase;
+            if (transitionToAuthenticated) {
+                lastSubmitMode = "smsJson";
+                lastAkAction = "none";
+            }
             Map<String, List<String>> headers = buildAuthKitHeaders(snap, anisette, true);
             headers.put("Accept", List.of("application/json"));
             try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
@@ -996,6 +1034,10 @@ final class AppleGsaAuthSession implements AutoCloseable {
                          new AppleGsaResponseHarvester.HarvestedData();
                  AppleGsaResponseHarvester.HarvestedData fullHarvested =
                          new AppleGsaResponseHarvester.HarvestedData()) {
+                if (transitionToAuthenticated) {
+                    lastAkAction = AppleGsaProtocolSupport.normalizeAkAction(
+                            resp.firstHeader("X-Apple-AK-Action"));
+                }
                 AppleGsaResponseHarvester.harvestContinuationHeadersOnlyInto(resp, contHarvested);
                 int status = resp.statusCode();
                 byte[] respBody = resp.body();
@@ -1073,8 +1115,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
              AnisettePair anisette = fetchAnisettePair(s, false)) {
             lastPhase = DiagnosticPhase.TWO_FACTOR_TRIGGER;
             Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, true);
-            headers.put("Accept", List.of("text/x-xml-plist"));
-            headers.put("Content-Type", List.of("text/x-xml-plist"));
+            headers.put("Accept", List.of("application/x-buddyml"));
+            AppleGsaBuddyMlParser.PinViewChallenge nextBuddyMlChallenge = null;
+            String challengeKind = "other";
             try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
                     "GET", inv.targetUri(), AppleGsaHttpClient.EndpointPolicy.APPLE_GSA,
                     headers, null, null, AppleGsaProtocolSupport.MAX_PLIST_BYTES);
@@ -1151,7 +1194,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
                                 "Trusted-device challenge failed with HTTP " + status);
                     }
 
-                    if (kind == TrustedDeviceBodyKind.JSON_OBJECT) {
+                    if (kind == TrustedDeviceBodyKind.EMPTY) {
+                        challengeKind = "empty";
+                    } else if (kind == TrustedDeviceBodyKind.JSON_OBJECT) {
                         Object decoded;
                         try {
                             decoded = AppleGsaHttpClient.decodeJsonBounded(
@@ -1173,6 +1218,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                             throw serviceErr;
                         }
                         phones = AppleGsaProtocolSupport.parseTrustedPhoneNumbers(map);
+                        challengeKind = "json";
                     } else if (kind == TrustedDeviceBodyKind.PLIST) {
                         Object parsed;
                         try {
@@ -1211,6 +1257,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                                 throw statusErr;
                             }
                             phones = AppleGsaProtocolSupport.parseTrustedPhoneNumbers(respMap);
+                            challengeKind = "plist";
                         } finally {
                             BoundedXmlPlistParser.wipeDecodedGraph(parsed);
                         }
@@ -1219,6 +1266,25 @@ final class AppleGsaAuthSession implements AutoCloseable {
                         throw new AuthException(
                                 AuthErrorCode.SERVER_ERROR, null, null, status,
                                 "Trusted-device challenge returned error alert");
+                    } else if (AppleGsaBuddyMlParser.looksLikeXmlUi(respBody)) {
+                        try (AppleGsaBuddyMlParser.ParsedBuddyMl parsed =
+                                     AppleGsaBuddyMlParser.parse(respBody, inv.targetUri())) {
+                            if (parsed.hasChallenge()) {
+                                nextBuddyMlChallenge = parsed.challenge().copy();
+                                challengeKind = "buddyMlPinView";
+                            } else {
+                                challengeKind = "xmluiNoPinView";
+                            }
+                        } catch (AppleGsaBuddyMlParser.UnsafePinViewException unsafe) {
+                            commitContinuationAndCheckClosed(contHarvested);
+                            throw new AuthException(
+                                    AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                    "Blocked unsafe BuddyML pinView response");
+                        } catch (AppleGsaBuddyMlParser.SyntaxException ignored) {
+                            challengeKind = "xmluiNoPinView";
+                        }
+                    } else {
+                        challengeKind = "other";
                     }
                 } finally {
                     BridgeCodecSupport.wipe(respBody);
@@ -1229,7 +1295,15 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 synchronized (stateLock) {
                     requireNotClosedLocked();
                     commitHarvestedLocked(fullHarvested);
+                    clearBuddyMlChallengeLocked();
+                    activeBuddyMlChallenge = nextBuddyMlChallenge;
+                    nextBuddyMlChallenge = null;
+                    lastTrustedChallengeKind = challengeKind;
                     return phones;
+                }
+            } finally {
+                if (nextBuddyMlChallenge != null) {
+                    nextBuddyMlChallenge.close();
                 }
             }
         } finally {
@@ -1475,19 +1549,343 @@ final class AppleGsaAuthSession implements AutoCloseable {
         SecondFactorInvocation inv = acquireSecondFactorSnapshotLocked(
                 DiagnosticPhase.TWO_FACTOR_SUBMIT,
                 () -> {
-                    URI validateUri = urlBag != null
-                            ? urlBag.validateCodeUrl()
-                            : AppleGsaHttpClient.DEFAULT_VALIDATE_CODE_URI;
-                    if (!AppleGsaHttpClient.isAllowedAppleHttpsUri(validateUri)) {
-                        throw new AuthException(AuthErrorCode.PROTOCOL_ERROR, null, null, null,
-                                "Blocked validateCode URL");
+                    URI targetUri;
+                    if (activeBuddyMlChallenge != null) {
+                        targetUri = activeBuddyMlChallenge.submitUri();
+                        if (!AppleGsaHttpClient.isAllowedAppleHttpsUri(targetUri)) {
+                            throw new AuthException(AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                                    "Blocked BuddyML pinView URL");
+                        }
+                    } else {
+                        targetUri = urlBag != null
+                                ? urlBag.validateCodeUrl()
+                                : AppleGsaHttpClient.DEFAULT_VALIDATE_CODE_URI;
+                        if (!AppleGsaHttpClient.isAllowedAppleHttpsUri(targetUri)) {
+                            throw new AuthException(AuthErrorCode.PROTOCOL_ERROR, null, null, null,
+                                    "Blocked validateCode URL");
+                        }
                     }
-                    return validateUri;
+                    return targetUri;
                 });
 
-        try (RequestSnapshot s = inv.snapshot();
-             AnisettePair anisette = fetchAnisettePair(s)) {
+        try (RequestSnapshot s = inv.snapshot()) {
+            if (s.buddyMlChallenge != null) {
+                return submitBuddyMlCode(code, inv, s);
+            }
+            return submitValidateCode(code, inv, s);
+        } finally {
+            synchronized (stateLock) {
+                operationInFlight = false;
+            }
+        }
+    }
+
+    private AuthOutcome.Authenticated submitBuddyMlCode(
+            char[] code, SecondFactorInvocation inv, RequestSnapshot s) throws IOException {
+        try (AnisettePair anisette = fetchAnisettePair(s, false)) {
             lastPhase = DiagnosticPhase.TWO_FACTOR_SUBMIT;
+            lastSubmitMode = "buddyMl";
+            Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, true);
+            headers.put("Accept", List.of("application/x-buddyml"));
+
+            AppleGsaBuddyMlParser.PinViewChallenge challenge = s.buddyMlChallenge;
+            byte[] bodyBytes = null;
+            AppleGsaBuddyMlParser.PinViewChallenge refreshedChallenge = null;
+            try {
+                Map<String, byte[]> updateInfoCopy = null;
+                Map<String, byte[]> serverInfoCopy = null;
+                try {
+                    LinkedHashMap<String, Object> postback = new LinkedHashMap<>();
+                    updateInfoCopy = challenge.copyUpdateInfo();
+                    for (Map.Entry<String, byte[]> entry : updateInfoCopy.entrySet()) {
+                        postback.put(entry.getKey(),
+                                new String(entry.getValue(), StandardCharsets.UTF_8));
+                    }
+                    postback.put(challenge.pinFieldId(), new String(code));
+                    serverInfoCopy = challenge.copyServerInfo();
+                    if (!serverInfoCopy.isEmpty()) {
+                        LinkedHashMap<String, Object> serverInfoDict = new LinkedHashMap<>();
+                        for (Map.Entry<String, byte[]> entry : serverInfoCopy.entrySet()) {
+                            serverInfoDict.put(entry.getKey(),
+                                    new String(entry.getValue(), StandardCharsets.UTF_8));
+                        }
+                        postback.put("serverInfo", serverInfoDict);
+                    }
+                    bodyBytes = BoundedXmlPlistParser.encodeXmlPlist(
+                            postback,
+                            AppleGsaProtocolSupport.MAX_PLIST_BYTES,
+                            AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
+                            AppleGsaProtocolSupport.MAX_PLIST_NODES);
+                } finally {
+                    AppleGsaBuddyMlParser.wipeByteMap(updateInfoCopy);
+                    AppleGsaBuddyMlParser.wipeByteMap(serverInfoCopy);
+                }
+
+                lastAkAction = "none";
+                try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
+                        challenge.httpMethod(), inv.targetUri(),
+                        AppleGsaHttpClient.EndpointPolicy.APPLE_GSA,
+                        headers, "application/x-plist", bodyBytes,
+                        AppleGsaProtocolSupport.MAX_PLIST_BYTES);
+                     AppleGsaHttpClient.HttpResponse resp = transport.execute(req);
+                     AppleGsaResponseHarvester.HarvestedData contHarvested =
+                             new AppleGsaResponseHarvester.HarvestedData();
+                     AppleGsaResponseHarvester.HarvestedData fullHarvested =
+                             new AppleGsaResponseHarvester.HarvestedData()) {
+                    int status = resp.statusCode();
+                    String akAction = AppleGsaProtocolSupport.normalizeAkAction(
+                            resp.firstHeader("X-Apple-AK-Action"));
+                    lastAkAction = akAction;
+                    AppleGsaResponseHarvester.harvestContinuationHeadersOnlyInto(resp, contHarvested);
+
+                    if (status == 503) {
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_BACKOFF, null, null, 503,
+                                "HSA2 validation server requested backoff");
+                    }
+                    if ("cancel".equals(akAction)
+                            || "teardown".equals(akAction)
+                            || "delete".equals(akAction)) {
+                        synchronized (stateLock) {
+                            requireNotClosedLocked();
+                            commitContinuationOnlyLocked(contHarvested);
+                            clearBuddyMlChallengeLocked();
+                        }
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, status,
+                                "Trusted-device BuddyML verification terminated");
+                    }
+
+                    TrustedDeviceBodyKind kind;
+                    boolean isXmlUi = false;
+                    boolean hasAlert = false;
+                    byte[] respBody = resp.body();
+                    try {
+                        kind = classifyTrustedDeviceBody(respBody);
+                        if (kind == TrustedDeviceBodyKind.JSON_OBJECT) {
+                            Object decoded = null;
+                            try {
+                                decoded = AppleGsaHttpClient.decodeJsonBounded(
+                                        respBody, AppleGsaProtocolSupport.MAX_JSON_BYTES, 1024);
+                            } catch (IOException parseFailure) {
+                                if (status >= 200 && status < 300) {
+                                    commitContinuationAndCheckClosed(contHarvested);
+                                    throw parseFailure;
+                                }
+                            }
+                            if (decoded != null) {
+                                if (!(decoded instanceof Map<?, ?> map)) {
+                                    if (status >= 200 && status < 300) {
+                                        commitContinuationAndCheckClosed(contHarvested);
+                                        throw new AuthException(
+                                                AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                                "Unexpected non-object BuddyML JSON response");
+                                    }
+                                } else {
+                                    try {
+                                        AppleGsaProtocolSupport.checkJsonServiceErrors(map, status);
+                                    } catch (AuthException serviceErr) {
+                                        commitContinuationAndCheckClosed(contHarvested);
+                                        throw serviceErr;
+                                    }
+                                    if (status >= 200 && status < 300) {
+                                        try {
+                                            AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(
+                                                    map, fullHarvested);
+                                        } catch (AuthException harvestErr) {
+                                            commitContinuationAndCheckClosed(contHarvested);
+                                            throw harvestErr;
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (kind == TrustedDeviceBodyKind.PLIST) {
+                            Object parsed = null;
+                            try {
+                                parsed = BoundedXmlPlistParser.parseXmlOrBinaryPlist(
+                                        respBody,
+                                        AppleGsaProtocolSupport.MAX_PLIST_BYTES,
+                                        AppleGsaProtocolSupport.MAX_PLIST_DEPTH,
+                                        AppleGsaProtocolSupport.MAX_PLIST_NODES);
+                            } catch (IOException parseFailure) {
+                                if (status >= 200 && status < 300) {
+                                    commitContinuationAndCheckClosed(contHarvested);
+                                    throw parseFailure;
+                                }
+                            }
+                            if (parsed != null) {
+                                try {
+                                    Map<?, ?> respMap = null;
+                                    if (!(parsed instanceof Map<?, ?> rootMap)) {
+                                        if (status >= 200 && status < 300) {
+                                            commitContinuationAndCheckClosed(contHarvested);
+                                            throw new AuthException(
+                                                    AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                                    "Unexpected non-dictionary BuddyML plist response");
+                                        }
+                                    } else {
+                                        Object rawResp = rootMap.get("Response");
+                                        if (rawResp == null) {
+                                            respMap = rootMap;
+                                        } else if (rawResp instanceof Map<?, ?> rm) {
+                                            respMap = rm;
+                                        } else if (status >= 200 && status < 300) {
+                                            commitContinuationAndCheckClosed(contHarvested);
+                                            throw new AuthException(
+                                                    AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                                    "Unexpected non-dictionary Response in BuddyML plist");
+                                        }
+                                    }
+                                    if (respMap != null) {
+                                        try {
+                                            AppleGsaProtocolSupport.inspectNonRetryStatus(
+                                                    respMap, status);
+                                        } catch (AuthException statusErr) {
+                                            commitContinuationAndCheckClosed(contHarvested);
+                                            throw statusErr;
+                                        }
+                                        if (status >= 200 && status < 300) {
+                                            try {
+                                                AppleGsaResponseHarvester.harvestSecondaryAuthBodyInto(
+                                                        respMap, fullHarvested);
+                                            } catch (AuthException harvestErr) {
+                                                commitContinuationAndCheckClosed(contHarvested);
+                                                throw harvestErr;
+                                            }
+                                        }
+                                    }
+                                } finally {
+                                    BoundedXmlPlistParser.wipeDecodedGraph(parsed);
+                                }
+                            }
+                        } else if (kind == TrustedDeviceBodyKind.XMLUI_ERROR_ALERT
+                                || AppleGsaBuddyMlParser.looksLikeXmlUi(respBody)) {
+                            try (AppleGsaBuddyMlParser.ParsedBuddyMl parsed =
+                                         AppleGsaBuddyMlParser.parse(respBody, inv.targetUri())) {
+                                isXmlUi = parsed.isXmlUi();
+                                hasAlert = parsed.hasAlert()
+                                        || kind == TrustedDeviceBodyKind.XMLUI_ERROR_ALERT;
+                                if (parsed.hasChallenge()) {
+                                    refreshedChallenge = parsed.challenge().copy();
+                                }
+                            } catch (AppleGsaBuddyMlParser.UnsafePinViewException unsafe) {
+                                commitContinuationAndCheckClosed(contHarvested);
+                                throw new AuthException(
+                                        AuthErrorCode.PROTOCOL_ERROR, null, null, status,
+                                        "Blocked unsafe BuddyML pinView response");
+                            } catch (AppleGsaBuddyMlParser.SyntaxException ignored) {
+                                isXmlUi = true;
+                                hasAlert = (kind == TrustedDeviceBodyKind.XMLUI_ERROR_ALERT);
+                            }
+                        }
+                    } finally {
+                        BridgeCodecSupport.wipe(respBody);
+                    }
+
+                    if (status < 200 || status >= 300) {
+                        boolean retryableAction = "none".equals(akAction)
+                                || "read".equals(akAction)
+                                || "continue".equals(akAction);
+                        if ((status == 400 || status == 409 || status == 412)
+                                && retryableAction
+                                && isXmlUi
+                                && (hasAlert || refreshedChallenge != null)) {
+                            synchronized (stateLock) {
+                                requireNotClosedLocked();
+                                commitContinuationOnlyLocked(contHarvested);
+                                if (refreshedChallenge != null) {
+                                    clearBuddyMlChallengeLocked();
+                                    activeBuddyMlChallenge = refreshedChallenge;
+                                    refreshedChallenge = null;
+                                }
+                            }
+                            throw new AuthException(
+                                    AuthErrorCode.INVALID_SECOND_FACTOR_CODE, null, null, status,
+                                    "Trusted-device BuddyML requested code retry");
+                        }
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, status,
+                                "Trusted-device code validation failed with HTTP " + status);
+                    }
+
+                    // Direct post-2FA HTTP response header harvesting (NO SRP complete re-run); 2xx only.
+                    AppleGsaResponseHarvester.harvestResponseHeadersInto(resp, fullHarvested);
+
+                    if ("complete".equals(akAction) || fullHarvested.masterTokenUpgraded) {
+                        synchronized (stateLock) {
+                            requireNotClosedLocked();
+                            clearPreSecondFactorTokensLocked();
+                            commitHarvestedLocked(fullHarvested);
+                            lastMasterTokenUpgraded = fullHarvested.masterTokenUpgraded;
+                            updatedAtEpochMs = wallClockMs.getAsLong();
+                            state = State.AUTHENTICATED;
+                            return new AuthOutcome.Authenticated(sanitizedStatusLocked());
+                        }
+                    }
+                    if ("start-icsc".equals(akAction) || "mk-validation".equals(akAction)) {
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, status,
+                                "Unsupported follow-up AuthKit ServerUI step");
+                    }
+                    if (isXmlUi) {
+                        boolean retryableAction = "none".equals(akAction)
+                                || "read".equals(akAction)
+                                || "continue".equals(akAction);
+                        if ((hasAlert || refreshedChallenge != null) && retryableAction) {
+                            synchronized (stateLock) {
+                                requireNotClosedLocked();
+                                commitContinuationOnlyLocked(contHarvested);
+                                if (refreshedChallenge != null) {
+                                    clearBuddyMlChallengeLocked();
+                                    activeBuddyMlChallenge = refreshedChallenge;
+                                    refreshedChallenge = null;
+                                }
+                            }
+                            throw new AuthException(
+                                    AuthErrorCode.INVALID_SECOND_FACTOR_CODE, null, null, status,
+                                    "Trusted-device BuddyML requested code retry");
+                        }
+                        commitContinuationAndCheckClosed(contHarvested);
+                        throw new AuthException(
+                                AuthErrorCode.SERVER_ERROR, null, null, status,
+                                "Unexpected non-final BuddyML response");
+                    }
+                    if ("none".equals(akAction)
+                            && (kind == TrustedDeviceBodyKind.EMPTY
+                                    || kind == TrustedDeviceBodyKind.JSON_OBJECT
+                                    || kind == TrustedDeviceBodyKind.PLIST)) {
+                        synchronized (stateLock) {
+                            requireNotClosedLocked();
+                            clearPreSecondFactorTokensLocked();
+                            commitHarvestedLocked(fullHarvested);
+                            lastMasterTokenUpgraded = false;
+                            updatedAtEpochMs = wallClockMs.getAsLong();
+                            state = State.AUTHENTICATED;
+                            return new AuthOutcome.Authenticated(sanitizedStatusLocked());
+                        }
+                    }
+                    commitContinuationAndCheckClosed(contHarvested);
+                    throw new AuthException(
+                            AuthErrorCode.SERVER_ERROR, null, null, status,
+                            "Unexpected non-final BuddyML response");
+                }
+            } finally {
+                BridgeCodecSupport.wipe(bodyBytes);
+                if (refreshedChallenge != null) {
+                    refreshedChallenge.close();
+                }
+            }
+        }
+    }
+
+    private AuthOutcome.Authenticated submitValidateCode(
+            char[] code, SecondFactorInvocation inv, RequestSnapshot s) throws IOException {
+        try (AnisettePair anisette = fetchAnisettePair(s)) {
+            lastPhase = DiagnosticPhase.TWO_FACTOR_SUBMIT;
+            lastSubmitMode = "validateCode";
             Map<String, List<String>> headers = buildAuthKitHeaders(s, anisette, true);
             headers.put("security-code", List.of(new String(code)));
             headers.put("Accept", List.of("*/*"));
@@ -1514,6 +1912,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 contentType = null;
             }
 
+            lastAkAction = "none";
             try (AppleGsaHttpClient.HttpRequest req = new AppleGsaHttpClient.HttpRequest(
                     method, inv.targetUri(), AppleGsaHttpClient.EndpointPolicy.APPLE_GSA,
                     headers, contentType, bodyBytes, AppleGsaProtocolSupport.MAX_PLIST_BYTES);
@@ -1523,6 +1922,8 @@ final class AppleGsaAuthSession implements AutoCloseable {
                  AppleGsaResponseHarvester.HarvestedData fullHarvested =
                          new AppleGsaResponseHarvester.HarvestedData()) {
                 int status = resp.statusCode();
+                lastAkAction = AppleGsaProtocolSupport.normalizeAkAction(
+                        resp.firstHeader("X-Apple-AK-Action"));
                 AppleGsaResponseHarvester.harvestContinuationHeadersOnlyInto(resp, contHarvested);
                 if (status == 503) {
                     commitContinuationAndCheckClosed(contHarvested);
@@ -1600,10 +2001,6 @@ final class AppleGsaAuthSession implements AutoCloseable {
                 }
             } finally {
                 BridgeCodecSupport.wipe(bodyBytes);
-            }
-        } finally {
-            synchronized (stateLock) {
-                operationInFlight = false;
             }
         }
     }
@@ -2026,6 +2423,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
         byte[] cCookie = null;
         byte[] cIdmsData = null;
         LinkedHashMap<String, AppleGsaResponseHarvester.ContinuationHeader> cCont = new LinkedHashMap<>();
+        AppleGsaBuddyMlParser.PinViewChallenge cBuddyMl = null;
         boolean ok = false;
         try {
             cLocalUuid = localDeviceUuidUtf8.clone();
@@ -2040,6 +2438,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                     continuationHeaders.entrySet()) {
                 cCont.put(entry.getKey(), entry.getValue().copy());
             }
+            cBuddyMl = activeBuddyMlChallenge == null ? null : activeBuddyMlChallenge.copy();
             RequestSnapshot snap = new RequestSnapshot(
                     cLocalUuid,
                     cLocalLu,
@@ -2052,6 +2451,7 @@ final class AppleGsaAuthSession implements AutoCloseable {
                     cIdmsData,
                     cCont,
                     secondaryActionBagKey,
+                    cBuddyMl,
                     urlBag,
                     serverClockOffsetMs);
             ok = true;
@@ -2072,6 +2472,9 @@ final class AppleGsaAuthSession implements AutoCloseable {
                     cont.wipeValue();
                 }
                 cCont.clear();
+                if (cBuddyMl != null) {
+                    cBuddyMl.close();
+                }
             }
         }
     }
@@ -2434,7 +2837,15 @@ final class AppleGsaAuthSession implements AutoCloseable {
         return null;
     }
 
+    private void clearBuddyMlChallengeLocked() {
+        if (activeBuddyMlChallenge != null) {
+            activeBuddyMlChallenge.close();
+            activeBuddyMlChallenge = null;
+        }
+    }
+
     private void clearPreSecondFactorTokensLocked() {
+        clearBuddyMlChallengeLocked();
         petTokenUtf8 = wipeAndNull(petTokenUtf8);
         for (AppleAccountVaultCodec.TokenEntry entry : serviceTokens.values()) {
             entry.destroy();
@@ -2443,6 +2854,10 @@ final class AppleGsaAuthSession implements AutoCloseable {
     }
 
     private void clearSessionTokensOnlyLocked() {
+        clearBuddyMlChallengeLocked();
+        lastTrustedChallengeKind = "none";
+        lastSubmitMode = "direct";
+        lastAkAction = "none";
         secondaryActionBagKey = null;
         secondaryActionDiagTag = null;
         authType = null;
