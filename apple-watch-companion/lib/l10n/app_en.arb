@@ -3543,5 +3543,39 @@
   "weatherClearWatchAction": "Clear Watch List",
   "weatherSearchCity": "Search offline city catalog",
   "weatherSearchNoResults": "No matching cities found.",
-  "weatherCityDataSource": "100% offline city search using bundled GeoNames data (CC BY 4.0). Searches stay on this device."
+  "weatherCityDataSource": "100% offline city search using bundled GeoNames data (CC BY 4.0). Searches stay on this device.",
+  "updateErrorWithDomain": "{domain} (error {code})",
+  "@updateErrorWithDomain": {
+    "placeholders": {
+      "domain": {
+        "type": "String"
+      },
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "updateErrorCode": "Update error {code}",
+  "@updateErrorCode": {
+    "placeholders": {
+      "code": {
+        "type": "String"
+      }
+    }
+  },
+  "updateErrorHintCatalogDownload": "Apple Watch could not download Apple’s update catalog. Connect your Apple Watch to Wi-Fi, verify internet access, and check again.",
+  "updateErrorHintCompanionVersion": "This watchOS update requires a newer companion compatibility version before it can be installed. Update the companion bridge app and try again.",
+  "updateErrorHintMobileAssetNetwork": "The update download was interrupted or timed out. Connect your Apple Watch to a stable Wi-Fi network, keep it on its charger, and try again.",
+  "updateRebootingStatus": "Watch is restarting to finish installing watchOS {version} — keep Watch on charger and nearby.",
+  "@updateRebootingStatus": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "updateResetCheckpoint": "Clear & Re-check Update",
+  "updateResetCheckpointTitle": "Clear Pending Update State?",
+  "updateResetCheckpointConfirm": "Only continue if the update did not start on your Apple Watch. Do not tap this if your Watch is currently showing the Apple logo or an installation progress ring.",
+  "updateChecklist": "Before updating: place your Apple Watch on its charger with at least 50% battery, connect your Watch to Wi-Fi for faster download, and unlock your Watch if prompted."
 }

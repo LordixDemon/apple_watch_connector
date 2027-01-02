@@ -1685,5 +1685,15 @@
   "weatherClearWatchAction": "워치 목록 비우기",
   "weatherSearchCity": "오프라인 도시 카탈로그 검색",
   "weatherSearchNoResults": "일치하는 도시가 없습니다.",
-  "weatherCityDataSource": "100% 오프라인 도시 검색은 내장된 GeoNames 데이터(CC BY 4.0)를 사용하며 검색 기록은 기기 밖으로 전송되지 않습니다."
+  "weatherCityDataSource": "100% 오프라인 도시 검색은 내장된 GeoNames 데이터(CC BY 4.0)를 사용하며 검색 기록은 기기 밖으로 전송되지 않습니다.",
+  "updateErrorWithDomain": "{domain} (오류 {code})",
+  "updateErrorCode": "업데이트 오류 {code}",
+  "updateErrorHintCatalogDownload": "Apple Watch에서 Apple 업데이트 카탈로그를 다운로드하지 못했습니다. Apple Watch를 Wi-Fi에 연결하고 인터넷 연결을 확인한 후 다시 시도하세요.",
+  "updateErrorHintCompanionVersion": "이 watchOS 업데이트를 설치하려면 더 최신 호환성 버전의 컴패니언이 필요합니다. Bridge 앱을 업데이트한 후 다시 시도하세요.",
+  "updateErrorHintMobileAssetNetwork": "업데이트 다운로드가 중단되었거나 시간이 초과되었습니다. Apple Watch를 안정적인 Wi-Fi 네트워크에 연결하고 충전기에 올려둔 상태에서 다시 시도하세요.",
+  "updateRebootingStatus": "watchOS {version} 설치를 완료하기 위해 워치를 재시동하는 중입니다. 워치를 충전기에 올려두고 가까이에 두세요.",
+  "updateResetCheckpoint": "초기화 후 업데이트 다시 확인",
+  "updateResetCheckpointTitle": "미확인 업데이트 상태를 초기화할까요?",
+  "updateResetCheckpointConfirm": "Apple Watch에서 설치가 시작되지 않은 경우에만 계속하세요. 워치 화면에 Apple 로고나 설치 진행 링이 표시되고 있다면 누르지 마세요.",
+  "updateChecklist": "업데이트 전 확인 사항: Apple Watch 배터리가 50% 이상인 상태로 충전기에 올려두고, 빠른 다운로드를 위해 워치를 Wi-Fi에 연결하며, 요청 시 워치 잠금을 해제하세요."
 }

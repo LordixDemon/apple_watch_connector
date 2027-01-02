@@ -302,6 +302,64 @@ void main() {
         expect(acctAndroid!.iCloudAccount, isNotNull);
         expect(acctAndroid.mediaAccount, isNotNull);
 
+        const unauthLocalLike = WatchAccountEntry(
+          type: kAppleAccountTypeItunesStore,
+          authenticated: false,
+          primaryAccount: false,
+          managed: false,
+          identifierPresent: true,
+          usernamePresent: true,
+          dsidPresent: true,
+          altDsidPresent: false,
+        );
+        const authMedia = WatchAccountEntry(
+          type: kAppleAccountTypeItunesStore,
+          authenticated: true,
+          primaryAccount: false,
+          managed: false,
+          identifierPresent: true,
+          usernamePresent: true,
+          dsidPresent: true,
+          altDsidPresent: false,
+        );
+        const altDsidMedia = WatchAccountEntry(
+          type: kAppleAccountTypeItunesStore,
+          authenticated: false,
+          primaryAccount: false,
+          managed: false,
+          identifierPresent: true,
+          usernamePresent: true,
+          dsidPresent: true,
+          altDsidPresent: true,
+        );
+
+        WatchAccountsInfoSnapshot snapWith(List<WatchAccountEntry> entries) =>
+            WatchAccountsInfoSnapshot(
+              pair: kTestPair,
+              epoch: kTestEpoch,
+              revision: 1,
+              observedAtMs: 1766810001000,
+              live: true,
+              accounts: entries,
+            );
+
+        // Single unauthenticated iTunesStore entry must never be hidden.
+        expect(snapWith([unauthLocalLike]).mediaAccount, unauthLocalLike);
+        // When multiple iTunesStore entries exist, prefer authenticated or altDsidPresent.
+        expect(
+          snapWith([unauthLocalLike, authMedia]).mediaAccount,
+          authMedia,
+        );
+        expect(
+          snapWith([unauthLocalLike, altDsidMedia]).mediaAccount,
+          altDsidMedia,
+        );
+        expect(
+          snapWith([authMedia, unauthLocalLike]).mediaAccount,
+          authMedia,
+        );
+        expect(snapWith(const []).mediaAccount, isNull);
+
         final rawSync = _sampleWatchSyncMap(
           state: 'PROMPT_PENDING',
           pendingPromptIdn: _kPromptIdn,

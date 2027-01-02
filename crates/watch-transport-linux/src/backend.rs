@@ -813,6 +813,7 @@ impl LinuxBackend {
             Some(
                 method @ ("querySoftwareUpdate"
                 | "checkSoftwareUpdate"
+                | "resetSoftwareUpdateCheckpoint"
                 | "downloadSoftwareUpdate"
                 | "installSoftwareUpdate"
                 | "acceptSoftwareUpdateTerms"),
@@ -830,6 +831,7 @@ impl LinuxBackend {
                 let command = match method {
                     "querySoftwareUpdate" => "UPDATE_QUERY".to_owned(),
                     "checkSoftwareUpdate" => "UPDATE_SCAN".to_owned(),
+                    "resetSoftwareUpdateCheckpoint" => "UPDATE_RESET_CHECKPOINT".to_owned(),
                     _ => {
                         let Some(build) = request["build"].as_str().filter(|s| {
                             !s.is_empty()

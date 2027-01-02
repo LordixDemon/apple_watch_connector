@@ -94,6 +94,12 @@ final class HciCodec {
     static final int TERMINUS_SERVICE_ID = 0x0001;
     static final int TERMINUS_LOCAL_CID = 0x0040;
     static final int WATCH_MIN_RSSI_DBM = -90;
+    static final int MIN_VALID_RSSI_DBM = -127;
+    static final int MAX_VALID_RSSI_DBM = 20;
+
+    static boolean isValidRssi(int rssi) {
+        return rssi >= MIN_VALID_RSSI_DBM && rssi <= MAX_VALID_RSSI_DBM;
+    }
 
     private static final int MAX_CONNECTION_HANDLE = 0x0EFF;
     private static final int PB_FIRST_NON_FLUSHABLE = 0;
@@ -1081,7 +1087,7 @@ final class HciCodec {
                             setup.decodedMetadata)
                     && isConnectableUndirected()
                     && (addressType == 0 || addressType == 1)
-                    && rssi != 127
+                    && isValidRssi(rssi)
                     && rssi >= WATCH_MIN_RSSI_DBM;
         }
 

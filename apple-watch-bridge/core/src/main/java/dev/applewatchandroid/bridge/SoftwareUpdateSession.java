@@ -18,6 +18,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
     static final String PREFIX = "WATCH_UPDATE_V1:";
     static final String QUERY_COMMAND = "UPDATE_QUERY", SCAN_COMMAND = "UPDATE_SCAN";
     static final String ADD_CLIENT_COMMAND = "UPDATE_ADD_CLIENT";
+    static final String RESET_CHECKPOINT_COMMAND = "UPDATE_RESET_CHECKPOINT";
     static final String DOWNLOAD_COMMAND = "UPDATE_DOWNLOAD:", INSTALL_COMMAND = "UPDATE_INSTALL:", TERMS_COMMAND = "UPDATE_TERMS:";
     private static volatile Consumer<Path> termsFilePreparer = ignored -> { };
     private final UUID pair, epoch;
@@ -35,7 +36,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
     private Long error;
     private String errorDomain, errorDiagnostic;
     private int termsRequests;
-    private boolean known, scanCompleted, stalled, installAttempted;
+    private boolean known, scanCompleted, stalled, installAttempted, completedFromCheckpoint;
     private long observedAt;
 
     SoftwareUpdateSession(UUID pair, UUID epoch, String version, String build, Path files) throws IOException {
@@ -46,7 +47,8 @@ final class SoftwareUpdateSession implements AutoCloseable {
         restoreCheckpoint();
     }
     static boolean allows(String command) {
-        if (QUERY_COMMAND.equals(command) || SCAN_COMMAND.equals(command)) return true;
+        if (QUERY_COMMAND.equals(command) || SCAN_COMMAND.equals(command)
+                || RESET_CHECKPOINT_COMMAND.equals(command)) return true;
         // TERMS is sent only after the user has read the agreement and pressed Agree.
         for (String prefix : Set.of(DOWNLOAD_COMMAND, INSTALL_COMMAND, TERMS_COMMAND))
             if (command != null && command.startsWith(prefix)) return validBuild(command.substring(prefix.length()));
@@ -65,6 +67,27 @@ final class SoftwareUpdateSession implements AutoCloseable {
             if (Set.of("DOWNLOADING_PREPARING", "INSTALLING", "VERIFYING_RESTART").contains(phase))
                 throw new IllegalStateException("Native update is active");
             return SoftwareUpdateCodec.request(SoftwareUpdateCodec.SCAN, null);
+        }
+        if (RESET_CHECKPOINT_COMMAND.equals(command)) {
+            if (Set.of("DOWNLOADING_PREPARING", "WAITING_PREPARATION", "WAITING_INSTALLATION",
+                    "INSTALLING", "VERIFYING_RESTART").contains(phase)) {
+                throw new IllegalStateException("Native update is active");
+            }
+            if (!installAttempted) {
+                throw new IllegalStateException("No unconfirmed update checkpoint");
+            }
+            Files.deleteIfExists(checkpoint);
+            installAttempted = false;
+            completedFromCheckpoint = false;
+            if (descriptor == null) {
+                targetVersion = null;
+                targetBuild = null;
+            }
+            error = null;
+            errorDomain = null;
+            errorDiagnostic = null;
+            phase = "CHECKING";
+            return SoftwareUpdateCodec.request(SoftwareUpdateCodec.QUERY, null);
         }
         if (!known || descriptor == null || observedAt <= 0 || now < observedAt || now - observedAt > 60_000
                 || !command.endsWith(":" + descriptor.build()))
@@ -93,6 +116,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 try { persistCheckpoint(descriptor.version(), descriptor.build()); }
                 catch (IOException failure) { Arrays.fill(payload, (byte) 0); throw failure; }
                 installAttempted = true;
+                pendingQueries.clear();
             }
             return payload;
         } finally { Arrays.fill(original, (byte) 0); }
@@ -171,6 +195,7 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 }
                 known = true;
                 observedAt = now;
+                completedFromCheckpoint = false;
                 return true;
             } else if (scanReply && type == null && (message.containsKey("Descriptor") || message.containsKey("Error"))) {
                 // watchOS 5.x subridged may answer ScanForUpdates directly via IDS peerResponseIdentifier without MessageType.
@@ -209,6 +234,19 @@ final class SoftwareUpdateSession implements AutoCloseable {
             if ("ScanResult".equals(type) || scanReply) {
                 pendingScans.clear();
             }
+            if (installAttempted
+                    && ("ShowInstallError".equals(type)
+                            || ("InstallResult".equals(type) && nextError != null))) {
+                installAttempted = false;
+                try { Files.deleteIfExists(checkpoint); }
+                catch (IOException ignored) { /* Next query/reset remains unblocked. */ }
+            }
+            boolean keepCompletedFromCheckpoint = completedFromCheckpoint
+                    && stateReply
+                    && "IDLE".equals(nextPhase)
+                    && next == null
+                    && nextError == null
+                    && !"ScanResult".equals(type);
             if (next != null && installAttempted && !next.build().equals(targetBuild)) {
                 next.close(); next = null;
             }
@@ -234,13 +272,18 @@ final class SoftwareUpdateSession implements AutoCloseable {
             } else if (message.containsKey("Descriptor") || stateReply || "ScanResult".equals(type)) {
                 pendingTermsAccepts.clear();
                 if (descriptor != null) descriptor.close(); descriptor = null;
-                if (!installAttempted) { targetVersion = null; targetBuild = null; }
+                if (!installAttempted && !keepCompletedFromCheckpoint) { targetVersion = null; targetBuild = null; }
             }
             if (nextProgress != null) { progress = nextProgress.portion(); stalled = nextProgress.stalled(); }
             else if (stateReply) { progress = null; stalled = false; }
             error = nextError;
             errorDomain = nextErrorInfo == null ? null : nextErrorInfo.domain();
             errorDiagnostic = nextErrorInfo == null ? null : nextErrorInfo.diagnostic();
+            if (keepCompletedFromCheckpoint) {
+                nextPhase = "COMPLETE";
+            } else {
+                completedFromCheckpoint = false;
+            }
             phase = nextPhase; known = true; observedAt = now;
             if ("ScanResult".equals(type) && nextError == null) scanCompleted = true;
             if (installAttempted && targetBuild != null && targetBuild.equals(installedBuild)) {
@@ -352,7 +395,32 @@ final class SoftwareUpdateSession implements AutoCloseable {
                 + ",\"errorDomain\":" + quote(errorDomain)
                 + ",\"errorDiagnostic\":" + quote(errorDiagnostic) + "}";
     }
-    private static String quote(String value) { return value == null ? "null" : "\"" + value + "\""; }
+    private static String quote(String value) {
+        if (value == null) return "null";
+        StringBuilder out = new StringBuilder(value.length() + 2);
+        out.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> out.append("\\\"");
+                case '\\' -> out.append("\\\\");
+                case '\b' -> out.append("\\b");
+                case '\f' -> out.append("\\f");
+                case '\n' -> out.append("\\n");
+                case '\r' -> out.append("\\r");
+                case '\t' -> out.append("\\t");
+                default -> {
+                    if (c < 0x20 || (c >= 0x7F && c <= 0x9F)) {
+                        out.append(String.format(java.util.Locale.ROOT, "\\u%04x", (int) c));
+                    } else {
+                        out.append(c);
+                    }
+                }
+            }
+        }
+        out.append('"');
+        return out.toString();
+    }
     private static String number(long value) { return value < 0 ? "null" : Long.toString(value); }
     private static boolean validVersion(String value) { return value != null && value.matches("[0-9]{1,3}(\\.[0-9]{1,3}){0,3}"); }
     static boolean validBuild(String value) { return value != null && value.matches("[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?"); }
@@ -367,6 +435,18 @@ final class SoftwareUpdateSession implements AutoCloseable {
         if (!pair.toString().equals(map.get("pairId"))) return;
         if (!(map.get("targetVersion") instanceof String version) || !validVersion(version)
                 || !(map.get("targetBuild") instanceof String build) || !validBuild(build)) throw new IOException("Invalid update target");
+        if (build.equals(installedBuild)) {
+            targetVersion = version;
+            targetBuild = build;
+            phase = "COMPLETE";
+            known = true;
+            observedAt = System.currentTimeMillis();
+            installAttempted = false;
+            completedFromCheckpoint = true;
+            try { Files.deleteIfExists(checkpoint); }
+            catch (IOException ignored) { /* Matching authenticated build already proves completion. */ }
+            return;
+        }
         targetVersion = version; targetBuild = build; installAttempted = true; phase = "VERIFYING_RESTART";
     }
     private void persistCheckpoint(String version, String build) throws IOException {

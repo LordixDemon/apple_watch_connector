@@ -24,6 +24,63 @@ final class ModernIdsOutputProcessor {
         this.runner = runner;
     }
 
+    void clearTermsFetchCooldown() {
+        lastTermsFetchAttemptMs.clear();
+    }
+
+    void handleControlProfileMismatch(
+            IdsModernSessionCoordinator.SessionEvent event)
+            throws Exception {
+        boolean validPeerBuild = event.peerBuildVersion != null
+                && event.peerBuildVersion.matches("[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?");
+        log("IDS CONTROL PROFILE ADAPTED: oldProfile="
+                + event.previousProfile
+                + " newProfile="
+                + event.adaptedProfile
+                + " peerMax="
+                + event.peerMaxCompatibilityVersion
+                + " peerBuild="
+                + (validPeerBuild
+                        ? event.peerBuildVersion
+                        : (event.peerBuildVersion == null ? "unknown" : "invalid"))
+                + "; reopening control channel.");
+        if (event.adaptedProfile != null
+                && runner.idsDeviceInfoExchange != null
+                && runner.idsDeviceInfoExchange.canUpdateProfile()) {
+            runner.idsDeviceInfoExchange.useProfile(event.adaptedProfile);
+        }
+        if (session.activePairingSessionRecord != null
+                && session.activePairingSessionRecord.state().wireValue()
+                        >= PairingSessionRecord.DurableState.IDS_CONTROL_READY.wireValue()
+                && event.peerDeviceUniqueId != null
+                && session.activePairingSessionRecord.peerIdsDeviceId() != null
+                && event.peerDeviceUniqueId.toString().equalsIgnoreCase(
+                        session.activePairingSessionRecord.peerIdsDeviceId())
+                && event.peerMaxCompatibilityVersion >= 13
+                && event.peerMaxCompatibilityVersion <= 27
+                && validPeerBuild
+                && (!Integer.valueOf((int) event.peerMaxCompatibilityVersion)
+                        .equals(session.activePairingSessionRecord.observedPeerMaximum())
+                        || !event.peerBuildVersion.equals(
+                                session.activePairingSessionRecord.peerBuildVersion()))) {
+            PairingSessionRecord observed =
+                    session.activePairingSessionRecord.withObservedPeerSystem(
+                            session.activePairingSessionRecord.peerIdsDeviceId(),
+                            (int) event.peerMaxCompatibilityVersion,
+                            event.peerBuildVersion);
+            try {
+                session.persistAndReplaceActivePairingSession(observed);
+                observed = null;
+            } finally {
+                if (observed != null) {
+                    observed.destroy();
+                }
+            }
+            ModernIdsSessionRunner.allowLegacyS3InternetRelayFromKnownBuild(
+                    runner.activeIdsBridge, session.activePairingSessionRecord);
+        }
+    }
+
     void processModernIdsOutput(
             NormalLinkIdsSessionBridge.Output output,
             int remoteCid,
@@ -735,6 +792,11 @@ final class ModernIdsOutputProcessor {
                         throw new HostException("Watch rejected required IDS data lane by policy (NWSC 0x40): "
                                 + idsServiceLogLabel(event.service) + "; not retrying SYN");
                     }
+                }
+                if (event.type
+                        == IdsModernSessionCoordinator.EventType
+                        .CONTROL_PROFILE_MISMATCH) {
+                    handleControlProfileMismatch(event);
                 }
                 if (event.type
                         == IdsModernSessionCoordinator.EventType

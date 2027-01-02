@@ -357,6 +357,13 @@ final class HalHciTransportAdapter implements HciTransport {
                             new ProtocolHost.OutboundAppMessage(
                                     SoftwareUpdateCodec.TOPIC,
                                     0,
+                                    SoftwareUpdateSession.ADD_CLIENT_COMMAND.getBytes(StandardCharsets.US_ASCII),
+                                    true));
+                    ProtocolHost.offerOutbound(
+                            session.outboundAppMessages,
+                            new ProtocolHost.OutboundAppMessage(
+                                    SoftwareUpdateCodec.TOPIC,
+                                    0,
                                     SoftwareUpdateSession.QUERY_COMMAND.getBytes(StandardCharsets.US_ASCII),
                                     true));
                 } catch (IOException | IllegalArgumentException unavailable) {
@@ -627,7 +634,8 @@ final class HalHciTransportAdapter implements HciTransport {
                             }
                             String updateCommand = new String(msg.payload, StandardCharsets.US_ASCII);
                             if (SoftwareUpdateSession.QUERY_COMMAND.equals(updateCommand)
-                                    || SoftwareUpdateSession.SCAN_COMMAND.equals(updateCommand)) {
+                                    || SoftwareUpdateSession.SCAN_COMMAND.equals(updateCommand)
+                                    || SoftwareUpdateSession.RESET_CHECKPOINT_COMMAND.equals(updateCommand)) {
                                 lastTermsFetchAttemptMs.clear();
                             }
                             boolean isAddClient = SoftwareUpdateSession.ADD_CLIENT_COMMAND.equals(updateCommand);

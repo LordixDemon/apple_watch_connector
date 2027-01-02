@@ -580,11 +580,22 @@ public final class LegacyWatchPairingCodec {
                 connectable.remove(key);
                 return null;
             }
-            if (report.rssi == 127 || report.rssi < HciCodec.WATCH_MIN_RSSI_DBM) {
-                return null;
+            Candidate existing = connectable.get(key);
+            int effectiveRssi;
+            if (HciCodec.isValidRssi(report.rssi)) {
+                if (report.rssi < HciCodec.WATCH_MIN_RSSI_DBM) {
+                    return null;
+                }
+                effectiveRssi = report.rssi;
+            } else {
+                if (existing == null
+                        || !HciCodec.isValidRssi(existing.rssi)
+                        || existing.rssi < HciCodec.WATCH_MIN_RSSI_DBM) {
+                    return null;
+                }
+                effectiveRssi = existing.rssi;
             }
             if (report.isConnectableUndirected()) {
-                Candidate existing = connectable.get(key);
                 LegacyAdvertisement mergedLegacy = report.legacySetup;
                 HciCodec.WatchSetupPayload mergedSetup = report.setup;
                 long firstLegacySeenMs;
@@ -606,6 +617,7 @@ public final class LegacyWatchPairingCodec {
                     return null;
                 }
                 Candidate updated = new Candidate(elapsedMs, firstLegacySeenMs, report, mergedLegacy);
+                updated.rssi = effectiveRssi;
                 updated.setup = mergedSetup;
                 if (isImmediatelyReady(updated.legacy)) {
                     return updated.toReport();
@@ -617,7 +629,6 @@ public final class LegacyWatchPairingCodec {
                 return null;
             }
             if (report.isScanResponse()) {
-                Candidate existing = connectable.get(key);
                 if (existing == null || report.legacySetup == null) {
                     return null;
                 }
@@ -625,7 +636,9 @@ public final class LegacyWatchPairingCodec {
                 if (existing.firstLegacySeenMs < 0) {
                     existing.firstLegacySeenMs = elapsedMs;
                 }
-                existing.rssi = report.rssi;
+                if (HciCodec.isValidRssi(report.rssi)) {
+                    existing.rssi = report.rssi;
+                }
                 existing.legacy = existing.legacy == null
                         ? report.legacySetup
                         : existing.legacy.merge(report.legacySetup);

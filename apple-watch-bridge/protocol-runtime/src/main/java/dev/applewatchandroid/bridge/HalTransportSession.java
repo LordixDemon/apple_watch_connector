@@ -166,7 +166,7 @@ final class HalTransportSession {
             if (maximum != null && maximum >= 13 && maximum <= 22) {
                 return CompanionProtocolProfile.forPeerMaximum(maximum);
             }
-            if (maximum != null && maximum == 27) {
+            if (maximum != null && (maximum == 26 || maximum == 27)) {
                 return CompanionProtocolProfile.IOS_27_0_1;
             }
             String build = activePairingSessionRecord.peerBuildVersion();
@@ -504,7 +504,7 @@ final class HalTransportSession {
                 + "FE25/subtype 06, "
                 + "target=any Watch model/NetworkRelay strategy 4, "
                 + "model whitelist=false; compatibility checked during setup, "
-                + "RSSI >= -75 dBm.");
+                + "RSSI >= " + HciCodec.WATCH_MIN_RSSI_DBM + " dBm.");
 
         // Only complete Watch setup advertisements can supply the PIN
         // binding. BT_CL then confirms the selected peer's service support.

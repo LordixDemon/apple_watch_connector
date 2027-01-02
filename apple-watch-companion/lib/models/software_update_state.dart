@@ -9,7 +9,9 @@ final class SoftwareUpdateState {
       installedVersion,
       installedBuild,
       targetVersion,
-      targetBuild;
+      targetBuild,
+      errorDomain,
+      errorDiagnostic;
   final String phase;
   final int observedAt;
   final int? downloadBytes, requiredSpaceBytes, errorCode;
@@ -29,6 +31,8 @@ final class SoftwareUpdateState {
     this.installedBuild,
     this.targetVersion,
     this.targetBuild,
+    this.errorDomain,
+    this.errorDiagnostic,
     this.phase = 'UNKNOWN',
     this.observedAt = 0,
     this.downloadBytes,
@@ -42,6 +46,14 @@ final class SoftwareUpdateState {
   );
   static final _version = RegExp(r'^[0-9]{1,3}(\.[0-9]{1,3}){0,3}$');
   static final _build = RegExp(r'^[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?$');
+  static final _controlChars = RegExp(r'[\x00-\x1F\x7F-\x9F]');
+
+  static bool _validBoundedText(Object? field, int maxUtf8Bytes) {
+    if (field == null) return true;
+    if (field is! String || field.isEmpty) return false;
+    if (_controlChars.hasMatch(field)) return false;
+    return utf8.encode(field).length <= maxUtf8Bytes;
+  }
   static const phases = {
     'UNKNOWN',
     'IDLE',
@@ -114,6 +126,10 @@ final class SoftwareUpdateState {
           return empty;
         }
       }
+      if (!_validBoundedText(value['errorDomain'], 128) ||
+          !_validBoundedText(value['errorDiagnostic'], 512)) {
+        return empty;
+      }
       final portion = value['progress'];
       if (portion != null &&
           (portion is! num ||
@@ -148,6 +164,8 @@ final class SoftwareUpdateState {
         downloadBytes: value['downloadBytes'] as int?,
         requiredSpaceBytes: value['requiredSpaceBytes'] as int?,
         errorCode: value['errorCode'] as int?,
+        errorDomain: value['errorDomain'] as String?,
+        errorDiagnostic: value['errorDiagnostic'] as String?,
         progress: (portion as num?)?.toDouble(),
       );
     } on FormatException {
@@ -204,10 +222,12 @@ final class SoftwareUpdateState {
           downloadBytes == other.downloadBytes &&
           requiredSpaceBytes == other.requiredSpaceBytes &&
           errorCode == other.errorCode &&
+          errorDomain == other.errorDomain &&
+          errorDiagnostic == other.errorDiagnostic &&
           progress == other.progress;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     available,
     connected,
     known,
@@ -227,6 +247,8 @@ final class SoftwareUpdateState {
     downloadBytes,
     requiredSpaceBytes,
     errorCode,
+    errorDomain,
+    errorDiagnostic,
     progress,
-  );
+  ]);
 }

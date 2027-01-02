@@ -613,6 +613,7 @@ fn control_socket_allowlist_covers_section_info_and_bulletin_settings_only() {
         "setWeatherCities",
         "sendNotification",
         "installSoftwareUpdate",
+        "resetSoftwareUpdateCheckpoint",
         "readSoftwareUpdateTerms",
         "rebootWatch",
         "listWatchSysdiagnose",
@@ -4561,4 +4562,71 @@ fn set_weather_cities_validates_strictly_gates_readiness_emits_wire_and_wipes_on
     assert!(!dir.join("weather-locations-mirror").exists());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reset_software_update_checkpoint_maps_without_build_and_is_ffi_only() {
+    assert!(!is_control_socket_method("resetSoftwareUpdateCheckpoint"));
+
+    let mut idle = LinuxBackend::new();
+    let pair = "4a8c08cd-7bdb-5718-b9f6-316651d517b5";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    assert_eq!(
+        idle.command(json!({
+            "method": "resetSoftwareUpdateCheckpoint",
+            "pairId": pair,
+            "epoch": epoch
+        }))["status"],
+        "UNAVAILABLE"
+    );
+
+    let out_file = std::env::temp_dir().join(format!(
+        "watch-reset-update-checkpoint-{}.txt",
+        std::process::id()
+    ));
+    let mut backend = with_child(Command::new("/bin/sh").args([
+        "-c",
+        &format!("cat > \"{}\"", out_file.display()),
+    ]));
+    backend.state.lock().unwrap().transport_epoch = Some(epoch.into());
+
+    // Wrong epoch or wrong pair fails closed as UNAVAILABLE.
+    assert_eq!(
+        backend.command(json!({
+            "method": "resetSoftwareUpdateCheckpoint",
+            "pairId": pair,
+            "epoch": "33333333-3333-4333-8333-333333333333"
+        }))["status"],
+        "UNAVAILABLE"
+    );
+    assert_eq!(
+        backend.command(json!({
+            "method": "resetSoftwareUpdateCheckpoint",
+            "pairId": "33333333-3333-4333-8333-333333333333",
+            "epoch": epoch
+        }))["status"],
+        "UNAVAILABLE"
+    );
+
+    // Succeeds WITHOUT a "build" field and even when state.update is None.
+    assert_eq!(
+        backend.command(json!({
+            "method": "resetSoftwareUpdateCheckpoint",
+            "pairId": pair,
+            "epoch": epoch
+        }))["status"],
+        "QUEUED"
+    );
+
+    backend.clear_input();
+    let _ = crate::worker::finish_child(
+        &mut backend.child.take().unwrap(),
+        Duration::from_secs(2),
+    );
+    let recorded = std::fs::read_to_string(&out_file).unwrap();
+    let _ = std::fs::remove_file(&out_file);
+    assert_eq!(
+        recorded.trim_end(),
+        format!("WATCH_UPDATE_COMMAND_V1:{epoch}:UPDATE_RESET_CHECKPOINT")
+    );
 }

@@ -369,6 +369,7 @@ public final class LegacyPairingSupport {
             }
         }
         boolean peerKeysPersisted = savedPeerClassDKey != null;
+        String lastAttemptedBuildPersist = null;
         boolean expectEncryptedControl = reconnectMode
                 && workingRecord != null
                 && workingRecord.state() != null
@@ -820,6 +821,11 @@ public final class LegacyPairingSupport {
                         PairingSessionRecord.DurableState desired = computeLegacyDurableState(utun, lastPersistedState);
                         boolean needPeerKeysPersist = !peerKeysPersisted && utun.hasPeerClassDPublicKey();
                         boolean stateChanged = desired != null && desired != lastPersistedState;
+                        String observedBuild = utun.observedWatchBuildVersion();
+                        boolean buildChanged = observedBuild != null
+                                && isValidWatchBuild(observedBuild)
+                                && !observedBuild.equals(workingRecord.peerBuildVersion())
+                                && !observedBuild.equals(lastAttemptedBuildPersist);
                         boolean majorMilestone = needPeerKeysPersist
                                 || (desired != null
                                         && desired.ordinal() >= PairingSessionRecord.DurableState.ACTIVATION_CONFIRMED.ordinal());
@@ -827,7 +833,10 @@ public final class LegacyPairingSupport {
                                 && !operationalOutboundDeferred
                                 && link.ertmOutstandingCount() == 0
                                 && (now - lastTrafficMs) >= PERSIST_IDLE_QUIET_MS;
-                        if ((stateChanged || needPeerKeysPersist) && (majorMilestone || linkQuiescent)) {
+                        if ((stateChanged || needPeerKeysPersist || buildChanged) && (majorMilestone || linkQuiescent)) {
+                            if (buildChanged) {
+                                lastAttemptedBuildPersist = observedBuild;
+                            }
                             byte[] peerKeysExt = needPeerKeysPersist ? utun.copyPeerIdsKeysExtension() : null;
                             try {
                                 PairingSessionRecord next = persistLegacyProgressIfAllowed(
@@ -870,7 +879,17 @@ public final class LegacyPairingSupport {
                 if (workingRecord != null) {
                     PairingSessionRecord.DurableState finalDesired = computeLegacyDurableState(utun, lastPersistedState);
                     boolean needFinalPeerKeys = !peerKeysPersisted && utun.hasPeerClassDPublicKey();
-                    if ((finalDesired != null && finalDesired != lastPersistedState) || needFinalPeerKeys) {
+                    String observedBuild = utun.observedWatchBuildVersion();
+                    boolean buildChanged = observedBuild != null
+                            && isValidWatchBuild(observedBuild)
+                            && !observedBuild.equals(workingRecord.peerBuildVersion())
+                            && !observedBuild.equals(lastAttemptedBuildPersist);
+                    if ((finalDesired != null && finalDesired != lastPersistedState)
+                            || needFinalPeerKeys
+                            || buildChanged) {
+                        if (buildChanged) {
+                            lastAttemptedBuildPersist = observedBuild;
+                        }
                         byte[] peerKeysExt = needFinalPeerKeys ? utun.copyPeerIdsKeysExtension() : null;
                         try {
                             PairingSessionRecord next = persistLegacyProgressIfAllowed(
@@ -1167,6 +1186,10 @@ public final class LegacyPairingSupport {
                         ctx.ui().log("[EXPERIMENTAL LEGACY] IDSBTLink " + event.kind() + ": " + event.summary());
             }
         }
+    }
+
+    private static boolean isValidWatchBuild(String value) {
+        return value != null && value.matches("[0-9]{1,3}[A-Za-z][0-9]{1,6}[a-z]?");
     }
 
     private static PairingSessionRecord persistLegacyProgressIfAllowed(

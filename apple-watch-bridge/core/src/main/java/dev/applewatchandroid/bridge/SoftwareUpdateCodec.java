@@ -1,6 +1,9 @@
 package dev.applewatchandroid.bridge;
 
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -213,6 +216,10 @@ final class SoftwareUpdateCodec {
         return info == null ? null : info.code();
     }
 
+    private static final int MAX_ERROR_DIAGNOSTIC_UTF8_BYTES = 384;
+    private static final int MAX_UNDERLYING_ERROR_ENTRIES = 4;
+    private static final int MAX_UNDERLYING_ERROR_DEPTH = 6;
+
     static ErrorInfo errorInfo(Object data) {
         if (data == null) return null;
         if (!(data instanceof byte[] bytes)) throw new IllegalArgumentException("Invalid update error archive");
@@ -221,10 +228,158 @@ final class SoftwareUpdateCodec {
             Map<?, ?> root = archive.root("NSError");
             Object code = root.get("NSCode");
             if (!(code instanceof Long value)) throw new IllegalArgumentException("Invalid update error");
-            Object rawDomain = archive.field(root, "NSDomain");
-            String domain = rawDomain instanceof String text
-                    && text.matches("[A-Za-z][A-Za-z0-9_.-]{0,127}") ? text : null;
-            return new ErrorInfo(domain, value, classifyError(domain, value));
+            String domain = validErrorDomain(archive.field(root, "NSDomain"));
+            String classified = classifyError(domain, value);
+            List<String> underlying = new ArrayList<>(MAX_UNDERLYING_ERROR_ENTRIES);
+            String topDescription = null;
+            if (archive.field(root, "NSUserInfo") instanceof Map<?, ?> info) {
+                topDescription = extractLocalizedDescription(archive, info, 160);
+                collectUnderlyingErrors(archive, info, underlying, 0);
+            }
+            if (underlying.isEmpty()) {
+                if (classified != null) {
+                    return new ErrorInfo(domain, value, classified);
+                }
+                return new ErrorInfo(domain, value, topDescription);
+            }
+            String base = classified != null ? classified : topDescription;
+            StringBuilder combined = new StringBuilder();
+            if (base != null) {
+                combined.append(base).append(' ');
+            }
+            combined.append("[underlying: ");
+            for (int i = 0; i < underlying.size(); i++) {
+                if (i > 0) combined.append("; ");
+                combined.append(underlying.get(i));
+            }
+            combined.append(']');
+            return new ErrorInfo(
+                    domain,
+                    value,
+                    sanitizeBoundedText(combined.toString(), MAX_ERROR_DIAGNOSTIC_UTF8_BYTES));
+        }
+    }
+
+    private static String validErrorDomain(Object rawDomain) {
+        return rawDomain instanceof String text
+                && text.matches("[A-Za-z][A-Za-z0-9_.-]{0,127}")
+                ? text
+                : null;
+    }
+
+    private static String extractLocalizedDescription(Archive archive, Map<?, ?> userInfo, int maxUtf8Bytes) {
+        if (!(userInfo.get("NS.keys") instanceof List<?> keys)
+                || !(userInfo.get("NS.objects") instanceof List<?> values)) {
+            return null;
+        }
+        int count = Math.min(keys.size(), Math.min(values.size(), 24));
+        for (int i = 0; i < count; i++) {
+            if ("NSLocalizedDescription".equals(archive.resolve(keys.get(i)))
+                    && archive.resolve(values.get(i)) instanceof String text) {
+                return sanitizeBoundedText(text, maxUtf8Bytes);
+            }
+        }
+        return null;
+    }
+
+    private static void collectUnderlyingErrors(
+            Archive archive, Map<?, ?> userInfo, List<String> out, int depth) {
+        if (depth >= MAX_UNDERLYING_ERROR_DEPTH || out.size() >= MAX_UNDERLYING_ERROR_ENTRIES) {
+            return;
+        }
+        if (!(userInfo.get("NS.keys") instanceof List<?> keys)
+                || !(userInfo.get("NS.objects") instanceof List<?> values)) {
+            return;
+        }
+        int count = Math.min(keys.size(), Math.min(values.size(), 24));
+        for (int i = 0; i < count && out.size() < MAX_UNDERLYING_ERROR_ENTRIES; i++) {
+            if (!(archive.resolve(keys.get(i)) instanceof String key)) continue;
+            Object value = archive.resolve(values.get(i));
+            if ("NSUnderlyingError".equals(key)
+                    && value instanceof Map<?, ?> nested
+                    && isErrorObject(archive, nested)) {
+                recordUnderlyingError(archive, nested, out, depth + 1);
+            } else if ("NSMultipleUnderlyingErrorsKey".equals(key)
+                    && value instanceof Map<?, ?> arr
+                    && arr.get("NS.objects") instanceof List<?> items
+                    && !arr.containsKey("NS.keys")) {
+                for (int j = 0; j < Math.min(items.size(), 8) && out.size() < MAX_UNDERLYING_ERROR_ENTRIES; j++) {
+                    if (archive.resolve(items.get(j)) instanceof Map<?, ?> itemMap
+                            && isErrorObject(archive, itemMap)) {
+                        recordUnderlyingError(archive, itemMap, out, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void recordUnderlyingError(
+            Archive archive, Map<?, ?> error, List<String> out, int depth) {
+        if (out.size() >= MAX_UNDERLYING_ERROR_ENTRIES) {
+            return;
+        }
+        String domain = validErrorDomain(archive.field(error, "NSDomain"));
+        Object rawCode = error.get("NSCode");
+        Long code = rawCode instanceof Long l ? l : null;
+        Long cfStreamDomain = null;
+        Long cfStreamCode = null;
+        String origin = null;
+        String desc = null;
+        Map<?, ?> userInfo = archive.field(error, "NSUserInfo") instanceof Map<?, ?> info ? info : null;
+        if (userInfo != null
+                && userInfo.get("NS.keys") instanceof List<?> keys
+                && userInfo.get("NS.objects") instanceof List<?> values) {
+            int count = Math.min(keys.size(), Math.min(values.size(), 24));
+            for (int i = 0; i < count; i++) {
+                if (!(archive.resolve(keys.get(i)) instanceof String key)) continue;
+                Object val = archive.resolve(values.get(i));
+                if ("_kCFStreamErrorDomainKey".equals(key) && val instanceof Long l) {
+                    cfStreamDomain = l;
+                } else if ("_kCFStreamErrorCodeKey".equals(key) && val instanceof Long l) {
+                    cfStreamCode = l;
+                } else if (origin == null
+                        && ("NSErrorFailingURLStringKey".equals(key)
+                                || "NSURLErrorFailingURLStringErrorKey".equals(key))
+                        && val instanceof String rawUrl) {
+                    origin = sanitizeUrlOrigin(rawUrl);
+                } else if (desc == null
+                        && "NSLocalizedDescription".equals(key)
+                        && val instanceof String rawDesc) {
+                    desc = sanitizeBoundedText(rawDesc, 96);
+                }
+            }
+        }
+        StringBuilder entry = new StringBuilder();
+        if (domain != null) {
+            entry.append(domain);
+            if (code != null) entry.append(':').append(code);
+        } else if (code != null) {
+            entry.append("code:").append(code);
+        }
+        StringBuilder details = new StringBuilder();
+        if (cfStreamDomain != null || cfStreamCode != null) {
+            details.append("cfStream=")
+                    .append(cfStreamDomain != null ? cfStreamDomain : "?")
+                    .append('/')
+                    .append(cfStreamCode != null ? cfStreamCode : "?");
+        }
+        if (origin != null) {
+            if (details.length() > 0) details.append(", ");
+            details.append("origin=").append(origin);
+        }
+        if (desc != null) {
+            if (details.length() > 0) details.append(", ");
+            details.append(desc);
+        }
+        if (details.length() > 0) {
+            if (entry.length() > 0) entry.append(" (").append(details).append(')');
+            else entry.append(details);
+        }
+        if (entry.length() > 0) {
+            out.add(entry.toString());
+        }
+        if (userInfo != null) {
+            collectUnderlyingErrors(archive, userInfo, out, depth);
         }
     }
 
@@ -298,6 +453,12 @@ final class SoftwareUpdateCodec {
             Archive archive, String key, Object value, StringBuilder out, int depth) {
         if (value instanceof Boolean || value instanceof Long || value instanceof Double) {
             out.append('=').append(value);
+        } else if (value instanceof String text
+                && ("NSErrorFailingURLStringKey".equals(key) || "NSURLErrorFailingURLStringErrorKey".equals(key))) {
+            String origin = sanitizeUrlOrigin(text);
+            if (origin != null) {
+                out.append(" origin=\"").append(origin).append('"');
+            }
         } else if (value instanceof String text && isSafeErrorTextKey(key)) {
             out.append("=\"").append(clip(text)).append('"');
         } else if (depth < 6 && value instanceof Map<?, ?> nested) {
@@ -337,14 +498,100 @@ final class SoftwareUpdateCodec {
                 || key.contains("Step");
     }
 
+    static String sanitizeUrlOrigin(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > 4096) return null;
+        URI uri;
+        try {
+            uri = new URI(raw.trim());
+        } catch (URISyntaxException invalid) {
+            return null;
+        }
+        String scheme = uri.getScheme();
+        if (scheme == null) return null;
+        String lowerScheme = scheme.toLowerCase(Locale.ROOT);
+        if (!"http".equals(lowerScheme) && !"https".equals(lowerScheme)) return null;
+        String host = uri.getHost();
+        if (host == null || host.isEmpty() || host.length() > 253) return null;
+        boolean bracketedIpv6 = host.startsWith("[") && host.endsWith("]") && host.length() > 2;
+        StringBuilder lowerHost = new StringBuilder(host.length());
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                lowerHost.append((char) (c + ('a' - 'A')));
+            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
+                lowerHost.append(c);
+            } else if (bracketedIpv6 && (c == ':' || (i == 0 && c == '[') || (i == host.length() - 1 && c == ']'))) {
+                lowerHost.append(c);
+            } else {
+                return null;
+            }
+        }
+        int port = uri.getPort();
+        if (port < -1 || port == 0 || port > 65535) return null;
+        boolean defaultPort = ("http".equals(lowerScheme) && port == 80)
+                || ("https".equals(lowerScheme) && port == 443);
+        if (port > 0 && !defaultPort) {
+            return lowerScheme + "://" + lowerHost + ":" + port;
+        }
+        return lowerScheme + "://" + lowerHost;
+    }
+
+    static String sanitizeBoundedText(String text, int maxUtf8Bytes) {
+        if (text == null || maxUtf8Bytes <= 0) return null;
+        StringBuilder cleaned = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            if (Character.isISOControl(cp)) {
+                cleaned.append(' ');
+            } else {
+                cleaned.appendCodePoint(cp);
+            }
+            i += Character.charCount(cp);
+        }
+        String trimmed = cleaned.toString().trim();
+        if (trimmed.isEmpty()) return null;
+        if (trimmed.getBytes(StandardCharsets.UTF_8).length <= maxUtf8Bytes) {
+            return trimmed;
+        }
+        StringBuilder bounded = new StringBuilder(Math.min(trimmed.length(), maxUtf8Bytes));
+        int utf8Bytes = 0;
+        for (int i = 0; i < trimmed.length(); ) {
+            int cp = trimmed.codePointAt(i);
+            int cpBytes = cp <= 0x7F ? 1 : (cp <= 0x7FF ? 2 : (cp <= 0xFFFF ? 3 : 4));
+            if (utf8Bytes + cpBytes > maxUtf8Bytes) {
+                break;
+            }
+            bounded.appendCodePoint(cp);
+            utf8Bytes += cpBytes;
+            i += Character.charCount(cp);
+        }
+        String result = bounded.toString().trim();
+        return result.isEmpty() ? null : result;
+    }
+
     private static String clip(String text) {
-        String clean = text.replaceAll("\\p{Cntrl}", " ");
-        return clean.substring(0, Math.min(200, clean.length()));
+        if (text == null) return "";
+        StringBuilder clean = new StringBuilder(Math.min(200, text.length()));
+        for (int i = 0; i < text.length() && clean.length() < 200; ) {
+            int cp = text.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            if (Character.isISOControl(cp)) {
+                clean.append(' ');
+            } else {
+                if (clean.length() + charCount > 200) {
+                    break;
+                }
+                clean.appendCodePoint(cp);
+            }
+            i += charCount;
+        }
+        return clean.toString();
     }
 
     static String classifyError(String domain, long code) {
-        if ("SUBError".equals(domain) && code == 34L) {
-            return "Update requires companion update";
+        if ("SUBError".equals(domain)) {
+            if (code == 3L) return "Failed to download SU asset catalog";
+            if (code == 34L) return "Update requires companion update";
         }
         if ("com.apple.MobileAssetError.Download".equals(domain)) {
             if (code == 47L) return "MADownloadNetworkingError";

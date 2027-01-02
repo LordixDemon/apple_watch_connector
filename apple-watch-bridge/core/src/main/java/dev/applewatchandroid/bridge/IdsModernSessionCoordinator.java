@@ -32,8 +32,9 @@ final class IdsModernSessionCoordinator
         CONTROL_HELLO_SENT,
         DIRECT_MESSAGING_INFO_SENT,
         CONTROL_HELLO_RECEIVED,
-                    CONTROL_READY,
-                    CONTROL_MESSAGE,
+        CONTROL_READY,
+        CONTROL_PROFILE_MISMATCH,
+        CONTROL_MESSAGE,
         DATA_SETUP_SENT,
         DATA_SETUP_REPLIED,
         DATA_SETUP_ESTABLISHED,
@@ -195,6 +196,7 @@ final class IdsModernSessionCoordinator
     IdsControlChannelSession control;
     long controlConnectionId;
     boolean controlOpenRequested;
+    boolean profileAdaptationAttempted;
     private boolean legacyS3ControlOnClassC;
     int controlTransientRetries;
     /** Locally issued bulletin and bulletin-settings message UUIDs that asked for an AppAck, mapped to their topic. */
@@ -328,6 +330,25 @@ final class IdsModernSessionCoordinator
         requireUsable();
         if (selected == null || control != null) throw new IllegalStateException("IDS profile already in use");
         profile = selected;
+    }
+
+    synchronized boolean isLegacyS3ControlOnClassC() {
+        return legacyS3ControlOnClassC;
+    }
+
+    synchronized void clearLegacyS3ClassCControlOverride() {
+        legacyS3ControlOnClassC = false;
+        transport.setDeferOutgoingNormalPrelude(false);
+    }
+
+    synchronized void adoptProfileAfterControlReset(CompanionProtocolProfile adapted) {
+        if (adapted == null) {
+            throw new IllegalArgumentException("Adapted IDS profile is absent");
+        }
+        this.profile = adapted;
+        if (control != null) {
+            control.useProfile(adapted);
+        }
     }
 
     synchronized void configureLegacyS3ServiceConnector(
@@ -2016,6 +2037,12 @@ final class IdsModernSessionCoordinator
         final String resourceFileName;
         final long resourceTotalBytes;
         final long resourceOffset;
+        final CompanionProtocolProfile previousProfile;
+        final CompanionProtocolProfile adaptedProfile;
+        final long peerMaxCompatibilityVersion;
+        final String peerBuildVersion;
+        final String peerProductVersion;
+        final UUID peerDeviceUniqueId;
         private byte[] payload;
         private boolean closed;
 
@@ -2037,7 +2064,8 @@ final class IdsModernSessionCoordinator
                 byte[] payload) {
             this(type, connectionId, service, topic, transportEvent, compatibility,
                     sequence, streamId, command, flags, protobufType, response,
-                    messageUuid, peerResponseIdentifier, payload, null, null, -1L, -1L);
+                    messageUuid, peerResponseIdentifier, payload, null, null, -1L, -1L,
+                    null, null, 0L, null, null, null);
         }
 
         SessionEvent(
@@ -2060,6 +2088,39 @@ final class IdsModernSessionCoordinator
                 String resourceFileName,
                 long resourceTotalBytes,
                 long resourceOffset) {
+            this(type, connectionId, service, topic, transportEvent, compatibility,
+                    sequence, streamId, command, flags, protobufType, response,
+                    messageUuid, peerResponseIdentifier, payload,
+                    resourceSavedName, resourceFileName, resourceTotalBytes, resourceOffset,
+                    null, null, 0L, null, null, null);
+        }
+
+        SessionEvent(
+                EventType type,
+                long connectionId,
+                String service,
+                String topic,
+                IdsServiceConnectorCoordinator.EventType transportEvent,
+                IdsControlChannelSession.Compatibility compatibility,
+                long sequence,
+                int streamId,
+                int command,
+                int flags,
+                int protobufType,
+                boolean response,
+                String messageUuid,
+                String peerResponseIdentifier,
+                byte[] payload,
+                String resourceSavedName,
+                String resourceFileName,
+                long resourceTotalBytes,
+                long resourceOffset,
+                CompanionProtocolProfile previousProfile,
+                CompanionProtocolProfile adaptedProfile,
+                long peerMaxCompatibilityVersion,
+                String peerBuildVersion,
+                String peerProductVersion,
+                UUID peerDeviceUniqueId) {
             this.type = type;
             this.connectionId =
                     connectionId;
@@ -2084,6 +2145,12 @@ final class IdsModernSessionCoordinator
             this.resourceFileName = resourceFileName;
             this.resourceTotalBytes = resourceTotalBytes;
             this.resourceOffset = resourceOffset;
+            this.previousProfile = previousProfile;
+            this.adaptedProfile = adaptedProfile;
+            this.peerMaxCompatibilityVersion = peerMaxCompatibilityVersion;
+            this.peerBuildVersion = peerBuildVersion;
+            this.peerProductVersion = peerProductVersion;
+            this.peerDeviceUniqueId = peerDeviceUniqueId;
             this.payload =
                     payload == null
                             ? new byte[0]
@@ -2142,7 +2209,45 @@ final class IdsModernSessionCoordinator
             return new SessionEvent(type, connectionId, service, topic, transportEvent,
                     compatibility, sequence, streamId, command, flags, protobufType,
                     response, messageUuid, peerResponseIdentifier, payload,
-                    resourceSavedName, resourceFileName, resourceTotalBytes, resourceOffset);
+                    resourceSavedName, resourceFileName, resourceTotalBytes, resourceOffset,
+                    previousProfile, adaptedProfile, peerMaxCompatibilityVersion,
+                    peerBuildVersion, peerProductVersion, peerDeviceUniqueId);
+        }
+
+        static SessionEvent controlProfileMismatch(
+                long connectionId,
+                CompanionProtocolProfile previousProfile,
+                CompanionProtocolProfile adaptedProfile,
+                long peerMaxCompatibilityVersion,
+                String peerBuildVersion,
+                String peerProductVersion,
+                UUID peerDeviceUniqueId) {
+            return new SessionEvent(
+                    EventType.CONTROL_PROFILE_MISMATCH,
+                    connectionId,
+                    IdsIpsecServiceRoute.CONTROL_SERVICE,
+                    null,
+                    null,
+                    IdsControlChannelSession.Compatibility.NO_OVERLAP,
+                    0,
+                    0,
+                    -1,
+                    0,
+                    -1,
+                    false,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    -1L,
+                    -1L,
+                    previousProfile,
+                    adaptedProfile,
+                    peerMaxCompatibilityVersion,
+                    peerBuildVersion,
+                    peerProductVersion,
+                    peerDeviceUniqueId);
         }
 
         static SessionEvent resourceReceived(

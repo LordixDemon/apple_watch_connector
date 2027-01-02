@@ -383,6 +383,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     command = WifiNetworkSyncCodec.COMMAND;
                 }
                 else if (java.util.Set.of("querySoftwareUpdate", "checkSoftwareUpdate",
+                        "resetSoftwareUpdateCheckpoint",
                         "acceptSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate").contains(method)) {
                     String pair = text(data, "pairId", 36);
                     expectedCommandEpoch = UUID.fromString(text(data, "epoch", 36));
@@ -392,6 +393,7 @@ public final class CompanionBridgeService extends Service implements BridgeIpcDi
                     command = switch (method) {
                         case "querySoftwareUpdate" -> SoftwareUpdateSession.QUERY_COMMAND;
                         case "checkSoftwareUpdate" -> SoftwareUpdateSession.SCAN_COMMAND;
+                        case "resetSoftwareUpdateCheckpoint" -> SoftwareUpdateSession.RESET_CHECKPOINT_COMMAND;
                         case "acceptSoftwareUpdateTerms" -> {
                             String build = text(data, "build", 32);
                             if (!SoftwareUpdateSession.validBuild(build)) throw new IllegalArgumentException("Invalid build");

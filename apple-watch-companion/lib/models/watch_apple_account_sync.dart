@@ -140,10 +140,13 @@ final class WatchAccountsInfoSnapshot {
   }
 
   WatchAccountEntry? get mediaAccount {
+    WatchAccountEntry? fallback;
     for (final entry in accounts) {
-      if (entry.isITunesStore) return entry;
+      if (!entry.isITunesStore) continue;
+      if (entry.authenticated || entry.altDsidPresent) return entry;
+      fallback ??= entry;
     }
-    return null;
+    return fallback;
   }
 
   WatchAccountsInfoSnapshot asOfflineReadOnly() => WatchAccountsInfoSnapshot(

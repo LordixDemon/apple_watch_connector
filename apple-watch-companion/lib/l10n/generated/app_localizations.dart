@@ -9664,6 +9664,66 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'100% offline city search using bundled GeoNames data (CC BY 4.0). Searches stay on this device.'**
   String get weatherCityDataSource;
+
+  /// No description provided for @updateErrorWithDomain.
+  ///
+  /// In en, this message translates to:
+  /// **'{domain} (error {code})'**
+  String updateErrorWithDomain(String domain, String code);
+
+  /// No description provided for @updateErrorCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Update error {code}'**
+  String updateErrorCode(String code);
+
+  /// No description provided for @updateErrorHintCatalogDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Apple Watch could not download Apple’s update catalog. Connect your Apple Watch to Wi-Fi, verify internet access, and check again.'**
+  String get updateErrorHintCatalogDownload;
+
+  /// No description provided for @updateErrorHintCompanionVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'This watchOS update requires a newer companion compatibility version before it can be installed. Update the companion bridge app and try again.'**
+  String get updateErrorHintCompanionVersion;
+
+  /// No description provided for @updateErrorHintMobileAssetNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'The update download was interrupted or timed out. Connect your Apple Watch to a stable Wi-Fi network, keep it on its charger, and try again.'**
+  String get updateErrorHintMobileAssetNetwork;
+
+  /// No description provided for @updateRebootingStatus.
+  ///
+  /// In en, this message translates to:
+  /// **'Watch is restarting to finish installing watchOS {version} — keep Watch on charger and nearby.'**
+  String updateRebootingStatus(String version);
+
+  /// No description provided for @updateResetCheckpoint.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear & Re-check Update'**
+  String get updateResetCheckpoint;
+
+  /// No description provided for @updateResetCheckpointTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear Pending Update State?'**
+  String get updateResetCheckpointTitle;
+
+  /// No description provided for @updateResetCheckpointConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Only continue if the update did not start on your Apple Watch. Do not tap this if your Watch is currently showing the Apple logo or an installation progress ring.'**
+  String get updateResetCheckpointConfirm;
+
+  /// No description provided for @updateChecklist.
+  ///
+  /// In en, this message translates to:
+  /// **'Before updating: place your Apple Watch on its charger with at least 50% battery, connect your Watch to Wi-Fi for faster download, and unlock your Watch if prompted.'**
+  String get updateChecklist;
 }
 
 class _AppLocalizationsDelegate

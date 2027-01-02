@@ -32,6 +32,10 @@ final class IdsDeviceInfoExchange implements AutoCloseable {
     private boolean localInfoDelivered;
     private boolean closed;
     private CompanionProtocolProfile profile = CompanionProtocolProfile.IOS_26_6;
+    boolean canUpdateProfile() {
+        return !closed && !started && peerRequests.isEmpty();
+    }
+
     void useProfile(CompanionProtocolProfile selected) {
         requireOpen();
         if (selected == null || started || !peerRequests.isEmpty()) throw new IllegalStateException("IDS device-info profile is frozen");

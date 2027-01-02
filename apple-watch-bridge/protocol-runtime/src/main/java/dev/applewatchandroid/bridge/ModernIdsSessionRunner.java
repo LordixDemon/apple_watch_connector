@@ -139,6 +139,7 @@ final class ModernIdsSessionRunner {
 
     void cleanup() {
         clearPendingHealthRegistryObservation();
+        outputProcessor.clearTermsFetchCooldown();
         callRelay.reset();
         initialWifiSync.close();
         findMyPhone.reset(null);
@@ -309,6 +310,7 @@ final class ModernIdsSessionRunner {
             softwareUpdate = null;
         }
         if (closingUpdate != null) closingUpdate.close();
+        outputProcessor.clearTermsFetchCooldown();
         healthPeerIdentityPublished = false;
         clearPendingHealthRegistryObservation();
         appConduitCatalog = null;

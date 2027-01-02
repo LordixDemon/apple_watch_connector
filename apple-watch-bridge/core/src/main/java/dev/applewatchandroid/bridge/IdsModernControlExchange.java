@@ -471,6 +471,24 @@ final class IdsModernControlExchange {
             throw new IllegalArgumentException(
                     "IDS control service arrived on the wrong route");
         }
+        if (coord.isLegacyS3ControlOnClassC()
+                && event.route.networkRelayDataClass == IdsIpsecServiceRoute.NETWORK_RELAY_CLASS_D
+                && (coord.control == null || !coord.control.remoteHelloReceived())) {
+            if (coord.controlConnectionId != 0 && coord.controlConnectionId != event.connectionId) {
+                try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                             coord.transport.abortConnection(coord.controlConnectionId)) {
+                    IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+                }
+                coord.controlConnectionId = 0;
+                coord.controlOpenRequested = false;
+            }
+            coord.clearLegacyS3ClassCControlOverride();
+            if (IdsModernSessionCoordinator.diagnosticLogger != null) {
+                IdsModernSessionCoordinator.diagnosticLogger.accept(
+                        "IDS: Watch opened Class-D control despite stored watchOS 6-8 build "
+                                + "(likely post-OTA upgrade); switching to Class-D control.");
+            }
+        }
         if (coord.control != null) {
             if (coord.controlConnectionId
                     == event.connectionId) {
@@ -563,6 +581,31 @@ final class IdsModernControlExchange {
                     if (compatibility
                             == IdsControlChannelSession
                             .Compatibility.NO_OVERLAP) {
+                        IdsControlChannelSession.RemoteHello peer = coord.control.remoteHello();
+                        CompanionProtocolProfile adapted = CompanionProtocolProfile.forPeerRangeOrNull(
+                                peer.minCompatibilityVersion, peer.maxCompatibilityVersion);
+                        if (adapted != null && adapted != coord.profile && !coord.profileAdaptationAttempted) {
+                            coord.profileAdaptationAttempted = true;
+                            long staleId = coord.controlConnectionId;
+                            CompanionProtocolProfile previous = coord.profile;
+                            output.events.add(
+                                    IdsModernSessionCoordinator.SessionEvent.controlProfileMismatch(
+                                            staleId,
+                                            previous,
+                                            adapted,
+                                            peer.maxCompatibilityVersion,
+                                            peer.productBuildVersion,
+                                            peer.productVersion,
+                                            peer.deviceUniqueId));
+                            try (IdsServiceConnectorCoordinator.PacketBatch aborted =
+                                         coord.transport.abortConnection(staleId)) {
+                                IdsModernSessionCoordinator.addPackets(output, aborted.packets());
+                            }
+                            coord.resetControlState();
+                            coord.adoptProfileAfterControlReset(adapted);
+                            coord.controlExchange.reopenControlService(output);
+                            break;
+                        }
                         throw new IllegalArgumentException(
                                 "Peer IDS Hello has no compatible version");
                     }

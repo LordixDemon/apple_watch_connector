@@ -5346,4 +5346,46 @@ class AppLocalizationsRu extends AppLocalizations {
   @override
   String get weatherCityDataSource =>
       'Полностью офлайн-поиск по встроенному каталогу GeoNames (CC BY 4.0). Поисковые запросы не покидают устройство.';
+
+  @override
+  String updateErrorWithDomain(String domain, String code) {
+    return '$domain (ошибка $code)';
+  }
+
+  @override
+  String updateErrorCode(String code) {
+    return 'Ошибка обновления $code';
+  }
+
+  @override
+  String get updateErrorHintCatalogDownload =>
+      'Apple Watch не удалось загрузить каталог обновлений Apple. Подключите Apple Watch к Wi-Fi, проверьте доступ к интернету и повторите проверку.';
+
+  @override
+  String get updateErrorHintCompanionVersion =>
+      'Для установки этого обновления watchOS требуется более новая версия совместимости компаньона. Обновите приложение Bridge и повторите попытку.';
+
+  @override
+  String get updateErrorHintMobileAssetNetwork =>
+      'Загрузка обновления прервалась или истекло время ожидания. Подключите Apple Watch к стабильной сети Wi-Fi, оставьте их на зарядке и повторите попытку.';
+
+  @override
+  String updateRebootingStatus(String version) {
+    return 'Часы перезагружаются для завершения установки watchOS $version — держите их на зарядке и рядом.';
+  }
+
+  @override
+  String get updateResetCheckpoint => 'Сбросить и проверить снова';
+
+  @override
+  String get updateResetCheckpointTitle =>
+      'Сбросить незавершённый статус установки?';
+
+  @override
+  String get updateResetCheckpointConfirm =>
+      'Продолжайте, только если установка на Apple Watch не началась. Не нажимайте, если на экране часов сейчас отображается логотип Apple или кольцо прогресса установки.';
+
+  @override
+  String get updateChecklist =>
+      'Перед обновлением: положите Apple Watch на зарядку с зарядом не менее 50%, подключите часы к Wi-Fi для более быстрой загрузки и разблокируйте их при запросе.';
 }

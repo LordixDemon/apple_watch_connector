@@ -420,6 +420,9 @@ final class WatchAccountSession implements AutoCloseable {
     synchronized WatchAccountsInfoCodec.Snapshot snapshot() {
         List<WatchAccountsInfoCodec.AccountSummary> summaries = new ArrayList<>(accounts.size());
         for (WatchAccountsInfoCodec.AccountRecord record : accounts) {
+            if (record.isLocalITunesStorePlaceholder()) {
+                continue;
+            }
             summaries.add(record.toSummary());
         }
         boolean hasDevice = !destroyed && watchDevice != null && !watchDevice.isDestroyed();

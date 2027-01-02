@@ -5079,4 +5079,45 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get weatherCityDataSource =>
       '100% 离线城市搜索，使用内置 GeoNames 数据（CC BY 4.0）。搜索仅在本机执行。';
+
+  @override
+  String updateErrorWithDomain(String domain, String code) {
+    return '$domain（错误 $code）';
+  }
+
+  @override
+  String updateErrorCode(String code) {
+    return '更新错误 $code';
+  }
+
+  @override
+  String get updateErrorHintCatalogDownload =>
+      'Apple Watch 无法下载 Apple 更新目录。请将 Apple Watch 连接到 Wi-Fi，确认网络畅通后再重新检查。';
+
+  @override
+  String get updateErrorHintCompanionVersion =>
+      '安装此 watchOS 更新需要更新版本的伴侣兼容性支持。请更新伴侣 Bridge 应用后重试。';
+
+  @override
+  String get updateErrorHintMobileAssetNetwork =>
+      '更新下载中断或超时。请将 Apple Watch 连接到稳定的 Wi-Fi 网络并保持充电状态，然后重试。';
+
+  @override
+  String updateRebootingStatus(String version) {
+    return '手表正在重启以完成 watchOS $version 安装 — 请将手表放在充电器上并保持在附近。';
+  }
+
+  @override
+  String get updateResetCheckpoint => '清除并重新检查更新';
+
+  @override
+  String get updateResetCheckpointTitle => '清除待确认的更新状态？';
+
+  @override
+  String get updateResetCheckpointConfirm =>
+      '仅在 Apple Watch 未开始安装时继续。如果手表屏幕当前正在显示 Apple 标志或安装进度环，请勿点击。';
+
+  @override
+  String get updateChecklist =>
+      '更新前请确保：将 Apple Watch 放在充电器上且电量至少为 50%，将手表连接至 Wi-Fi 以加快下载速度，并在提示时解锁手表。';
 }

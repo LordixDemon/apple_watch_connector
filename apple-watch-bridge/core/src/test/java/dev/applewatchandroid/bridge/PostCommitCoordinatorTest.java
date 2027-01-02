@@ -907,7 +907,7 @@ public final class PostCommitCoordinatorTest {
 
     @Test
         public void runtimeVersionFailsClosed() {
-            for (int unsupported : new int[]{0, 12, 23, 28}) {
+            for (int unsupported : new int[]{0, 12, 28}) {
                 AppleWatchPostCommitCoordinator coordinator =
                         new AppleWatchPostCommitCoordinator();
                 assertThrows(
@@ -918,6 +918,26 @@ public final class PostCommitCoordinatorTest {
                                         .IS_PAIRED_COMMITTED,
                                 false,
                                 unsupported));
+            }
+            AppleWatchPostCommitCoordinator v23 = new AppleWatchPostCommitCoordinator();
+            List<AppleWatchPostCommitCoordinator.Action> actions23 = v23.begin(
+                    GENERATION,
+                    PairingSessionRecord.DurableState.IS_PAIRED_COMMITTED,
+                    false,
+                    23);
+            AppleWatchPostCommitCoordinator.Action normal23 = find(
+                    actions23,
+                    AppleWatchPostCommitCoordinator.ActionType.SEND_PAIRING_MODE_NORMAL);
+            assertNotNull(normal23);
+            assertEquals(Integer.valueOf(23), normal23.runtimeWatchPairingVersion);
+            NanoRegistryClassDCodec.PairingModeRequest ios186 =
+                    normal23.pairingModeNormalMessage(CompanionProtocolProfile.IOS_18_6);
+            try {
+                assertEquals(Integer.valueOf(23), ios186.phonePairingProtocolVersionMin);
+                assertEquals(Integer.valueOf(24), ios186.phonePairingProtocolVersionMax);
+                assertEquals(Integer.valueOf(23), ios186.watchPairingProtocolVersion);
+            } finally {
+                ios186.destroy();
             }
         }
 

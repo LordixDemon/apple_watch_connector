@@ -277,6 +277,11 @@ final class ModernIdsAppServiceBridge {
                     if (msg.request != null && !msg.request.epoch().equals(runner.clockFaceObservationEpoch))
                         throw new IllegalArgumentException("Update session changed");
                     String updateCommand = new String(msg.payload, java.nio.charset.StandardCharsets.US_ASCII);
+                    if (SoftwareUpdateSession.QUERY_COMMAND.equals(updateCommand)
+                            || SoftwareUpdateSession.SCAN_COMMAND.equals(updateCommand)
+                            || SoftwareUpdateSession.RESET_CHECKPOINT_COMMAND.equals(updateCommand)) {
+                        runner.outputProcessor.clearTermsFetchCooldown();
+                    }
                     preparedUpdate = runner.softwareUpdate.prepare(updateCommand, System.currentTimeMillis());
                     outgoingPayload = preparedUpdate;
                 }

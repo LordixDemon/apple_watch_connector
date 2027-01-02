@@ -19,6 +19,13 @@ public final class CompanionProfileTest {
                 assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, CompanionProtocolProfile.forPeerMaximum(version));
                 assertTrue(CompanionProtocolProfile.IOS_LEGACY_S3.accepts(version));
             }
+            assertEquals(CompanionProtocolProfile.IOS_18_6, CompanionProtocolProfile.forPeerMaximum(23));
+            assertTrue(CompanionProtocolProfile.IOS_18_6.accepts(23));
+            assertTrue(CompanionProtocolProfile.IOS_18_6.accepts(24));
+            assertFalse(CompanionProtocolProfile.IOS_18_6.accepts(22));
+            assertFalse(CompanionProtocolProfile.IOS_18_6.accepts(25));
+            assertFalse(CompanionProtocolProfile.IOS_18_6.usesCompatibility21Bulletins());
+            assertTrue(CompanionProtocolProfile.IOS_18_6.supportsDirectMsgInfo());
             assertEquals(CompanionProtocolProfile.IOS_26_2, CompanionProtocolProfile.forPeerMaximum(24));
             assertTrue(CompanionProtocolProfile.IOS_26_2.accepts(24));
             assertTrue(CompanionProtocolProfile.IOS_26_2.accepts(25));
@@ -30,7 +37,6 @@ public final class CompanionProfileTest {
             assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerMaximum(27));
             assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(0));
             assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(12));
-            assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(23));
             assertThrows(IllegalArgumentException.class, () -> CompanionProtocolProfile.forPeerMaximum(28));
         }
 
@@ -71,6 +77,56 @@ public final class CompanionProfileTest {
                 assertEquals(17, s3Hello.minCompatibilityVersion);
                 assertEquals(26, s3Hello.maxCompatibilityVersion);
             } finally { s3Hello.destroy(); }
+        }
+
+    @Test public void verified18_6HelloCapabilitiesAndPeerRangeResolution() {
+            UUID instance = UUID.randomUUID(), device = UUID.randomUUID();
+            var profile = CompanionProtocolProfile.IOS_18_6;
+            assertEquals("18.6", profile.version);
+            assertEquals("22G86", profile.build);
+            assertEquals(23, profile.minimum);
+            assertEquals(24, profile.maximum);
+            assertEquals(20, profile.serviceMinimum);
+            var indirectHello = profile.hello(instance, device, false);
+            try {
+                assertEquals("5", indirectHello.controlChannelVersion);
+                assertEquals(24, indirectHello.pairingProtocolVersion);
+                assertEquals(23, indirectHello.minCompatibilityVersion);
+                assertEquals(24, indirectHello.maxCompatibilityVersion);
+                assertEquals(0x2ffL, indirectHello.capabilityFlags);
+                assertEquals(20, indirectHello.serviceMinCompatibilityVersion);
+                assertEquals("18.6", indirectHello.productVersion);
+                assertEquals("22G86", indirectHello.productBuildVersion);
+            } finally { indirectHello.destroy(); }
+            var directHello = profile.hello(instance, device, true);
+            try {
+                assertEquals(0xaffL, directHello.capabilityFlags);
+            } finally { directHello.destroy(); }
+            assertEquals(345, profile.capabilities().length);
+            assertArrayEquals(PhoneCapabilityUuids26_6.VALUES, profile.capabilities());
+            assertEquals("18.6", profile.idsPrivateDeviceData(device.toString()).get("pv"));
+            assertEquals("22G86", profile.idsPrivateDeviceData(device.toString()).get("pb"));
+
+            assertTrue(profile.acceptsRange(23, 23));
+            assertTrue(profile.acceptsRange(22, 23));
+            assertTrue(profile.acceptsRange(24, 25));
+            assertFalse(profile.acceptsRange(25, 26));
+            assertFalse(profile.acceptsRange(0, 24));
+            assertFalse(profile.acceptsRange(24, 23));
+
+            assertEquals(CompanionProtocolProfile.IOS_18_6, CompanionProtocolProfile.forPeerRangeOrNull(23, 23));
+            assertEquals(CompanionProtocolProfile.IOS_26_2, CompanionProtocolProfile.forPeerRangeOrNull(24, 24));
+            assertEquals(CompanionProtocolProfile.IOS_26_6, CompanionProtocolProfile.forPeerRangeOrNull(25, 25));
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerRangeOrNull(26, 27));
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerRangeOrNull(27, 27));
+            assertEquals(CompanionProtocolProfile.IOS_27_0_1, CompanionProtocolProfile.forPeerRangeOrNull(25, 28));
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3, CompanionProtocolProfile.forPeerRangeOrNull(17, 22));
+            assertEquals(CompanionProtocolProfile.IOS_LEGACY_S3_PRE_8, CompanionProtocolProfile.forPeerRangeOrNull(13, 16));
+            assertNull(CompanionProtocolProfile.forPeerRangeOrNull(0, 0));
+            assertNull(CompanionProtocolProfile.forPeerRangeOrNull(-1, 25));
+            assertNull(CompanionProtocolProfile.forPeerRangeOrNull(26, 25));
+            assertNull(CompanionProtocolProfile.forPeerRangeOrNull(12, 12));
+            assertNull(CompanionProtocolProfile.forPeerRangeOrNull(28, 29));
         }
 
     @Test public void verified26_2HelloAndDeviceInfoDescribeTheSameReferenceBuild() {

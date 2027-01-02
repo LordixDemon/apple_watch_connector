@@ -1,6 +1,7 @@
 package dev.applewatchandroid.bridge;
 
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -37,6 +38,11 @@ final class WatchAccountsInfoCodec {
     static final int MAX_ERROR_CODE_LEN = 64;
     static final int MAX_DEVICE_TEXT_BYTES = 1024;
     static final int MAX_DEVICE_NON_PII_LEN = 64;
+
+    private static final byte[] LOCAL_ITUNES_USERNAME_ASCII =
+            "local".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] LEGACY_LOCAL_ITUNES_ID_ASCII =
+            "ituneslocal-421a04ea-479a-4e46-b49d-556f7144518d".getBytes(StandardCharsets.US_ASCII);
 
     private static final Set<String> SNAPSHOT_KEYS = Set.of(
             "version",
@@ -348,6 +354,49 @@ final class WatchAccountsInfoCodec {
         byte[] dsidUtf8() { return copyIfAlive(dsidUtf8); }
         byte[] altDsidUtf8() { return copyIfAlive(altDsidUtf8); }
         boolean isDestroyed() { return destroyed; }
+
+        /**
+         * Returns {@code true} iff this record is Apple's built-in unauthenticated watchOS
+         * {@code com.apple.account.iTunesStore} {@code "local"} placeholder account.
+         *
+         * <p>Intentionally permits {@code dsidUtf8} to be present or absent because live
+         * watchOS 10.1.1 emits the placeholder with {@code hasDsid=true, hasAltDsid=false,
+         * authenticated=false}. Uses constant-time comparison on wiped ASCII-lowercase
+         * scratch arrays with zero {@code String} allocations on PII bytes.</p>
+         */
+        boolean isLocalITunesStorePlaceholder() {
+            if (destroyed
+                    || !WatchAccountSyncCodec.ACCOUNT_TYPE_ITUNES_STORE.equals(type)
+                    || authenticated
+                    || primaryAccount
+                    || managed
+                    || (altDsidUtf8 != null && altDsidUtf8.length > 0)) {
+                return false;
+            }
+            if (constantTimeAsciiEqualsLowercase(usernameUtf8, LOCAL_ITUNES_USERNAME_ASCII)) {
+                return true;
+            }
+            return constantTimeAsciiEqualsLowercase(identifierUtf8, LEGACY_LOCAL_ITUNES_ID_ASCII)
+                    && (usernameUtf8 == null
+                            || usernameUtf8.length == 0
+                            || constantTimeAsciiEqualsLowercase(usernameUtf8, LOCAL_ITUNES_USERNAME_ASCII));
+        }
+
+        private static boolean constantTimeAsciiEqualsLowercase(byte[] raw, byte[] expectedLowercase) {
+            if (raw == null || raw.length == 0) {
+                return false;
+            }
+            byte[] lower = new byte[raw.length];
+            try {
+                for (int i = 0; i < raw.length; i++) {
+                    int b = raw[i] & 0xff;
+                    lower[i] = (byte) ((b >= 'A' && b <= 'Z') ? (b + ('a' - 'A')) : b);
+                }
+                return MessageDigest.isEqual(lower, expectedLowercase);
+            } finally {
+                BridgeCodecSupport.wipe(lower);
+            }
+        }
 
         AccountSummary toSummary() {
             return new AccountSummary(

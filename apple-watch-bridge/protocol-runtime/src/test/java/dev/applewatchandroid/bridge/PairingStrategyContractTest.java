@@ -693,7 +693,15 @@ public final class PairingStrategyContractTest {
             assertTrue(afterReady.contains("WATCH_UPDATE_V1:"));
             assertTrue(afterReady.contains("\"installedBuild\":\"16U569\""));
 
-            // Initial UPDATE_QUERY must be queued and prepared as SoftwareUpdate DataMessage
+            // Initial UPDATE_ADD_CLIENT must be queued immediately before UPDATE_QUERY
+            try (dev.applewatchandroid.bridge.strategy.UiPromptPort.OperationalAppEnvelope addClientEnv =
+                         port.pollOperationalOutboundMessage()) {
+                assertNotNull("Initial UPDATE_ADD_CLIENT must be polled first", addClientEnv);
+                assertTrue(addClientEnv.isDataMessage());
+                assertFalse(addClientEnv.expectsPeerResponse());
+                assertEquals(SoftwareUpdateCodec.TOPIC, addClientEnv.topic());
+                assertEquals("AddClient", SoftwareUpdateCodec.message(addClientEnv.copyPayload()).get("MessageType"));
+            }
             String queryUuid;
             try (dev.applewatchandroid.bridge.strategy.UiPromptPort.OperationalAppEnvelope env =
                          port.pollOperationalOutboundMessage()) {
@@ -823,10 +831,18 @@ public final class PairingStrategyContractTest {
             }
             assertNotNull("Epoch must be decoded from BRIDGE_HEALTH_PEER_V1", epoch);
 
-            // 1. Poll initial UPDATE_QUERY and NsurlSessionProxy StartedUp (no unsolicited AddClient over IDS)
+            // 1. Poll initial UPDATE_ADD_CLIENT, UPDATE_QUERY, and NsurlSessionProxy StartedUp
+            try (var addClientEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull("Operational ready must enqueue AddClient before QueryManagerState", addClientEnv);
+                assertEquals(SoftwareUpdateCodec.TOPIC, addClientEnv.topic());
+                assertTrue(addClientEnv.isDataMessage());
+                assertFalse(addClientEnv.expectsPeerResponse());
+                assertEquals("AddClient", SoftwareUpdateCodec.message(addClientEnv.copyPayload()).get("MessageType"));
+            }
             try (var queryEnv = port.pollOperationalOutboundMessage()) {
                 assertNotNull(queryEnv);
                 assertEquals(SoftwareUpdateCodec.TOPIC, queryEnv.topic());
+                assertTrue(queryEnv.isDataMessage());
                 assertTrue(queryEnv.expectsPeerResponse());
                 assertEquals("QueryManagerState", SoftwareUpdateCodec.message(queryEnv.copyPayload()).get("MessageType"));
             }
@@ -842,7 +858,7 @@ public final class PairingStrategyContractTest {
                         startedUpEnv.protectionClass());
                 assertEquals(200, startedUpEnv.idsPriority());
             }
-            assertNull("Must not queue unsolicited AddClient over legacy IDS",
+            assertNull("No extra operational startup messages expected",
                     port.pollOperationalOutboundMessage());
 
             // 2. Queue UPDATE_SCAN, verify TX log, deliver AppAck, deliver correlated empty scan reply
@@ -1124,10 +1140,17 @@ public final class PairingStrategyContractTest {
             dev.applewatchandroid.bridge.strategy.UiPromptPort port = HalHciTransportAdapter.uiPromptPort(session);
             assertTrue(port.publishOperationalIdsReady(activated, "Watch3,4", "5.3", "16U569", null));
 
-            // 1. Drain initial UPDATE_QUERY and verify StartedUp (10000) is emitted
+            // 1. Drain initial UPDATE_ADD_CLIENT and UPDATE_QUERY and verify StartedUp (10000) is emitted
+            try (var addClientEnv = port.pollOperationalOutboundMessage()) {
+                assertNotNull(addClientEnv);
+                assertEquals(SoftwareUpdateCodec.TOPIC, addClientEnv.topic());
+                assertFalse(addClientEnv.expectsPeerResponse());
+                assertEquals("AddClient", SoftwareUpdateCodec.message(addClientEnv.copyPayload()).get("MessageType"));
+            }
             try (var queryEnv = port.pollOperationalOutboundMessage()) {
                 assertNotNull(queryEnv);
                 assertEquals(SoftwareUpdateCodec.TOPIC, queryEnv.topic());
+                assertTrue(queryEnv.expectsPeerResponse());
             }
             String localLaunchUuid;
             try (var startedUpEnv = port.pollOperationalOutboundMessage()) {

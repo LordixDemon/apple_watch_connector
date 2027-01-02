@@ -15,6 +15,7 @@ import 'package:apple_watch_companion/screens/my_watch/about_device_screen.dart'
 import 'package:apple_watch_companion/screens/my_watch/software_update_screen.dart';
 import 'package:apple_watch_companion/screens/my_watch/storage_screen.dart';
 import 'package:apple_watch_companion/services/bridge_observation.dart';
+import 'package:apple_watch_companion/services/rust/rust_bridge_transport.dart';
 import 'package:apple_watch_companion/services/settings_storage.dart';
 import 'package:apple_watch_companion/services/watch_bridge_service.dart';
 import 'package:apple_watch_companion/widgets/ios_nav_bar.dart';
@@ -22,6 +23,7 @@ import 'package:apple_watch_companion/widgets/liquid_glass/liquid_glass_tab_bar.
 import 'package:apple_watch_companion/widgets/watch_telemetry_panel.dart';
 import '../support/channel_mocks.dart';
 import '../support/fake_bridge_transport.dart';
+import '../support/fake_core_api.dart';
 import '../support/fake_watch_face_api.dart';
 
 class _SnapshotBridge extends WatchBridgeService {
@@ -500,6 +502,241 @@ void main() {
 
         bridge.dispose();
         await transport.close();
+      },
+    );
+
+    test(
+      'errorDomain and errorDiagnostic enforce UTF-8 byte limits, control-char rejection, and equality/hashCode',
+      tags: ['unit'],
+      () {
+        const diag =
+            'Failed to download catalog "https://gdmf.apple.com" C:\\ota ошибка 更新';
+        final validMap = {
+          ..._nativeUpdate(phase: 'FAILED'),
+          'errorCode': 3,
+          'errorDomain': 'SUBError',
+          'errorDiagnostic': diag,
+        };
+        final desktop = SoftwareUpdateState.fromBridge(
+          _updateBridgePayload(validMap),
+        );
+        final android = SoftwareUpdateState.fromBridge({
+          ..._updateBridgePayload(validMap),
+          'softwareUpdate': null,
+          'softwareUpdateJson': jsonEncode(validMap),
+        });
+        expect(desktop.known, isTrue);
+        expect(desktop.errorDomain, 'SUBError');
+        expect(desktop.errorDiagnostic, diag);
+        expect(desktop, equals(android));
+        expect(desktop.hashCode, equals(android.hashCode));
+
+        // Equality & hashCode distinguish errorDomain and errorDiagnostic.
+        final diffDomain = SoftwareUpdateState.fromBridge(
+          _updateBridgePayload({...validMap, 'errorDomain': 'SUBErrorDomain'}),
+        );
+        final diffDiag = SoftwareUpdateState.fromBridge(
+          _updateBridgePayload({...validMap, 'errorDiagnostic': 'other'}),
+        );
+        expect(desktop, isNot(equals(diffDomain)));
+        expect(desktop, isNot(equals(diffDiag)));
+
+        // Exact UTF-8 byte boundaries succeed (128 bytes for errorDomain, 512 bytes for errorDiagnostic).
+        final exactDomain128 = 'Ж' * 64; // 64 * 2 = 128 UTF-8 bytes
+        final exactDiag512 = '${'中' * 170}ab'; // 170 * 3 + 2 = 512 UTF-8 bytes
+        expect(utf8.encode(exactDomain128).length, 128);
+        expect(utf8.encode(exactDiag512).length, 512);
+        final boundary = SoftwareUpdateState.fromBridge(
+          _updateBridgePayload({
+            ...validMap,
+            'errorDomain': exactDomain128,
+            'errorDiagnostic': exactDiag512,
+          }),
+        );
+        expect(boundary.known, isTrue);
+        expect(boundary.errorDomain, exactDomain128);
+        expect(boundary.errorDiagnostic, exactDiag512);
+
+        // Over-limit UTF-8 bytes, empty strings, wrong types, C0/C1 controls fail closed.
+        for (final bad in [
+          {...validMap, 'errorDomain': ''},
+          {...validMap, 'errorDiagnostic': ''},
+          {...validMap, 'errorDomain': 42},
+          {...validMap, 'errorDiagnostic': true},
+          {...validMap, 'errorDomain': '${'Ж' * 64}a'}, // 129 UTF-8 bytes
+          {...validMap, 'errorDiagnostic': '中' * 171}, // 513 UTF-8 bytes (171 chars)
+          {...validMap, 'errorDomain': 'SUBError\n'},
+          {...validMap, 'errorDomain': 'SUBError\u0085'},
+          {...validMap, 'errorDiagnostic': 'bad\x00diag'},
+          {...validMap, 'errorDiagnostic': 'bad\x7fdiag'},
+          {...validMap, 'errorDiagnostic': 'bad\u0085diag'},
+          {...validMap, 'errorDiagnostic': 'bad\u009fdiag'},
+        ]) {
+          final parsed = SoftwareUpdateState.fromBridge(
+            _updateBridgePayload(bad),
+          );
+          expect(parsed.known, isFalse, reason: 'should reject $bad');
+          expect(parsed.errorDomain, isNull);
+          expect(parsed.errorDiagnostic, isNull);
+        }
+      },
+    );
+
+    test(
+      'resetSoftwareUpdateCheckpoint maps to softwareUpdates, gates installAttempted and active phases, and forwards via RustBridgeTransport',
+      tags: ['unit'],
+      () async {
+        expect(
+          WatchFeatures.featureForCommand('resetSoftwareUpdateCheckpoint'),
+          'softwareUpdates',
+        );
+        expect(
+          WatchFeatures.fromMap({'softwareUpdates': true})
+              .supportsCommand('resetSoftwareUpdateCheckpoint'),
+          isTrue,
+        );
+        expect(
+          WatchFeatures.fromMap({'softwareUpdates': false})
+              .supportsCommand('resetSoftwareUpdateCheckpoint'),
+          isFalse,
+        );
+
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async => {'status': 'QUEUED'},
+        );
+        final bridge = WatchBridgeService(transport: transport);
+
+        // Rejected when installAttempted is false.
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'PREPARED'),
+            'installAttempted': false,
+          }),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          await bridge.updateSoftware(
+            'resetSoftwareUpdateCheckpoint',
+            bridge.softwareUpdate,
+          ),
+          'REJECTED',
+        );
+        expect(transport.calls, isEmpty);
+
+        // Rejected during active update phases even if installAttempted is true.
+        for (final blockedPhase in const [
+          'DOWNLOADING_PREPARING',
+          'WAITING_PREPARATION',
+          'WAITING_INSTALLATION',
+          'INSTALLING',
+          'VERIFYING_RESTART',
+        ]) {
+          transport.publishConnection(
+            _updateBridgePayload({
+              ..._nativeUpdate(phase: blockedPhase),
+              'installAttempted': true,
+            }),
+          );
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            await bridge.updateSoftware(
+              'resetSoftwareUpdateCheckpoint',
+              bridge.softwareUpdate,
+            ),
+            'REJECTED',
+            reason: 'must reject in $blockedPhase',
+          );
+        }
+        expect(transport.calls, isEmpty);
+
+        // Allowed when installAttempted == true and phase is PREPARED/IDLE/AVAILABLE/FAILED,
+        // and exempt from baseline.targetBuild != softwareUpdate.targetBuild.
+        for (final allowedPhase in const [
+          'PREPARED',
+          'IDLE',
+          'AVAILABLE',
+          'FAILED',
+        ]) {
+          transport.publishConnection(
+            _updateBridgePayload({
+              ..._nativeUpdate(phase: allowedPhase),
+              'installAttempted': true,
+              'targetBuild': '24R366',
+            }),
+          );
+          await Future<void>.delayed(Duration.zero);
+          final baselineDifferentBuild = SoftwareUpdateState(
+            available: true,
+            connected: true,
+            pair: _pair,
+            epoch: _epoch,
+            installAttempted: true,
+            phase: allowedPhase,
+            targetBuild: '24R365',
+          );
+          expect(
+            await bridge.updateSoftware(
+              'resetSoftwareUpdateCheckpoint',
+              baselineDifferentBuild,
+            ),
+            'QUEUED',
+            reason: 'must allow in $allowedPhase',
+          );
+          expect(transport.calls.last.method, 'resetSoftwareUpdateCheckpoint');
+          expect(transport.calls.last.arguments, {
+            'pairId': _pair,
+            'epoch': _epoch,
+          });
+        }
+
+        bridge.dispose();
+        await transport.close();
+
+        // RustBridgeTransport routes resetSoftwareUpdateCheckpoint when connected + feature enabled.
+        final api = FakeCoreApi(
+          initialState: {
+            'apiVersion': 1,
+            'epoch': 1,
+            'phase': 'OPERATIONAL',
+            'adapterState': 'POWERED_ON',
+            'watchReady': true,
+            'pairId': _pair,
+            'transportEpoch': _epoch,
+            'devices': <Map<String, dynamic>>[],
+            'capabilities': {
+              'platform': 'linux',
+              'discovery': true,
+              'pairing': true,
+              'operationalIds': true,
+              'features': {'softwareUpdates': true},
+            },
+          },
+          onCommand: (req) {
+            if (req['method'] == 'resetSoftwareUpdateCheckpoint') {
+              return {'status': 'QUEUED'};
+            }
+            return null;
+          },
+        );
+        final rustTransport = RustBridgeTransport(api, pollInterval: null);
+        final sub = rustTransport.events.listen((_) {});
+        await Future<void>.delayed(Duration.zero);
+        final resp = await rustTransport.invoke(
+          'resetSoftwareUpdateCheckpoint',
+          {'pairId': _pair, 'epoch': _epoch},
+        );
+        expect(resp['status'], 'QUEUED');
+        expect(
+          api.commands.any(
+            (c) =>
+                c['method'] == 'resetSoftwareUpdateCheckpoint' &&
+                c['pairId'] == _pair &&
+                c['epoch'] == _epoch,
+          ),
+          isTrue,
+        );
+        await sub.cancel();
+        rustTransport.dispose();
       },
     );
   });
@@ -1125,6 +1362,504 @@ void main() {
         provider.dispose();
         bridge.dispose();
         await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen renders human-readable SUBError 3/34, MobileAssetError guidance, diagnostic, and pre-update checklist',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async => {'status': 'QUEUED'},
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        // SUBError 3 + errorDiagnostic.
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'FAILED'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+            'errorCode': 3,
+            'errorDomain': 'SUBError',
+            'errorDiagnostic':
+                'Failed to download SU asset catalog [underlying: NSURLErrorDomain:-1200]',
+          }),
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('SUBError (error 3)'), findsOneWidget);
+        expect(find.text('3'), findsNothing);
+        expect(
+          find.textContaining('Failed to download SU asset catalog'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Connect your Apple Watch to Wi-Fi'),
+          findsOneWidget,
+        );
+
+        // SUBError 34 -> companion compatibility guidance.
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'FAILED'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+            'errorCode': 34,
+            'errorDomain': 'SUBError',
+            'errorDiagnostic': 'Update requires companion update',
+          }),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('SUBError (error 34)'), findsOneWidget);
+        expect(find.text('Update requires companion update'), findsOneWidget);
+        expect(
+          find.textContaining('newer companion compatibility version'),
+          findsOneWidget,
+        );
+
+        // com.apple.MobileAssetError.Download 53 -> network/timeout guidance.
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'FAILED'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+            'errorCode': 53,
+            'errorDomain': 'com.apple.MobileAssetError.Download',
+            'errorDiagnostic': 'MADownloadTimedOutResource',
+          }),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('com.apple.MobileAssetError.Download (error 53)'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('interrupted or timed out'),
+          findsOneWidget,
+        );
+
+        // AVAILABLE shows pre-update checklist hint; IDLE hides it.
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'AVAILABLE'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+          }),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('place your Apple Watch on its charger'),
+          findsOneWidget,
+        );
+
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'IDLE'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+            'targetVersion': null,
+            'targetBuild': null,
+          }),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('place your Apple Watch on its charger'),
+          findsNothing,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen preserves rebooting banner across disconnect and clears on unpair, pair switch, and post-reboot connect',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async => {'status': 'QUEUED'},
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        void publishInstalling() {
+          transport.publishConnection({
+            ..._updateBridgePayload({
+              ..._nativeUpdate(phase: 'VERIFYING_RESTART'),
+              'observedAt': DateTime.now().millisecondsSinceEpoch,
+            }),
+            'hasPair': true,
+          });
+        }
+
+        publishInstalling();
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        // Watch disconnects mid-reboot (connected=false, softwareUpdate.pair=null, hasPair=true).
+        transport.publishConnection({
+          'bridgeAvailable': true,
+          'hasPair': true,
+          'connected': false,
+          'features': {'softwareUpdates': true},
+        });
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text(
+            'Watch is restarting to finish installing watchOS 27.0.1 — keep Watch on charger and nearby.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('watchOS 27.0.1 (24R365)'), findsOneWidget);
+        expect(
+          find.text('Connect your Apple Watch to check for updates.'),
+          findsNothing,
+        );
+
+        // Unpair (hasPair=false) clears reboot banner.
+        transport.publishConnection({
+          'bridgeAvailable': true,
+          'hasPair': false,
+          'connected': false,
+          'features': {'softwareUpdates': true},
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Connect your Apple Watch to check for updates.'),
+          findsOneWidget,
+        );
+
+        // Re-enter INSTALLING -> disconnect -> switch pairId while disconnected -> clears banner.
+        transport.publishConnection({
+          ..._updateBridgePayload({
+            ..._nativeUpdate(phase: 'INSTALLING'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+          }),
+          'hasPair': true,
+        });
+        await tester.pump();
+        await tester.pump();
+        transport.publishConnection({
+          'bridgeAvailable': true,
+          'hasPair': true,
+          'connected': false,
+          'pairId': _pair,
+          'features': {'softwareUpdates': true},
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.textContaining('Watch is restarting to finish installing'),
+          findsOneWidget,
+        );
+        transport.publishConnection({
+          'bridgeAvailable': true,
+          'hasPair': true,
+          'connected': false,
+          'pairId': '33333333-3333-4333-8333-333333333333',
+          'features': {'softwareUpdates': true},
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Connect your Apple Watch to check for updates.'),
+          findsOneWidget,
+        );
+
+        // Re-enter VERIFYING_RESTART -> post-reboot connect (COMPLETE) -> later disconnect clears banner.
+        publishInstalling();
+        await tester.pump();
+        await tester.pump();
+        transport.publishConnection({
+          ..._updateBridgePayload({
+            ..._nativeUpdate(phase: 'COMPLETE'),
+            'installedVersion': '27.0.1',
+            'installedBuild': '24R365',
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+          }),
+          'hasPair': true,
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.text('The watch has confirmed the installed build.'),
+          findsOneWidget,
+        );
+        transport.publishConnection({
+          'bridgeAvailable': true,
+          'hasPair': true,
+          'connected': false,
+          'pairId': _pair,
+          'features': {'softwareUpdates': true},
+        });
+        await tester.pumpAndSettle();
+        expect(
+          find.text('Connect your Apple Watch to check for updates.'),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen shows unconfirmed-install reset button with confirmation dialog and sends resetSoftwareUpdateCheckpoint',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async => {'status': 'QUEUED'},
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'PREPARED'),
+            'installAttempted': true,
+            'observedAt': DateTime.now().millisecondsSinceEpoch,
+          }),
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Clear & Re-check Update'), findsOneWidget);
+        await tester.ensureVisible(find.text('Clear & Re-check Update'));
+        await tester.tap(find.text('Clear & Re-check Update'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Clear Pending Update State?'), findsOneWidget);
+        expect(
+          find.textContaining('Apple logo or an installation progress ring'),
+          findsOneWidget,
+        );
+
+        // Cancel must not send resetSoftwareUpdateCheckpoint.
+        await tester.tap(find.widgetWithText(CupertinoDialogAction, 'Cancel'));
+        await tester.pumpAndSettle();
+        expect(
+          transport.calls.where(
+            (c) => c.method == 'resetSoftwareUpdateCheckpoint',
+          ),
+          isEmpty,
+        );
+
+        // Confirm sends resetSoftwareUpdateCheckpoint.
+        await tester.tap(find.text('Clear & Re-check Update'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(CupertinoDialogAction, 'Clear & Re-check Update'),
+        );
+        await tester.pumpAndSettle();
+        expect(
+          transport.calls.where(
+            (c) => c.method == 'resetSoftwareUpdateCheckpoint',
+          ),
+          hasLength(1),
+        );
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen auto-refreshes stale AVAILABLE state after reading terms before accepting',
+      tags: ['widget'],
+      (tester) async {
+        late FakeBridgeTransport transport;
+        var autoRespondFresh = true;
+        transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async {
+            if (method == 'readSoftwareUpdateTerms') {
+              return {
+                'status': 'OK',
+                'termsUtf8': Uint8List.fromList(
+                  utf8.encode('Long Apple watchOS Terms'),
+                ),
+              };
+            }
+            if (method == 'querySoftwareUpdate' && autoRespondFresh) {
+              // Simulate Watch replying promptly with a fresh AVAILABLE observation.
+              scheduleMicrotask(() {
+                transport.publishConnection(
+                  _updateBridgePayload({
+                    ..._nativeUpdate(phase: 'AVAILABLE'),
+                    'observedAt': DateTime.now().millisecondsSinceEpoch,
+                    'termsAccepted': false,
+                    'termsAvailable': true,
+                  }),
+                );
+              });
+            }
+            return {'status': 'QUEUED'};
+          },
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        // Start with stale observedAt (>60s old). Disable auto-respond during initState query.
+        autoRespondFresh = false;
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'AVAILABLE'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch - 120000,
+            'termsAccepted': false,
+            'termsAvailable': true,
+          }),
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        autoRespondFresh = true;
+        transport.calls.clear();
+        await tester.tap(find.text('Read Terms and Conditions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Agree'));
+        await tester.pumpAndSettle();
+
+        final methods = transport.calls.map((c) => c.method).toList();
+        final queryIdx = methods.indexOf('querySoftwareUpdate');
+        final acceptIdx = methods.indexOf('acceptSoftwareUpdateTerms');
+        expect(queryIdx, greaterThanOrEqualTo(0));
+        expect(acceptIdx, greaterThan(queryIdx));
+
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump();
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+      },
+    );
+
+    testWidgets(
+      'SoftwareUpdateScreen disposes cleanly during stale terms refresh without pending timers or disposed-provider errors',
+      tags: ['widget'],
+      (tester) async {
+        final transport = FakeBridgeTransport(
+          onInvoke: (method, arguments) async {
+            if (method == 'readSoftwareUpdateTerms') {
+              return {
+                'status': 'OK',
+                'termsUtf8': Uint8List.fromList(
+                  utf8.encode('Long Apple watchOS Terms'),
+                ),
+              };
+            }
+            // Deliberately never publish a fresh snapshot so the screen waits in
+            // _awaitFreshAvailableTermsState on its 5s timer + provider listener.
+            return {'status': 'QUEUED'};
+          },
+        );
+        final bridge = WatchBridgeService(transport: transport);
+        final storage = SettingsStorage(await SharedPreferences.getInstance());
+        final provider = WatchProvider(
+          storage: storage,
+          bridge: bridge,
+          apiService: NoNetworkWatchFaceApi(),
+        );
+
+        transport.publishConnection(
+          _updateBridgePayload({
+            ..._nativeUpdate(phase: 'AVAILABLE'),
+            'observedAt': DateTime.now().millisecondsSinceEpoch - 120000,
+            'termsAccepted': false,
+            'termsAvailable': true,
+          }),
+        );
+
+        await tester.pumpWidget(
+          ChangeNotifierProvider<WatchProvider>.value(
+            value: provider,
+            child: const CupertinoApp(home: SoftwareUpdateScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        transport.calls.clear();
+        await tester.tap(find.text('Read Terms and Conditions'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Agree'));
+        // Allow Navigator.pop -> _readTerms -> _awaitFreshAvailableTermsState to
+        // register its listener, start the 5s timer, and queue querySoftwareUpdate.
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(
+          transport.calls.where((c) => c.method == 'querySoftwareUpdate'),
+          hasLength(1),
+        );
+        expect(
+          transport.calls.where((c) => c.method == 'acceptSoftwareUpdateTerms'),
+          isEmpty,
+        );
+
+        // Immediately unmount SoftwareUpdateScreen AND dispose WatchProvider
+        // without waiting for the 5-second refresh timeout.
+        await tester.pumpWidget(const SizedBox());
+        provider.dispose();
+        bridge.dispose();
+        await transport.close();
+
+        // Pump well past the 5s refresh timeout: must leave ZERO pending timers
+        // and raise ZERO uncaught FlutterError (e.g. removeListener after dispose).
+        await tester.pump(const Duration(seconds: 6));
+        expect(tester.takeException(), isNull);
+        expect(
+          transport.calls.where((c) => c.method == 'acceptSoftwareUpdateTerms'),
+          isEmpty,
+        );
       },
     );
   });

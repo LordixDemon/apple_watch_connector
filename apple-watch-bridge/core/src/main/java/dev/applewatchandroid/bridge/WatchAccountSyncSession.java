@@ -2,6 +2,7 @@ package dev.applewatchandroid.bridge;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -175,8 +176,13 @@ final class WatchAccountSyncSession implements AutoCloseable {
         List<WatchAccountsInfoCodec.AccountRecord> existing =
                 acctSession.copyAccountsByType(req.accountType());
         byte[] matchedIdentifier = null;
+        boolean hasRealExisting = false;
         try {
             for (WatchAccountsInfoCodec.AccountRecord record : existing) {
+                if (record.isLocalITunesStorePlaceholder()) {
+                    continue;
+                }
+                hasRealExisting = true;
                 if (!matchesIdentity(record, req)) {
                     return PushResolution.conflict();
                 }
@@ -189,7 +195,7 @@ final class WatchAccountSyncSession implements AutoCloseable {
                     }
                 }
             }
-            if (!existing.isEmpty()) {
+            if (hasRealExisting) {
                 if (hasBytes(matchedIdentifier)) {
                     return PushResolution.authExisting(matchedIdentifier);
                 }
@@ -228,7 +234,13 @@ final class WatchAccountSyncSession implements AutoCloseable {
         List<WatchAccountsInfoCodec.AccountRecord> existing =
                 acctSession.copyAccountsByType(req.accountType());
         try {
+            List<WatchAccountsInfoCodec.AccountRecord> realExisting = new ArrayList<>(existing.size());
             for (WatchAccountsInfoCodec.AccountRecord record : existing) {
+                if (!record.isLocalITunesStorePlaceholder()) {
+                    realExisting.add(record);
+                }
+            }
+            for (WatchAccountsInfoCodec.AccountRecord record : realExisting) {
                 if (matchesIdentity(record, req)) {
                     byte[] id = record.identifierUtf8();
                     if (hasBytes(id)) {
@@ -237,8 +249,8 @@ final class WatchAccountSyncSession implements AutoCloseable {
                     wipe(id);
                 }
             }
-            if (!hasAnyIdentityKey(req) && existing.size() == 1) {
-                byte[] id = existing.get(0).identifierUtf8();
+            if (!hasAnyIdentityKey(req) && realExisting.size() == 1) {
+                byte[] id = realExisting.get(0).identifierUtf8();
                 if (hasBytes(id)) {
                     return id;
                 }

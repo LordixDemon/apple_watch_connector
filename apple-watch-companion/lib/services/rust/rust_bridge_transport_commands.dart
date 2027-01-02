@@ -190,6 +190,7 @@ extension _RustBridgeTransportCommands on RustBridgeTransport {
     switch (method) {
       case 'querySoftwareUpdate':
       case 'checkSoftwareUpdate':
+      case 'resetSoftwareUpdateCheckpoint':
       case 'downloadSoftwareUpdate':
       case 'installSoftwareUpdate':
       case 'acceptSoftwareUpdateTerms':

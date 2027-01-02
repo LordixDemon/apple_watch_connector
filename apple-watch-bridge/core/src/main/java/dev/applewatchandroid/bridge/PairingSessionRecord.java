@@ -1202,7 +1202,7 @@ public final class PairingSessionRecord {
     }
 
     String peerIdsDeviceId() { requireLive(); return idsDeviceId; }
-    String peerBuildVersion() { requireLive(); return observedPeerBuild == null ? buildVersion : observedPeerBuild; }
+    public String peerBuildVersion() { requireLive(); return observedPeerBuild == null ? buildVersion : observedPeerBuild; }
     Integer observedPeerMaximum() { requireLive(); return observedPeerMaximum; }
 
     PairingSessionRecord withLegacyObservedPeerIdsDeviceId(String authenticatedIdsIdentifier) {

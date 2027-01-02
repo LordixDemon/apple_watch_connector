@@ -3235,3 +3235,103 @@ fn wallet_parser_matches_track_a_bounds_and_pass_count_invariant() {
     s.observe(&format!("DESKTOP_WATCH_WALLET_V1:{valid}"));
     assert_eq!(s.watch_wallet_revision, Some(10));
 }
+
+#[test]
+fn ota_error_domain_and_diagnostic_validate_escaping_utf8_and_control_bounds() {
+    let pair = "11111111-1111-4111-8111-111111111111";
+    let epoch = "22222222-2222-4222-8222-222222222222";
+    let mut state = State {
+        ready: true,
+        verified: true,
+        activated: true,
+        pair_id: Some(pair.into()),
+        ..State::default()
+    };
+    state.observe(&format!("BRIDGE_TRANSPORT_V1:READY:{epoch}"));
+
+    let diag = "Catalog \"https://gdmf.apple.com\" path=C:\\watch\\ota ошибка 更新";
+    let valid_obs = json!({
+        "pairId": pair,
+        "epoch": epoch,
+        "known": true,
+        "phase": "FAILED",
+        "observedAt": 100001,
+        "scanCompleted": true,
+        "installAttempted": false,
+        "installedVersion": "6.0.1",
+        "installedBuild": "17R604",
+        "targetVersion": null,
+        "targetBuild": null,
+        "downloadBytes": null,
+        "requiredSpaceBytes": null,
+        "progress": null,
+        "stalled": false,
+        "termsAccepted": false,
+        "termsAvailable": false,
+        "termsRequests": 0,
+        "errorCode": 3,
+        "errorDomain": "SUBError",
+        "errorDiagnostic": diag
+    });
+    let serialized = serde_json::to_string(&valid_obs).unwrap();
+    assert!(serialized.contains(r#"\"https://gdmf.apple.com\""#));
+    assert!(serialized.contains(r#"C:\\watch\\ota"#));
+    state.observe(&format!("WATCH_UPDATE_V1:{serialized}"));
+
+    let parsed = state.update.as_ref().expect("valid diagnostic accepted");
+    assert!(parsed.valid());
+    assert_eq!(parsed.error_code, Some(3));
+    assert_eq!(parsed.error_domain.as_deref(), Some("SUBError"));
+    assert_eq!(parsed.error_diagnostic.as_deref(), Some(diag));
+
+    // Exact 512 UTF-8 byte boundary (170 * 3 = 510 + "ab" = 512 bytes) succeeds.
+    let exact_512_utf8 = format!("{}ab", "中".repeat(170));
+    assert_eq!(exact_512_utf8.len(), 512);
+    let mut boundary_obs = valid_obs.clone();
+    boundary_obs["observedAt"] = json!(100002);
+    boundary_obs["errorDiagnostic"] = json!(exact_512_utf8);
+    state.observe(&format!("WATCH_UPDATE_V1:{boundary_obs}"));
+    assert_eq!(state.update.as_ref().unwrap().observed_at, 100002);
+    assert_eq!(
+        state.update.as_ref().unwrap().error_diagnostic.as_deref(),
+        Some(exact_512_utf8.as_str())
+    );
+
+    // >512 UTF-8 bytes (171 * 3 = 513 bytes despite only 171 chars) fails Observation::valid().
+    let over_512_utf8 = "中".repeat(171);
+    assert_eq!(over_512_utf8.len(), 513);
+    let mut oversized_obs = valid_obs.clone();
+    oversized_obs["observedAt"] = json!(100003);
+    oversized_obs["errorDiagnostic"] = json!(over_512_utf8);
+    let oversized_parsed: watch_core::update::Observation =
+        serde_json::from_value(oversized_obs.clone()).unwrap();
+    assert!(!oversized_parsed.valid());
+    state.observe(&format!("WATCH_UPDATE_V1:{oversized_obs}"));
+    assert_eq!(state.update.as_ref().unwrap().observed_at, 100002);
+
+    // C1 control char (U+0085 NEL) fails Observation::valid() and is ignored.
+    let mut c1_diag = valid_obs.clone();
+    c1_diag["observedAt"] = json!(100004);
+    c1_diag["errorDiagnostic"] = json!("bad\u{0085}diagnostic");
+    let c1_parsed: watch_core::update::Observation =
+        serde_json::from_value(c1_diag.clone()).unwrap();
+    assert!(!c1_parsed.valid());
+    state.observe(&format!("WATCH_UPDATE_V1:{c1_diag}"));
+    assert_eq!(state.update.as_ref().unwrap().observed_at, 100002);
+
+    // C1 control char in errorDomain and empty strings are also rejected.
+    for (field, bad_val) in [
+        ("errorDomain", "SUBError\u{0085}"),
+        ("errorDomain", ""),
+        ("errorDiagnostic", ""),
+    ] {
+        let mut bad = valid_obs.clone();
+        bad["observedAt"] = json!(100005);
+        bad[field] = json!(bad_val);
+        let parsed_bad: watch_core::update::Observation =
+            serde_json::from_value(bad.clone()).unwrap();
+        assert!(!parsed_bad.valid(), "expected invalid for {field}={bad_val:?}");
+        state.observe(&format!("WATCH_UPDATE_V1:{bad}"));
+        assert_eq!(state.update.as_ref().unwrap().observed_at, 100002);
+    }
+}

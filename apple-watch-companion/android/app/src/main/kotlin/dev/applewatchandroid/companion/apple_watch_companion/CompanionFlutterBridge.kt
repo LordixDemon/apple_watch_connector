@@ -22,7 +22,7 @@ internal object CompanionBridgeContract {
         "getCallHistoryStatus", "setCallHistoryEnabled", "syncCallHistory",
         "getSmsStatus", "setSmsSyncEnabled", "setSmsSendEnabled", "setSmsReceivingNumber", "syncSms",
         "getClockSync", "setClockSync", "refreshClockSync", "clockTimerAction", "clockAlarmAction",
-        "querySoftwareUpdate", "checkSoftwareUpdate", "acceptSoftwareUpdateTerms", "readSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate",
+        "querySoftwareUpdate", "checkSoftwareUpdate", "resetSoftwareUpdateCheckpoint", "acceptSoftwareUpdateTerms", "readSoftwareUpdateTerms", "downloadSoftwareUpdate", "installSoftwareUpdate",
         "getWatchApps", "refreshWatchApps", "uninstallWatchApp", "installSystemWatchApp",
         "getWatchStorage", "refreshWatchStorage", "purgeWatchStorageCache",
         "getWatchAppPreferences", "updateWatchAppPreferences",

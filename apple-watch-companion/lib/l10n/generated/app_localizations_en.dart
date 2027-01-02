@@ -5332,4 +5332,45 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get weatherCityDataSource =>
       '100% offline city search using bundled GeoNames data (CC BY 4.0). Searches stay on this device.';
+
+  @override
+  String updateErrorWithDomain(String domain, String code) {
+    return '$domain (error $code)';
+  }
+
+  @override
+  String updateErrorCode(String code) {
+    return 'Update error $code';
+  }
+
+  @override
+  String get updateErrorHintCatalogDownload =>
+      'Apple Watch could not download Apple’s update catalog. Connect your Apple Watch to Wi-Fi, verify internet access, and check again.';
+
+  @override
+  String get updateErrorHintCompanionVersion =>
+      'This watchOS update requires a newer companion compatibility version before it can be installed. Update the companion bridge app and try again.';
+
+  @override
+  String get updateErrorHintMobileAssetNetwork =>
+      'The update download was interrupted or timed out. Connect your Apple Watch to a stable Wi-Fi network, keep it on its charger, and try again.';
+
+  @override
+  String updateRebootingStatus(String version) {
+    return 'Watch is restarting to finish installing watchOS $version — keep Watch on charger and nearby.';
+  }
+
+  @override
+  String get updateResetCheckpoint => 'Clear & Re-check Update';
+
+  @override
+  String get updateResetCheckpointTitle => 'Clear Pending Update State?';
+
+  @override
+  String get updateResetCheckpointConfirm =>
+      'Only continue if the update did not start on your Apple Watch. Do not tap this if your Watch is currently showing the Apple logo or an installation progress ring.';
+
+  @override
+  String get updateChecklist =>
+      'Before updating: place your Apple Watch on its charger with at least 50% battery, connect your Watch to Wi-Fi for faster download, and unlock your Watch if prompted.';
 }

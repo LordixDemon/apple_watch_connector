@@ -335,11 +335,11 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
             session.idsSession.idsBootstrapBarrierPassed = true;
             session.postCommit.initialPropertiesReceived = true;
 
-            // Unsupported watchPairingVersion from setup advertisement (23): must fail BEFORE commit.
+            // Unsupported watchPairingVersion from setup advertisement (28): must fail BEFORE commit.
             session.activeWatchSetupMetadata =
                     WatchSetupMetadataCodec.decodeExtendedMetadata(
                             WatchSetupMetadataCodec.encodeExtendedMetadata(
-                                    23, 6, 18, false, 0x000b_0602L, null));
+                                    28, 6, 18, false, 0x001c_0000L, null));
 
             assertThrows(
                     IllegalArgumentException.class,
@@ -350,10 +350,10 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
             assertFalse(session.activePairingSessionRecord.isPairedCommitIntentPersisted());
             assertNull(session.postCommit.activePostCommitCoordinator);
 
-            // Unsupported watchPairingVersion from live peer Hello (23, no setup ad): must also fail BEFORE commit.
+            // Unsupported watchPairingVersion from live peer Hello (28, no setup ad): must also fail BEFORE commit.
             session.activeWatchSetupMetadata = null;
-            IdsRuntimeTestPair.injectObservedPeerHello(pair.phoneBridge.ids(), 23, "11.0", "22R349", "Watch6,18");
-            assertEquals(Integer.valueOf(23), pair.phoneBridge.observedPeerMaxPairingVersion());
+            IdsRuntimeTestPair.injectObservedPeerHello(pair.phoneBridge.ids(), 28, "28.0", "25R100", "Watch6,18");
+            assertEquals(Integer.valueOf(28), pair.phoneBridge.observedPeerMaxPairingVersion());
 
             assertThrows(
                     IllegalArgumentException.class,
@@ -411,8 +411,8 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
                     session.activePairingSessionRecord.state());
             assertNull(session.postCommit.activePostCommitCoordinator);
 
-            // Case 2: pairingVersion=0 and unsupported observed Hello (23) -> fails closed before commit.
-            IdsRuntimeTestPair.injectObservedPeerHello(pair.phoneBridge.ids(), 23, "11.0", "22R349", "Watch6,18");
+            // Case 2: pairingVersion=0 and unsupported observed Hello (28) -> fails closed before commit.
+            IdsRuntimeTestPair.injectObservedPeerHello(pair.phoneBridge.ids(), 28, "28.0", "25R100", "Watch6,18");
             assertThrows(
                     IllegalArgumentException.class,
                     () -> session.postCommit.startPostCommitIfAuthorized(0x41));
@@ -428,7 +428,7 @@ public final class WatchOs11ProtocolProfileRuntimeTest {
         runStartPostCommitSuccessCase(zeroVersionMeta, 17, "8.0", "19R346", "Watch5,4");
 
         // Case 4: valid non-zero pairingVersion=24 -> still accepted directly without falling back.
-        runStartPostCommitSuccessCase(validVersion24Meta, 23, "11.0", "22R349", "Watch6,18");
+        runStartPostCommitSuccessCase(validVersion24Meta, 28, "28.0", "25R100", "Watch6,18");
     }
 
     private static void runStartPostCommitSuccessCase(

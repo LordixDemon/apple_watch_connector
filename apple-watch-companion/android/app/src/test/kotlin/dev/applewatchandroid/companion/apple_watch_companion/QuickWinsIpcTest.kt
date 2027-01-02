@@ -34,6 +34,7 @@ class QuickWinsIpcTest {
     @Test
     fun companionBridgeContractExposesQuickWinsMethodsAndArgKeys() {
         for (method in listOf(
+            "resetSoftwareUpdateCheckpoint",
             "acceptSoftwareUpdateTerms",
             "readSoftwareUpdateTerms",
             "rebootWatch",

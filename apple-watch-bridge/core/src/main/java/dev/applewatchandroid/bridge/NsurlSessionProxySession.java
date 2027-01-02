@@ -181,6 +181,9 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     /** Shared production OkHttp client configured with public-IP DNS pinning and manual redirects. */
     private static volatile OkHttpClient sharedProductionClient;
 
+    /** Shared production OkHttp client configured with Apple Root CAs for allowlisted Apple HTTPS hosts. */
+    private static volatile OkHttpClient sharedAppleTrustProductionClient;
+
     private final String localLaunchUuid;
     private final OkHttpClient httpClient;
     private final UrlPolicy urlPolicy;
@@ -1641,7 +1644,7 @@ public final class NsurlSessionProxySession implements AutoCloseable {
                     long bytesToSend = requestBodyBytes == null ? 0L : requestBodyBytes.length;
                     task.countOfBytesExpectedToSend = bytesToSend;
 
-                    Call call = httpClient.newCall(okRequest);
+                    Call call = selectHttpClientFor(okRequest.url()).newCall(okRequest);
                     task.setActiveCall(call);
                     Response response = null;
                     boolean handedOff = false;
@@ -2944,6 +2947,46 @@ public final class NsurlSessionProxySession implements AutoCloseable {
     }
 
     /**
+     * Strict Apple-owned HTTPS host allowlist eligible for the bundled Apple Root CA trust store:
+     * {@code apple.com}, {@code *.apple.com}, {@code cdn-apple.com}, {@code *.cdn-apple.com},
+     * {@code icloud.com}, and {@code *.icloud.com}.
+     */
+    static boolean isAppleTrustedHttpHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        int end = host.endsWith(".") ? host.length() - 1 : host.length();
+        if (end <= 0) {
+            return false;
+        }
+        StringBuilder lower = new StringBuilder(end);
+        for (int i = 0; i < end; i++) {
+            char c = host.charAt(i);
+            if (c >= 'A' && c <= 'Z') {
+                lower.append((char) (c + ('a' - 'A')));
+            } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-') {
+                lower.append(c);
+            } else {
+                return false;
+            }
+        }
+        String normalized = lower.toString();
+        if (normalized.isEmpty()
+                || normalized.startsWith(".")
+                || normalized.contains("..")
+                || isBlockedLocalHostname(normalized)
+                || isCanonicalIpLiteral(normalized)) {
+            return false;
+        }
+        return normalized.equals("apple.com")
+                || normalized.endsWith(".apple.com")
+                || normalized.equals("cdn-apple.com")
+                || normalized.endsWith(".cdn-apple.com")
+                || normalized.equals("icloud.com")
+                || normalized.endsWith(".icloud.com");
+    }
+
+    /**
      * Enforces {@link ShoesProxyCodec#isSafePublicTarget(InetAddress)} plus explicit rejection of
      * IPv6 NAT64 ({@code 64:ff9b::/96}, {@code 64:ff9b:1::/48}), IPv4-mapped/compatible/translated
      * addresses, 6to4 private embeddings, Teredo, discard-only, documentation, and scoped IPv6.
@@ -3075,6 +3118,31 @@ public final class NsurlSessionProxySession implements AutoCloseable {
         }
     }
 
+    static OkHttpClient appleTrustProductionHttpClient() {
+        OkHttpClient existing = sharedAppleTrustProductionClient;
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (NsurlSessionProxySession.class) {
+            if (sharedAppleTrustProductionClient == null) {
+                sharedAppleTrustProductionClient = AppleRootCaTrust
+                        .configureSsl(productionHttpClient().newBuilder())
+                        .build();
+            }
+            return sharedAppleTrustProductionClient;
+        }
+    }
+
+    OkHttpClient selectHttpClientFor(HttpUrl url) {
+        if (httpClient == sharedProductionClient
+                && url != null
+                && url.isHttps()
+                && isAppleTrustedHttpHost(url.host())) {
+            return appleTrustProductionHttpClient();
+        }
+        return httpClient;
+    }
+
     private static ExecutorService createWorkerExecutor() {
         ThreadFactory factory = runnable -> {
             Thread t = new Thread(runnable, "nsurlsessionproxy-worker-" + WORKER_THREAD_SEQ.getAndIncrement());
@@ -3159,8 +3227,17 @@ public final class NsurlSessionProxySession implements AutoCloseable {
             return new ProxyTaskException(NSURL_ERROR_CANNOT_FIND_HOST, "cannot find host", origin, null, ioCause);
         }
         if (ex instanceof SSLException) {
+            Throwable rootCause = ex;
+            for (int depth = 0;
+                    depth < 8 && rootCause.getCause() != null && rootCause.getCause() != rootCause;
+                    depth++) {
+                rootCause = rootCause.getCause();
+            }
+            String sslCause = rootCause != ex
+                    ? ioCause + "/" + safeExceptionName(rootCause)
+                    : ioCause;
             return new ProxyTaskException(
-                    NSURL_ERROR_SECURE_CONNECTION_FAILED, "secure connection failed", origin, null, ioCause);
+                    NSURL_ERROR_SECURE_CONNECTION_FAILED, "secure connection failed", origin, null, sslCause);
         }
         if (ex instanceof ConnectException) {
             return new ProxyTaskException(

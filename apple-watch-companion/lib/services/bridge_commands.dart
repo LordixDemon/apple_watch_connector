@@ -250,6 +250,7 @@ mixin BridgeCommands {
     if (!const {
           'querySoftwareUpdate',
           'checkSoftwareUpdate',
+          'resetSoftwareUpdateCheckpoint',
           'downloadSoftwareUpdate',
           'installSoftwareUpdate',
           'acceptSoftwareUpdateTerms',
@@ -264,8 +265,18 @@ mixin BridgeCommands {
     if (method == 'downloadSoftwareUpdate' &&
             !softwareUpdate.canDownload(now) ||
         method == 'installSoftwareUpdate' && !softwareUpdate.canInstall(now) ||
+        method == 'resetSoftwareUpdateCheckpoint' &&
+            (!softwareUpdate.installAttempted ||
+                const {
+                  'DOWNLOADING_PREPARING',
+                  'WAITING_PREPARATION',
+                  'WAITING_INSTALLATION',
+                  'INSTALLING',
+                  'VERIFYING_RESTART',
+                }.contains(softwareUpdate.phase)) ||
         !method.startsWith('query') &&
             !method.startsWith('check') &&
+            method != 'resetSoftwareUpdateCheckpoint' &&
             baseline.targetBuild != softwareUpdate.targetBuild) {
       return 'REJECTED';
     }
@@ -273,7 +284,8 @@ mixin BridgeCommands {
       final receipt = await invokeBridgeMethod(method, {
         'pairId': baseline.pair,
         'epoch': baseline.epoch,
-        'build': ?baseline.targetBuild,
+        if (method != 'resetSoftwareUpdateCheckpoint')
+          'build': ?baseline.targetBuild,
       });
       if (!softwareUpdate.canQuery ||
           baseline.epoch != softwareUpdate.epoch ||

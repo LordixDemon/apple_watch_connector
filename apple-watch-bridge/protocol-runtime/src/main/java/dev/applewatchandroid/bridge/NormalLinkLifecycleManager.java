@@ -706,13 +706,14 @@ final class NormalLinkLifecycleManager {
      * advertising setup data" when a scan finds no target; logs counts only.
      * Contributed by Muggles001.
      */
-    private static final class ScanDiagnostics {
+    static final class ScanDiagnostics {
         private static final long INTERVAL_MS = 10_000;
         private final java.util.TreeMap<Integer, Integer> leSubevents = new java.util.TreeMap<>();
         private long nextLog;
         private int events;
         private int legacyReports;
         private int setupPayloads;
+        private int setupUnavailableRssi;
         private int bestSetupRssi = Integer.MIN_VALUE;
         private final java.util.TreeMap<Integer, Integer> fe25Subtypes = new java.util.TreeMap<>();
         private final java.util.TreeMap<Integer, Integer> appleTypes = new java.util.TreeMap<>();
@@ -732,7 +733,11 @@ final class NormalLinkLifecycleManager {
                 inspectAppleFields(report);
                 if (report.setup == null) continue;
                 setupPayloads++;
-                bestSetupRssi = Math.max(bestSetupRssi, report.rssi);
+                if (HciCodec.isValidRssi(report.rssi)) {
+                    bestSetupRssi = Math.max(bestSetupRssi, report.rssi);
+                } else {
+                    setupUnavailableRssi++;
+                }
             }
         }
 
@@ -752,7 +757,10 @@ final class NormalLinkLifecycleManager {
                         && (data[value] & 0xff) == 0x25 && (data[value + 1] & 0xff) == 0xFE) {
                     fe25Subtypes.merge(data[value + 2] & 0x7F, 1, Integer::sum);
                     String field = HciCodec.toHex(java.util.Arrays.copyOfRange(data, offset, end));
-                    if (fe25Samples.size() < 4 && !fe25Samples.containsKey(field)) {
+                    Integer prev = fe25Samples.get(field);
+                    if (prev == null && fe25Samples.size() < 4) {
+                        fe25Samples.put(field, report.rssi);
+                    } else if (prev != null && !HciCodec.isValidRssi(prev) && HciCodec.isValidRssi(report.rssi)) {
                         fe25Samples.put(field, report.rssi);
                     }
                 } else if (type == 0xFF && end - value >= 3
@@ -770,9 +778,17 @@ final class NormalLinkLifecycleManager {
         }
 
         void write(String label) {
+            String bestRssiSummary = "";
+            if (setupPayloads > 0) {
+                bestRssiSummary = " bestSetupRssi="
+                        + (bestSetupRssi != Integer.MIN_VALUE ? Integer.toString(bestSetupRssi) : "unavailable");
+                if (setupUnavailableRssi > 0) {
+                    bestRssiSummary += " unavailableSetupRssi=" + setupUnavailableRssi;
+                }
+            }
             ProtocolHost.log(label + ": events=" + events + " leSubevents=" + leSubevents
                     + " legacyReports=" + legacyReports + " fe25SetupPayloads=" + setupPayloads
-                    + (setupPayloads > 0 ? " bestSetupRssi=" + bestSetupRssi : "")
+                    + bestRssiSummary
                     + " fe25Subtypes=" + fe25Subtypes + " appleMfgTypes=" + appleTypes
                     + "; addresses logged=false.");
             if (label.endsWith("FINAL")) {
@@ -918,9 +934,20 @@ final class NormalLinkLifecycleManager {
                         continue;
                     }
                     if (report.setup != null && incomplete++ < 4) {
-                        log("WATCH SETUP SKIP: incomplete or non-target advertisement; setupBytes="
-                                + report.setup.watchSetupData.length + " eventType=" + report.eventType
-                                + "; identifiers logged=false.");
+                        StringBuilder skip = new StringBuilder();
+                        skip.append("WATCH SETUP SKIP: incomplete or non-target advertisement; setupBytes=")
+                                .append(report.setup.watchSetupData.length)
+                                .append(" eventType=").append(report.eventType)
+                                .append(" rssi=").append(report.rssi);
+                        if (report.setup.decodedIdentifier != null) {
+                            skip.append(" strategy=").append(report.setup.decodedIdentifier.pairingStrategy);
+                        }
+                        if (report.setup.decodedMetadata != null) {
+                            skip.append(" pv=").append(report.setup.decodedMetadata.pairingVersion)
+                                    .append(" pad=").append(report.setup.decodedMetadata.trailingFlags());
+                        }
+                        skip.append("; identifiers logged=false.");
+                        log(skip.toString());
                     }
                 }
             }
@@ -1132,7 +1159,9 @@ final class NormalLinkLifecycleManager {
                             log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by IRK-resolved RPA (rssi=" + report.rssi + ").");
                             return report;
                         }
-                    } else if (hasAppleManufacturerData(report.data) && report.rssi >= -50) {
+                    } else if (hasAppleManufacturerData(report.data)
+                            && HciCodec.isValidRssi(report.rssi)
+                            && report.rssi >= -50) {
                         log("[WatchHal] PAIRED WATCH ADVERTISEMENT MATCHED by Apple 0x004C connectable beacon (rssi=" + report.rssi + ").");
                         return report;
                     }
@@ -1145,6 +1174,7 @@ final class NormalLinkLifecycleManager {
                             && report.legacySetup != null
                             && report.legacySetup.effectiveStrategy()
                                     == session.activePairingSessionRecord.pairingStrategy().wireId()
+                            && HciCodec.isValidRssi(report.rssi)
                             && report.rssi >= -70) {
                         log(String.format(
                                 Locale.US,

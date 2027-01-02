@@ -86,6 +86,7 @@ final class WatchFeatures {
     'triggerHeartRateMeasurement' => 'health',
     'querySoftwareUpdate' ||
     'checkSoftwareUpdate' ||
+    'resetSoftwareUpdateCheckpoint' ||
     'downloadSoftwareUpdate' ||
     'installSoftwareUpdate' ||
     'acceptSoftwareUpdateTerms' ||

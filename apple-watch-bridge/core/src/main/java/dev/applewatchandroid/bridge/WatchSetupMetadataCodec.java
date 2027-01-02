@@ -196,8 +196,7 @@ final class WatchSetupMetadataCodec {
                 && identifier.pairingStrategy
                 == NETWORK_RELAY_PAIRING_STRATEGY
                 && metadata.productVersionMajor > 0
-                && metadata.pairingVersion > 0
-                && metadata.hasCanonicalPadding;
+                && metadata.pairingVersion > 0;
     }
 
     static boolean isNetworkRelayCandidate(
@@ -345,6 +344,10 @@ final class WatchSetupMetadataCodec {
                     + systemVersionMinor()
                     + "."
                     + systemVersionPatch();
+        }
+
+        int trailingFlags() {
+            return unsigned(packed[6]) & 0x07;
         }
 
         byte[] packed() {

@@ -1685,5 +1685,15 @@
   "weatherClearWatchAction": "Очистить список на часах",
   "weatherSearchCity": "Поиск по офлайн-каталогу городов",
   "weatherSearchNoResults": "Подходящие города не найдены.",
-  "weatherCityDataSource": "Полностью офлайн-поиск по встроенному каталогу GeoNames (CC BY 4.0). Поисковые запросы не покидают устройство."
+  "weatherCityDataSource": "Полностью офлайн-поиск по встроенному каталогу GeoNames (CC BY 4.0). Поисковые запросы не покидают устройство.",
+  "updateErrorWithDomain": "{domain} (ошибка {code})",
+  "updateErrorCode": "Ошибка обновления {code}",
+  "updateErrorHintCatalogDownload": "Apple Watch не удалось загрузить каталог обновлений Apple. Подключите Apple Watch к Wi-Fi, проверьте доступ к интернету и повторите проверку.",
+  "updateErrorHintCompanionVersion": "Для установки этого обновления watchOS требуется более новая версия совместимости компаньона. Обновите приложение Bridge и повторите попытку.",
+  "updateErrorHintMobileAssetNetwork": "Загрузка обновления прервалась или истекло время ожидания. Подключите Apple Watch к стабильной сети Wi-Fi, оставьте их на зарядке и повторите попытку.",
+  "updateRebootingStatus": "Часы перезагружаются для завершения установки watchOS {version} — держите их на зарядке и рядом.",
+  "updateResetCheckpoint": "Сбросить и проверить снова",
+  "updateResetCheckpointTitle": "Сбросить незавершённый статус установки?",
+  "updateResetCheckpointConfirm": "Продолжайте, только если установка на Apple Watch не началась. Не нажимайте, если на экране часов сейчас отображается логотип Apple или кольцо прогресса установки.",
+  "updateChecklist": "Перед обновлением: положите Apple Watch на зарядку с зарядом не менее 50%, подключите часы к Wi-Fi для более быстрой загрузки и разблокируйте их при запросе."
 }
