@@ -416,8 +416,6 @@ final class OrdinaryClassDSession implements AutoCloseable {
                     != NrLinkBluetoothPrelude.PairingState
                     .HAS_COMPLETED_PAIRING)
                     || local.flags != 0
-                    || (remote.flags
-                    & ~NrLinkBluetoothPrelude.KNOWN_REMOTE_FLAGS) != 0
                     || remote.usesTls()) {
                 throw new IllegalArgumentException(
                         "Prelude pair does not match the "

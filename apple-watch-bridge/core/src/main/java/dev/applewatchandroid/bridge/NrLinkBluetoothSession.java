@@ -181,11 +181,6 @@ final class NrLinkBluetoothSession implements AutoCloseable {
                     "Normal-link pairing states are not bilateral: local="
                             + localState + " remote=" + remote.state);
         }
-        if ((remote.flags
-                & ~NrLinkBluetoothPrelude.KNOWN_REMOTE_FLAGS) != 0) {
-            throw new IllegalArgumentException(
-                    "Normal-link prelude contains unknown flags");
-        }
         if (remote.usesTls()) {
             throw new IllegalArgumentException(
                     "CompanionAPL/TLS is outside the Android IPsec path");

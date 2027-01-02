@@ -21,6 +21,12 @@ public final class NrLinkBluetoothPrelude {
     public static final int FLAG_USES_TLS = 1 << 1;
     /** watchOS 27+ bilateral capability bit; inactive unless both peers advertise it. */
     static final int FLAG_MULTIPLEXED_AS_FOR_NWSC = 1 << 2;
+    /**
+     * Bitmask of currently recognized remote prelude flags, used for zero-PII
+     * diagnostic identification of unrecognized remote bits. Unknown remote
+     * capability bits are tolerated as inactive bilateral extensions when local
+     * flags are {@code 0}, while {@link #FLAG_USES_TLS} remains rejected.
+     */
     static final int KNOWN_REMOTE_FLAGS =
             FLAG_COMPANION_APL | FLAG_USES_TLS | FLAG_MULTIPLEXED_AS_FOR_NWSC;
 

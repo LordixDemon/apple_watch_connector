@@ -805,42 +805,59 @@ public final class NrLinkBluetoothSessionTest {
         }
 
     @Test
-        public void acceptsWatchOs27MultiplexedFlagAndRejectsUnknownBit() {
+        public void acceptsWatchOs27AndFutureBilateralFlagsAndRejectsTls() {
             byte[] local = new byte[16];
             byte[] remote = new byte[16];
             remote[15] = 1;
 
-            NrLinkBluetoothSession watch27 =
-                    NrLinkBluetoothSession.withLocalUuidForTest(local);
-            try {
-                int watch27Flags = NrLinkBluetoothPrelude.FLAG_COMPANION_APL
-                        | NrLinkBluetoothPrelude.FLAG_MULTIPLEXED_AS_FOR_NWSC;
-                NrLinkBluetoothSession.Negotiated negotiated =
-                        watch27.acceptRemotePrelude(
-                                NrLinkBluetoothPrelude.encode(
-                                        NrLinkBluetoothPrelude.PairingState
-                                                .MODERN_PAIRING_KEY_CONFIRMATION,
-                                        remote,
-                                        watch27Flags));
-                assertEquals(watch27Flags, negotiated.remoteFlags);
-                assertEquals(NrLinkBluetoothPrelude.LocalRole.INITIATOR, negotiated.localRole);
-            } finally {
-                watch27.close();
+            int[] acceptedFlags = {
+                    NrLinkBluetoothPrelude.FLAG_COMPANION_APL
+                            | NrLinkBluetoothPrelude.FLAG_MULTIPLEXED_AS_FOR_NWSC,
+                    1 << 3,
+                    NrLinkBluetoothPrelude.FLAG_COMPANION_APL
+                            | NrLinkBluetoothPrelude.FLAG_MULTIPLEXED_AS_FOR_NWSC
+                            | (1 << 3),
+                    0x8000
+            };
+            for (int flags : acceptedFlags) {
+                NrLinkBluetoothSession session =
+                        NrLinkBluetoothSession.withLocalUuidForTest(local);
+                try {
+                    NrLinkBluetoothSession.Negotiated negotiated =
+                            session.acceptRemotePrelude(
+                                    NrLinkBluetoothPrelude.encode(
+                                            NrLinkBluetoothPrelude.PairingState
+                                                    .MODERN_PAIRING_KEY_CONFIRMATION,
+                                            remote,
+                                            flags));
+                    assertEquals(flags, negotiated.remoteFlags);
+                    assertEquals(
+                            NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                            negotiated.localRole);
+                } finally {
+                    session.close();
+                }
             }
 
-            NrLinkBluetoothSession unknown =
-                    NrLinkBluetoothSession.withLocalUuidForTest(local);
-            try {
-                assertThrows(
-                        IllegalArgumentException.class,
-                        () -> unknown.acceptRemotePrelude(
-                                NrLinkBluetoothPrelude.encode(
-                                        NrLinkBluetoothPrelude.PairingState
-                                                .MODERN_PAIRING_KEY_CONFIRMATION,
-                                        remote,
-                                        1 << 3)));
-            } finally {
-                unknown.close();
+            int[] rejectedTlsFlags = {
+                    NrLinkBluetoothPrelude.FLAG_USES_TLS,
+                    NrLinkBluetoothPrelude.FLAG_USES_TLS | (1 << 3)
+            };
+            for (int flags : rejectedTlsFlags) {
+                NrLinkBluetoothSession tls =
+                        NrLinkBluetoothSession.withLocalUuidForTest(local);
+                try {
+                    assertThrows(
+                            IllegalArgumentException.class,
+                            () -> tls.acceptRemotePrelude(
+                                    NrLinkBluetoothPrelude.encode(
+                                            NrLinkBluetoothPrelude.PairingState
+                                                    .MODERN_PAIRING_KEY_CONFIRMATION,
+                                            remote,
+                                            flags)));
+                } finally {
+                    tls.close();
+                }
             }
         }
 

@@ -173,6 +173,216 @@ public final class Issues646768CoreRegressionTest {
         assertEquals(-64, matchedScanRsp.rssi);
     }
 
+    @Test
+    public void ordinaryClassDAndClassCSessionsAcceptFutureBilateralRemoteFlagsAndRejectTlsOrLocalFlags() {
+        SecureRandom random = new SecureRandom();
+        byte[] localUuid = new byte[NrLinkBluetoothPrelude.UUID_LENGTH];
+        byte[] remoteUuid = new byte[NrLinkBluetoothPrelude.UUID_LENGTH];
+        remoteUuid[15] = 1;
+        int watch27FutureFlags = NrLinkBluetoothPrelude.FLAG_COMPANION_APL
+                | NrLinkBluetoothPrelude.FLAG_MULTIPLEXED_AS_FOR_NWSC
+                | (1 << 3);
+        int tlsWithFutureFlags = NrLinkBluetoothPrelude.FLAG_USES_TLS | (1 << 3);
+
+        byte[] localPrelude = null;
+        byte[] localNonZeroFlagsPrelude = null;
+        byte[] remoteFutureFlagsPrelude = null;
+        byte[] remoteTlsFlagsPrelude = null;
+        AppleNetworkRelayInnerAddresses addresses = null;
+        AppleNetworkRelayPairingMaterial remoteMaterial = null;
+        AppleNetworkRelayPairingMaterial classDLocal = null;
+        AppleNetworkRelayPairingMaterial classCLocal = null;
+        AppleNetworkRelayPairingMaterial rejectLocal = null;
+        OrdinaryIkeAuth.PeerMaterial classDPeer = null;
+        OrdinaryIkeAuth.PeerMaterial classCPeer = null;
+        OrdinaryIkeAuth.PeerMaterial rejectPeer = null;
+        OrdinaryIkeAuth.ResponderProfile classDProfile = null;
+        OrdinaryIkeAuth.ResponderProfile classCProfile = null;
+        OrdinaryIkeAuth.ResponderProfile rejectProfile = null;
+        OrdinaryIkeAuth.ResponderProfile nonZeroLocalProfile = null;
+        OrdinaryClassDSession classD = null;
+        OrdinaryClassDSession classC = null;
+        try {
+            localPrelude = NrLinkBluetoothPrelude.encode(
+                    NrLinkBluetoothPrelude.PairingState.MODERN_PAIRING_KEY_CONFIRMATION,
+                    localUuid,
+                    0);
+            localNonZeroFlagsPrelude = NrLinkBluetoothPrelude.encode(
+                    NrLinkBluetoothPrelude.PairingState.MODERN_PAIRING_KEY_CONFIRMATION,
+                    localUuid,
+                    1 << 3);
+            remoteFutureFlagsPrelude = NrLinkBluetoothPrelude.encode(
+                    NrLinkBluetoothPrelude.PairingState.MODERN_PAIRING_KEY_CONFIRMATION,
+                    remoteUuid,
+                    watch27FutureFlags);
+            remoteTlsFlagsPrelude = NrLinkBluetoothPrelude.encode(
+                    NrLinkBluetoothPrelude.PairingState.MODERN_PAIRING_KEY_CONFIRMATION,
+                    remoteUuid,
+                    tlsWithFutureFlags);
+
+            addresses = AppleNetworkRelayInnerAddresses.generate(random);
+            remoteMaterial = AppleNetworkRelayPairingMaterial.generate(random);
+            classDLocal = AppleNetworkRelayPairingMaterial.generate(random);
+            classCLocal = AppleNetworkRelayPairingMaterial.generate(random);
+            rejectLocal = AppleNetworkRelayPairingMaterial.generate(random);
+            classDPeer = peerMaterialFrom(remoteMaterial);
+            classCPeer = peerMaterialFrom(remoteMaterial);
+            rejectPeer = peerMaterialFrom(remoteMaterial);
+            classDProfile = new OrdinaryIkeAuth.ResponderProfile(
+                    addresses, localPrelude, "OnePlus 13", "CPH2655", null, 1, true, true);
+            classCProfile = new OrdinaryIkeAuth.ResponderProfile(
+                    addresses, localPrelude, "OnePlus 13", "CPH2655", null, 1, true, true);
+            rejectProfile = new OrdinaryIkeAuth.ResponderProfile(
+                    addresses, localPrelude, "OnePlus 13", "CPH2655", null, 1, true, true);
+            nonZeroLocalProfile = new OrdinaryIkeAuth.ResponderProfile(
+                    addresses, localNonZeroFlagsPrelude, "OnePlus 13", "CPH2655", null, 1, true, true);
+
+            classD = OrdinaryClassDSession.create(
+                    random,
+                    NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                    classDLocal,
+                    classDPeer,
+                    localPrelude,
+                    remoteFutureFlagsPrelude,
+                    classDProfile);
+            assertEquals(OrdinaryClassDSession.Phase.INITIATOR_READY, classD.phase());
+
+            classC = OrdinaryClassDSession.createClassC(
+                    random,
+                    NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                    classCLocal,
+                    classCPeer,
+                    localPrelude,
+                    remoteFutureFlagsPrelude,
+                    classCProfile);
+            assertEquals(OrdinaryClassDSession.Phase.INITIATOR_READY, classC.phase());
+
+            final byte[] fLocalPrelude = localPrelude;
+            final byte[] fLocalNonZeroFlagsPrelude = localNonZeroFlagsPrelude;
+            final byte[] fRemoteFutureFlagsPrelude = remoteFutureFlagsPrelude;
+            final byte[] fRemoteTlsFlagsPrelude = remoteTlsFlagsPrelude;
+            final AppleNetworkRelayPairingMaterial fRejectLocal = rejectLocal;
+            final OrdinaryIkeAuth.PeerMaterial fRejectPeer = rejectPeer;
+            final OrdinaryIkeAuth.ResponderProfile fRejectProfile = rejectProfile;
+            final OrdinaryIkeAuth.ResponderProfile fNonZeroLocalProfile = nonZeroLocalProfile;
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> {
+                        try (OrdinaryClassDSession ignored = OrdinaryClassDSession.create(
+                                random,
+                                NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                                fRejectLocal,
+                                fRejectPeer,
+                                fLocalPrelude,
+                                fRemoteTlsFlagsPrelude,
+                                fRejectProfile)) {
+                            // unreachable
+                        }
+                    });
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> {
+                        try (OrdinaryClassDSession ignored = OrdinaryClassDSession.createClassC(
+                                random,
+                                NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                                fRejectLocal,
+                                fRejectPeer,
+                                fLocalPrelude,
+                                fRemoteTlsFlagsPrelude,
+                                fRejectProfile)) {
+                            // unreachable
+                        }
+                    });
+
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> {
+                        try (OrdinaryClassDSession ignored = OrdinaryClassDSession.create(
+                                random,
+                                NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                                fRejectLocal,
+                                fRejectPeer,
+                                fLocalNonZeroFlagsPrelude,
+                                fRemoteFutureFlagsPrelude,
+                                fNonZeroLocalProfile)) {
+                            // unreachable
+                        }
+                    });
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> {
+                        try (OrdinaryClassDSession ignored = OrdinaryClassDSession.createClassC(
+                                random,
+                                NrLinkBluetoothPrelude.LocalRole.INITIATOR,
+                                fRejectLocal,
+                                fRejectPeer,
+                                fLocalNonZeroFlagsPrelude,
+                                fRemoteFutureFlagsPrelude,
+                                fNonZeroLocalProfile)) {
+                            // unreachable
+                        }
+                    });
+        } finally {
+            if (classD != null) {
+                classD.close();
+            }
+            if (classC != null) {
+                classC.close();
+            }
+            if (classDProfile != null) {
+                classDProfile.destroy();
+            }
+            if (classCProfile != null) {
+                classCProfile.destroy();
+            }
+            if (rejectProfile != null) {
+                rejectProfile.destroy();
+            }
+            if (nonZeroLocalProfile != null) {
+                nonZeroLocalProfile.destroy();
+            }
+            if (classDPeer != null) {
+                classDPeer.destroy();
+            }
+            if (classCPeer != null) {
+                classCPeer.destroy();
+            }
+            if (rejectPeer != null) {
+                rejectPeer.destroy();
+            }
+            if (classDLocal != null) {
+                classDLocal.destroy();
+            }
+            if (classCLocal != null) {
+                classCLocal.destroy();
+            }
+            if (rejectLocal != null) {
+                rejectLocal.destroy();
+            }
+            if (remoteMaterial != null) {
+                remoteMaterial.destroy();
+            }
+            if (addresses != null) {
+                addresses.destroy();
+            }
+            BridgeTestBytes.wipe(localUuid);
+            BridgeTestBytes.wipe(remoteUuid);
+            if (localPrelude != null) {
+                BridgeTestBytes.wipe(localPrelude);
+            }
+            if (localNonZeroFlagsPrelude != null) {
+                BridgeTestBytes.wipe(localNonZeroFlagsPrelude);
+            }
+            if (remoteFutureFlagsPrelude != null) {
+                BridgeTestBytes.wipe(remoteFutureFlagsPrelude);
+            }
+            if (remoteTlsFlagsPrelude != null) {
+                BridgeTestBytes.wipe(remoteTlsFlagsPrelude);
+            }
+        }
+    }
+
     // =========================================================================
     // Workstream 2 (#67): Host-scoped AppleRootCaTrust & SUBError 3 diagnostics
     // =========================================================================
@@ -964,5 +1174,19 @@ public final class Issues646768CoreRegressionTest {
 
     private static Map<?, ?> decodeSnapshot(SoftwareUpdateSession session) {
         return (Map<?, ?>) BoundedJson.decode(session.json().getBytes(StandardCharsets.UTF_8), 8192);
+    }
+
+    private static OrdinaryIkeAuth.PeerMaterial peerMaterialFrom(
+            AppleNetworkRelayPairingMaterial material) {
+        byte[] identity = material.identityPayload();
+        byte[] classD = material.classDPublicKeysPayload();
+        byte[] classC = material.classCPublicKeysPayload();
+        try {
+            return OrdinaryIkeAuth.PeerMaterial.fromPairingPayloads(identity, classD, classC);
+        } finally {
+            BridgeTestBytes.wipe(identity);
+            BridgeTestBytes.wipe(classD);
+            BridgeTestBytes.wipe(classC);
+        }
     }
 }

@@ -484,16 +484,23 @@ final class PairedWatchReconnectFlow {
             HalTransportSession.wipe(remotePreludeAck);
         }
 
+        String remoteFlagsSummary =
+                NormalLinkLifecycleManager.formatRemotePreludeFlags(
+                        negotiated.remoteFlags);
         if (negotiated.localRole != session.activePairingSessionRecord.localRole()) {
             log("NORMAL PRELUDE: elected role="
                     + negotiated.localRole
                     + " stored role="
                     + session.activePairingSessionRecord.localRole()
-                    + "; a confirmed quartet keeps the stored role.");
+                    + " ("
+                    + remoteFlagsSummary
+                    + "); a confirmed quartet keeps the stored role.");
         } else {
             log("NORMAL PRELUDE: role="
                     + negotiated.localRole
-                    + " matches the stored quartet projection.");
+                    + " matches the stored quartet projection ("
+                    + remoteFlagsSummary
+                    + ").");
         }
         PairingSessionRecord negotiatedRecord =
                 session.activePairingSessionRecord

@@ -214,6 +214,8 @@ final class NormalLinkLifecycleManager {
             log("NORMAL PRELUDE PASS: state=13, flags accepted, "
                     + "ordinary role="
                     + negotiated.localRole
+                    + ", "
+                    + formatRemotePreludeFlags(negotiated.remoteFlags)
                     + "; UUID bytes logged=false; durable role "
                     + "checkpointed.");
 
@@ -1310,5 +1312,18 @@ final class NormalLinkLifecycleManager {
             return complete;
         }
         throw new HostException("LE connection timed out");
+    }
+
+    static String formatRemotePreludeFlags(int negotiatedRemoteFlags) {
+        int remoteFlags = negotiatedRemoteFlags & 0xFFFF;
+        int unknownFlags = (remoteFlags & ~NrLinkBluetoothPrelude.KNOWN_REMOTE_FLAGS) & 0xFFFF;
+        if (unknownFlags != 0) {
+            return String.format(
+                    Locale.US,
+                    "remoteFlags=0x%04X unknownFlags=0x%04X",
+                    remoteFlags,
+                    unknownFlags);
+        }
+        return String.format(Locale.US, "remoteFlags=0x%04X", remoteFlags);
     }
 }
